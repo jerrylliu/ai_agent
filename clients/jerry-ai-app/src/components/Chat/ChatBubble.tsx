@@ -1,11 +1,11 @@
 import React, { useState, useCallback, useEffect } from "react";
 import { Button } from "../ui/button";
-import { Database, ThumbsUp, ThumbsDown, Pencil, FileText, Download, FileCode, FileType, ExternalLink, Loader2, CheckCheck, RefreshCw, AlertTriangle } from "lucide-react";
+import { Database, ThumbsUp, ThumbsDown, Pencil, FileText, Download, FileCode, FileType, ExternalLink, Loader2, CheckCheck, RefreshCw, AlertTriangle, FileX } from "lucide-react";
 import MarkdownRenderer from "./MarkdownRenderer";
 import { FileCard } from "./FileCard";
 import { PopupMenu, type PopupMenuItem } from "../ui/popup-menu";
 import { formatTime, sanitizeMessageContent } from "../../lib/utils";
-import type { Message, MessageAttachment, MessageDocumentCard, WorkflowProgress, CitationItem } from "../../types/session";
+import type { Message, MessageAttachment, DocumentFailure, MessageDocumentCard, WorkflowProgress, CitationItem } from "../../types/session";
 import { submitFeedback, getDocumentVersions, exportVersion, getDocumentByTitle } from "../../lib/api";
 import { openEditorWithContent, openEditorWindow } from "../../lib/window";
 
@@ -35,6 +35,39 @@ function openCitationSource(citation: CitationItem, docIdNum: number): void {
 }
 
 /* ============== 用户文档卡片辅助函数 ============== */
+
+/**
+ * 文档生成失败卡片（document_failed SSE 事件归集）
+ * 视觉上与 FileCard 同构（左侧图标块 + 元信息），红色警示替代格式图标
+ */
+function DocumentFailureCard({ failure }: { failure: DocumentFailure }) {
+  return (
+    <div className="my-2 rounded-xl border border-red-200 dark:border-red-900/50 bg-red-50/50 dark:bg-red-950/30 text-card-foreground shadow-sm overflow-hidden">
+      <div className="flex items-stretch">
+        {/* 图标块 */}
+        <div className="flex shrink-0 items-center justify-center px-4 bg-red-100 dark:bg-red-900/40">
+          <FileX className="h-8 w-8 text-red-500 dark:text-red-400" aria-hidden="true" />
+        </div>
+        {/* 元信息 */}
+        <div className="flex-1 min-w-0 px-4 py-3">
+          <div className="font-medium text-sm truncate text-red-700 dark:text-red-300" title={failure.filename}>
+            {failure.filename}
+          </div>
+          <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">
+            <span className="whitespace-nowrap px-1.5 py-0.5 rounded bg-red-100 dark:bg-red-900/40 text-red-600 dark:text-red-400 font-medium uppercase">
+              {failure.format}
+            </span>
+            <span>·</span>
+            <span className="whitespace-nowrap text-red-600 dark:text-red-400">生成失败</span>
+          </div>
+          <div className="mt-1 text-xs text-red-600/80 dark:text-red-400/80 break-words">
+            {failure.reason}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
 
 /** 按文件扩展名返回图标颜色和格式标签（与 FileCard 的 getFormatStyle 对齐） */
 function getDocFormatStyle(fileName: string): { color: string; bg: string; label: string } {
@@ -66,7 +99,7 @@ function formatDocSize(bytes: number): string {
 /** 下载用户上传的原始文件 */
 async function downloadUserDoc(fileUrl: string, fileName: string): Promise<void> {
   // Tauri 环境：用系统保存对话框
-  if (!!(window as any).__TAURI_INTERNALS__) {
+  if ((window as any).__TAURI_INTERNALS__) {
     const { save } = await import('@tauri-apps/plugin-dialog');
     const { writeFile } = await import('@tauri-apps/plugin-fs');
     const ext = fileName.split('.').pop()?.toLowerCase() || 'file';
@@ -99,7 +132,7 @@ async function downloadUserDoc(fileUrl: string, fileName: string): Promise<void>
 /** 下载 Blob 到本地（跨环境兼容） */
 async function downloadBlob(blob: Blob, fileName: string): Promise<void> {
   // Tauri 环境
-  if (!!(window as any).__TAURI_INTERNALS__) {
+  if ((window as any).__TAURI_INTERNALS__) {
     const { save } = await import('@tauri-apps/plugin-dialog');
     const { writeFile } = await import('@tauri-apps/plugin-fs');
     const ext = fileName.split('.').pop()?.toLowerCase() || 'file';
@@ -600,6 +633,14 @@ const ChatBubble: React.FC<ChatBubbleProps> = ({
                         onDelete={handleAttachmentDelete}
                         onFavoriteChange={handleAttachmentFavoriteChange}
                       />
+                    ))}
+                  </div>
+                )}
+                {/* 文档生成失败提示（document_failed SSE 事件归集，替代"文件悄悄消失"） */}
+                {message.documentFailures && message.documentFailures.length > 0 && (
+                  <div className="mt-2 space-y-2">
+                    {message.documentFailures.map((failure, failIdx) => (
+                      <DocumentFailureCard key={`${failure.filename}-${failIdx}`} failure={failure} />
                     ))}
                   </div>
                 )}

@@ -101,6 +101,18 @@ export interface FileCardEvent {
 }
 
 /**
+ * generate_document 生成失败回执事件
+ * 延迟落盘失败时后端推送，前端在 AI 消息下方展示失败提示
+ * （替代"文件悄悄消失"——模型说生成但用户拿不到任何反馈）
+ */
+export interface DocumentFailedEvent {
+  filename: string;
+  format: string;
+  /** 失败原因（面向用户的简短描述） */
+  reason: string;
+}
+
+/**
  * 从 buffer 中解析所有完整的 SSE 帧
  *
  * @param buffer 当前累积的文本 buffer
@@ -149,6 +161,8 @@ export function handleSSEEvents(
     onConfirmationRequest?: (event: ConfirmationRequestEvent) => void;
     onConfirmationResolved?: (event: { id: string; confirmed: boolean; source: 'web' | 'feishu' }) => void;
     onFileCard?: (event: FileCardEvent) => void;
+    /** generate_document 生成失败回执（延迟落盘失败时后端推送） */
+    onDocumentFailed?: (event: DocumentFailedEvent) => void;
     onWorkflowEvent?: (event: WorkflowEvent) => void;
     onCitations?: (event: { citations: CitationItem[] }) => void;
     onContent?: (text: string) => void;
@@ -215,6 +229,15 @@ export function handleSSEEvents(
         }
         break;
       }
+      case 'document_failed': {
+        try {
+          const failedEvent: DocumentFailedEvent = JSON.parse(event.eventData);
+          callbacks.onDocumentFailed?.(failedEvent);
+        } catch (e) {
+          console.warn('解析 document_failed 事件失败:', e);
+        }
+        break;
+      }
       // 工作流进度事件：workflow_start / workflow_step_start / workflow_step_done / workflow_complete
       case 'workflow_start':
       case 'workflow_step_start':
@@ -248,7 +271,7 @@ export function handleSSEEvents(
         try {
           const text = JSON.parse(event.eventData);
           callbacks.onContent?.(text);
-        } catch (e) {
+        } catch {
           // JSON 解析失败时直接使用原始 data
           callbacks.onContent?.(event.eventData);
         }

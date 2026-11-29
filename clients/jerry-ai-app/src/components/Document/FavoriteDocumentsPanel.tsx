@@ -31,6 +31,7 @@ function getFormatColor(format: string): string {
   switch (format.toLowerCase()) {
     case 'pdf': return 'text-red-600 dark:text-red-400';
     case 'docx': case 'doc': return 'text-blue-600 dark:text-blue-400';
+    case 'xlsx': case 'xls': return 'text-green-600 dark:text-green-400';
     case 'html': case 'htm': return 'text-orange-600 dark:text-orange-400';
     case 'md': case 'markdown': return 'text-purple-600 dark:text-purple-400';
     default: return 'text-gray-600 dark:text-gray-400';

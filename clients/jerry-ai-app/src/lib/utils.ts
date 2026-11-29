@@ -36,6 +36,12 @@ const DSML_CLOSE_TAG_RE = new RegExp(
 );
 /** think 思考块（渲染与复制都不应包含） */
 const THINK_BLOCK_RE = /<think[\s\S]*?<\/think>/gs;
+/**
+ * 文档正文边界标记（与后端 doc-body.ts 的 DOC_BODY_BEGIN/END 保持一致）：
+ * 标记内的正文是用户要写进文件的内容，但标记本身属于系统协议，不能展示给用户。
+ * 后端落库的是原始文本，这里按行过滤（容忍前后空白）。
+ */
+const DOC_BODY_MARKER_LINE_RE = /^[ \t]*<!--\/?doc-body-->[ \t]*$/gm;
 
 /**
  * 消息内容渲染兜底清洗：移除 think 块与残留的工具调用控制标签（DSML / 裸 XML 方言）
@@ -58,7 +64,9 @@ export function sanitizeMessageContent(content: string): string {
   const openIdx = text.search(DSML_OPEN_TAG_RE);
   if (openIdx !== -1) text = text.slice(0, openIdx);
   // 孤立闭标签：仅删除标签本身
-  return text.replace(DSML_CLOSE_TAG_RE, '');
+  text = text.replace(DSML_CLOSE_TAG_RE, '');
+  // 文档正文边界标记：仅删除标记行，标记之间的正文照常渲染
+  return text.replace(DOC_BODY_MARKER_LINE_RE, '');
 }
 
 export function generateId(): string {

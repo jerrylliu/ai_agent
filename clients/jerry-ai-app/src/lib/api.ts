@@ -8,6 +8,7 @@ import {
   handleSSEEvents,
   type ConfirmationRequestEvent,
   type FileCardEvent,
+  type DocumentFailedEvent,
   type WorkflowEvent,
 } from "./sse-parser";
 
@@ -15,6 +16,7 @@ import {
 export type {
   ConfirmationRequestEvent,
   FileCardEvent,
+  DocumentFailedEvent,
   WorkflowEvent,
 } from "./sse-parser";
 
@@ -30,6 +32,8 @@ export interface ChatHistoryItem {
   workflowCards?: unknown[];
   /** 助手消息携带的引用来源（可验证生成，随消息持久化供历史恢复） */
   citations?: unknown[];
+  /** 助手消息生成失败的文档（document_failed 回执，随消息持久化供历史恢复） */
+  documentFailures?: unknown[];
 }
 
 export interface ChatHistoryRecord extends ChatHistoryItem {
@@ -165,42 +169,42 @@ export function subscribeChatEvents(
   source.addEventListener("ready", () => onStatusChange?.(true));
   source.addEventListener("chat_history", (e) => {
     try {
-      onEvent(JSON.parse((e as MessageEvent).data));
+      onEvent(JSON.parse((e).data));
     } catch {
       /* 单条事件解析失败忽略，等待下一条 */
     }
   });
   source.addEventListener("confirmation_request", (e) => {
     try {
-      options?.onConfirmationRequest?.(JSON.parse((e as MessageEvent).data));
+      options?.onConfirmationRequest?.(JSON.parse((e).data));
     } catch {
       /* 单条事件解析失败忽略 */
     }
   });
   source.addEventListener("confirmation_resolved", (e) => {
     try {
-      options?.onConfirmationResolved?.(JSON.parse((e as MessageEvent).data));
+      options?.onConfirmationResolved?.(JSON.parse((e).data));
     } catch {
       /* 单条事件解析失败忽略 */
     }
   });
   source.addEventListener('document_changed', (e) => {
     try {
-      options?.onDocumentChanged?.(JSON.parse((e as MessageEvent).data));
+      options?.onDocumentChanged?.(JSON.parse((e).data));
     } catch {
       /* 单条事件解析失败忽略 */
     }
   });
   source.addEventListener('knowledge_source_changed', (e) => {
     try {
-      options?.onKnowledgeSourceChanged?.(JSON.parse((e as MessageEvent).data));
+      options?.onKnowledgeSourceChanged?.(JSON.parse((e).data));
     } catch {
       /* 单条事件解析失败忽略 */
     }
   });
   source.addEventListener('settings_changed', (e) => {
     try {
-      options?.onSettingsChanged?.(JSON.parse((e as MessageEvent).data));
+      options?.onSettingsChanged?.(JSON.parse((e).data));
     } catch {
       /* 单条事件解析失败忽略 */
     }
@@ -350,6 +354,8 @@ export interface AIStreamResponse {
   onToolStatus: ((event: ToolStatusEvent) => void) | null;
   /** 本轮 SSE 推送的文件卡片（generate_document 生成） */
   fileCards: FileCardEvent[];
+  /** 本轮生成失败的文档（generate_document 延迟落盘失败回执） */
+  documentFailed: DocumentFailedEvent[];
   /** 本轮 SSE 推送的引用列表（可验证生成，流结束后一次性推送） */
   citations: CitationItem[];
 }
@@ -397,6 +403,8 @@ export async function getAIResponse(
         }) => void)
       | null;
     onFileCard?: ((event: FileCardEvent) => void) | null;
+    /** generate_document 生成失败回执（document_failed SSE 事件） */
+    onDocumentFailed?: ((event: DocumentFailedEvent) => void) | null;
     onCitations?: ((event: { citations: CitationItem[] }) => void) | null;
     /** metadata SSE 事件实时回调：该事件在流式内容前到达，等流返回后再读返回值会恒为 false/0 */
     onMetadata?:
@@ -430,6 +438,8 @@ export async function getAIResponse(
   const workflowEventCallback = options?.onWorkflowEvent ?? null;
   const confirmationResolvedCallback = options?.onConfirmationResolved ?? null;
   const fileCardCallback = options?.onFileCard ?? null;
+  const documentFailedCallback = options?.onDocumentFailed ?? null;
+  const documentFailedEvents: DocumentFailedEvent[] = [];
   const citationsCallback = options?.onCitations ?? null;
   const metadataCallback = options?.onMetadata ?? null;
   const reviewResultCallback = options?.onReviewResult ?? null;
@@ -491,6 +501,12 @@ export async function getAIResponse(
                 fileCardCallback(event);
               }
             },
+            onDocumentFailed: (event) => {
+              documentFailedEvents.push(event);
+              if (documentFailedCallback) {
+                documentFailedCallback(event);
+              }
+            },
             onCitations: (event) => {
               citations.push(...event.citations);
               if (citationsCallback) {
@@ -534,6 +550,7 @@ export async function getAIResponse(
     sessionAction,
     onToolStatus: toolStatusCallback,
     fileCards,
+    documentFailed: documentFailedEvents,
     citations,
   };
 }
@@ -1679,7 +1696,8 @@ export async function getDocumentByTitle(
 /** 富文本编辑器内容响应 */
 export interface DocumentContentResponse {
   success: boolean;
-  contentJson: unknown | null;
+  // unknown 已包含 null，写成 `unknown | null` 会被 TS 判为冗余联合
+  contentJson: unknown;
   contentText: string | null;
   contentUpdatedAt: string | null;
 }
@@ -3273,11 +3291,9 @@ export async function requestCompletionStream(
   // 后端心跳间隔 5 秒，正常情况每 5 秒内有数据；12 秒 = 2 个心跳周期 + 余量
   // 防止 SSE 流异常时 reader.read() 永远不返回，导致 finally 不执行、状态卡死
   const IDLE_TIMEOUT_MS = 12000;
-  const readWithIdleTimeout = (): Promise<
-    ReadableStreamDefaultReader<string>["read"] extends Promise<infer R>
-      ? R
-      : never
-  > => {
+  // read() 的返回类型是 ReadableStreamReadResult<string>，
+  // 此前用条件类型推导写成了 never，导致 value 被推断为 never
+  const readWithIdleTimeout = (): Promise<ReadableStreamReadResult<string>> => {
     let timeoutId: ReturnType<typeof setTimeout>;
     const timeout = new Promise<never>((_, reject) => {
       timeoutId = setTimeout(
@@ -3291,7 +3307,7 @@ export async function requestCompletionStream(
         return result;
       }),
       timeout,
-    ]) as any;
+    ]);
   };
 
   try {

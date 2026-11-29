@@ -511,6 +511,10 @@ export function useChat(
             : undefined,
           // 还原持久化的引用来源（可验证生成，后端已反序列化为数组）
           citations: Array.isArray(msg.citations) ? msg.citations : undefined,
+          // 还原持久化的文档生成失败回执（后端已反序列化为数组）
+          documentFailures: Array.isArray(msg.documentFailures)
+            ? msg.documentFailures
+            : undefined,
         }));
         setMessages(formattedMessages);
         messagesCacheRef.current.set(sessionId, formattedMessages);
@@ -1011,6 +1015,26 @@ export function useChat(
               ),
             );
           },
+          onDocumentFailed: (event) => {
+            // 实时把生成失败记录挂到正在生成的 AI 消息上（ChatBubble 渲染失败提示）
+            setMessages((prev) =>
+              prev.map((msg) =>
+                msg.id === assistantMessageId
+                  ? {
+                      ...msg,
+                      documentFailures: [
+                        ...(msg.documentFailures || []),
+                        {
+                          filename: event.filename,
+                          format: event.format,
+                          reason: event.reason,
+                        },
+                      ],
+                    }
+                  : msg,
+              ),
+            );
+          },
           onMetadata: (metadata) => {
             // 实时挂载知识库来源标记：metadata SSE 事件在流式内容前到达，
             // 若等 getAIResponse 返回后再读其返回值，会因返回时机早于事件处理而恒为 false/0
@@ -1123,29 +1147,34 @@ export function useChat(
 
       // 助手回复由服务端在 SSE 流结束时直接落库（数据完整性不依赖客户端网络），
       // 前端不再常规保存，避免网络抖动导致"回复已展示但未入库→被刷新抹掉"。
-      // 仅当本条消息携带工作流卡片时补一次富化保存——
-      // 服务端 saveChatHistory 的幂等保护会把同内容重复保存转为卡片字段更新
+      // 本条消息携带富化字段（工作流卡片/引用来源/文档失败回执）时合并为一次富化保存——
+      // 服务端 saveChatHistory 的幂等保护会把同内容重复保存转为缺失字段补充。
+      // 为什么必须合并为一次：各自独立 POST 会并发 findOne→整行 save，
+      // 后写者的旧快照会覆盖先写者刚补的字段（富化丢失），单次请求天然消除竞态
+      const enrichmentPayload: {
+        workflowCards?: typeof workflowCardsCollected;
+        citations?: typeof streamCitations;
+        documentFailures?: typeof streamDocumentFailed;
+      } = {};
       if (workflowCardsCollected.length > 0) {
-        void saveChatHistoryWithRetry({
-          sessionId: currentSessionId,
-          role: "assistant",
-          content: fullResponse,
-          workflowCards: workflowCardsCollected,
-        }).catch((saveError) => {
-          console.warn("工作流卡片富化保存失败（不影响回复展示）:", saveError);
-        });
+        enrichmentPayload.workflowCards = workflowCardsCollected;
       }
-
-      // 携带引用来源时同理补一次富化保存（可验证生成的历史恢复依赖此保存）
-      // 空值防护：与上方挂载分支同理，异常路径下 citations 可能缺失，避免 TypeError 中断尾部流程
       if (streamCitations && streamCitations.length > 0) {
+        enrichmentPayload.citations = streamCitations;
+      }
+      const streamDocumentFailed = aiResponse.documentFailed;
+      if (streamDocumentFailed && streamDocumentFailed.length > 0) {
+        // document_failed 事件在流关闭前已全部到达（服务端延迟落盘失败时在 [DONE] 前发送）
+        enrichmentPayload.documentFailures = streamDocumentFailed;
+      }
+      if (Object.keys(enrichmentPayload).length > 0) {
         void saveChatHistoryWithRetry({
           sessionId: currentSessionId,
           role: "assistant",
           content: fullResponse,
-          citations: streamCitations,
+          ...enrichmentPayload,
         }).catch((saveError) => {
-          console.warn("引用来源富化保存失败（不影响回复展示）:", saveError);
+          console.warn("富化保存失败（不影响回复展示）:", saveError);
         });
       }
 
