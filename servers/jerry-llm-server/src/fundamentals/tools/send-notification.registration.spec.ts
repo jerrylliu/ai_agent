@@ -146,9 +146,7 @@ describe('executeSendNotification 登记模式', () => {
         ctx,
       );
       expect(r.success).toBe(true);
-      expect(ctx.deliveryPlans[i].dedupeKey).toBe(
-        `delivery:sess-1:3:${i}`,
-      );
+      expect(ctx.deliveryPlans[i].dedupeKey).toBe(`delivery:sess-1:3:${i}`);
     }
     // 第 4 次调用：达上限被拒
     const fourth = await executeSendNotification(validParams, ctx);

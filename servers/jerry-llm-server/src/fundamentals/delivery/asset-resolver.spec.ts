@@ -13,7 +13,12 @@
  */
 
 jest.mock('../logger', () => ({
-  logger: { info: jest.fn(), warn: jest.fn(), error: jest.fn(), debug: jest.fn() },
+  logger: {
+    info: jest.fn(),
+    warn: jest.fn(),
+    error: jest.fn(),
+    debug: jest.fn(),
+  },
 }));
 
 const mockGetCachedDocument = jest.fn();
@@ -26,7 +31,8 @@ jest.mock('../tools/generate-document', () => ({
 
 jest.mock('../tools/multimodal-output', () => ({
   parseChartImageUrl: (...args: unknown[]) => mockParseChartImageUrl(...args),
-  parseMindmapImageUrl: (...args: unknown[]) => mockParseMindmapImageUrl(...args),
+  parseMindmapImageUrl: (...args: unknown[]) =>
+    mockParseMindmapImageUrl(...args),
 }));
 
 import { resolveFcAssetFromStores } from './asset-resolver';

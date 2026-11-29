@@ -1,4 +1,6 @@
 export { default as HeaderContent } from './HeaderContent';
+export { WelcomeChips } from './WelcomeChips';
+export { SystemStatsCard } from './SystemStatsCard';
 export { default as MemorySummaryDialog } from './MemorySummaryDialog';
 export { default as TokenUsagePanel } from './TokenUsagePanel';
 export { default as ToolUsagePanel } from './ToolUsagePanel';

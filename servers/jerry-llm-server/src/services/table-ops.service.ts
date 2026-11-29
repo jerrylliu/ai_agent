@@ -13,7 +13,10 @@
 
 import { Injectable } from '@nestjs/common';
 import { logger } from '../fundamentals/logger.js';
-import { parseTableOpsInstruction, isStructuredOutputUnavailable } from '../fundamentals/table-ops/parse.js';
+import {
+  parseTableOpsInstruction,
+  isStructuredOutputUnavailable,
+} from '../fundamentals/table-ops/parse.js';
 import {
   buildModelConfig,
   createRateLimitedLLM,
@@ -35,7 +38,10 @@ import {
   diffViolations,
   formatViolationsByRule,
 } from '../fundamentals/table-ops/rules.js';
-import type { RuleCheckResult, TableRuleRuntime } from '../fundamentals/table-ops/rules.js';
+import type {
+  RuleCheckResult,
+  TableRuleRuntime,
+} from '../fundamentals/table-ops/rules.js';
 import {
   buildClarifyPayload,
   checkOpsCompleteness,
@@ -55,7 +61,9 @@ import type { OpReport, TableOp } from '../fundamentals/table-ops/schema.js';
 /** 语义填充结果字段（TableOpsRunResult.semanticFill）：
  *  path='mapping' 映射路径已完成（sheetText 同步给出，前端展示映射明细+规则提议）；
  *  path='batch'   分批报价（无 sheetText，前端确认后调 semantic-fill/start 建任务） */
-export type SemanticFillInfo = SemanticFillMappingResult | SemanticFillBatchQuote;
+export type SemanticFillInfo =
+  | SemanticFillMappingResult
+  | SemanticFillBatchQuote;
 
 /** 表格指令执行结果（HTTP 响应体） */
 export interface TableOpsRunResult {
@@ -106,7 +114,9 @@ export class TableOpsService {
    * 加载文档的启用规则（失败只记日志返回空数组——规则器是增强护栏，
    * 不因自身故障拖垮表格指令主链路）。run / confirm 两条链路共用。
    */
-  private async loadRulesSafe(documentId?: number): Promise<TableRuleRuntime[]> {
+  private async loadRulesSafe(
+    documentId?: number,
+  ): Promise<TableRuleRuntime[]> {
     if (documentId === undefined) return [];
     try {
       return await this.tableRuleService.getEnabledRules(documentId);
@@ -145,7 +155,10 @@ export class TableOpsService {
       return { ok: false, message: '指令不能为空' };
     }
     if (trimmedInstruction.length > MAX_INSTRUCTION_LENGTH) {
-      return { ok: false, message: `指令过长（上限 ${MAX_INSTRUCTION_LENGTH} 字）` };
+      return {
+        ok: false,
+        message: `指令过长（上限 ${MAX_INSTRUCTION_LENGTH} 字）`,
+      };
     }
     if (!sheetText.trim()) {
       return { ok: false, message: '表格内容为空' };
@@ -272,12 +285,18 @@ export class TableOpsService {
   ): Promise<TableOpsRunResult> {
     // 进度发射器：seq 从 1 递增（与 react.ts 的事件结构一致）
     let seq = 0;
-    const emit = (phase: TableOpsProgressEvent['phase'], text: string): void => {
+    const emit = (
+      phase: TableOpsProgressEvent['phase'],
+      text: string,
+    ): void => {
       onProgress?.({ seq: ++seq, phase, text });
     };
     try {
       // 1. LLM 解析（意图 → 操作序列；参数不明 → needsClarify 反问请求）
-      const { ops, needsClarify } = await parseTableOpsInstruction(instruction, overview);
+      const { ops, needsClarify } = await parseTableOpsInstruction(
+        instruction,
+        overview,
+      );
 
       // 1.2 LLM 自报反问（参数不明）：措辞用模型的 question，选项内容仍由
       //     确定性分析器产出——绝不让 LLM 提供选项（防选项幻觉）
@@ -288,7 +307,12 @@ export class TableOpsService {
           opIndex: 0,
           reason: needsClarify.question,
         };
-        const payload = buildClarifyPayload(sheetText, syntheticGate, [], needsClarify.question);
+        const payload = buildClarifyPayload(
+          sheetText,
+          syntheticGate,
+          [],
+          needsClarify.question,
+        );
         payload.baseSheetText = sheetText;
         payload.baseSheetTextHash = hashSheetText(sheetText);
         // 发起时原文 hash：confirm 校验编辑器实时文本（卡片停留期间的编辑检测）
@@ -304,7 +328,8 @@ export class TableOpsService {
         });
         return {
           ok: false,
-          message: 'AI 认为该指令无需执行任何操作（可能表格已满足要求），请换一种说法重试',
+          message:
+            'AI 认为该指令无需执行任何操作（可能表格已满足要求），请换一种说法重试',
         };
       }
 
@@ -333,7 +358,8 @@ export class TableOpsService {
       // 1.5 语义填充分流（功能 4）：仅当闸门无法解析文本（gate === null）时可达——
       //     文本可解析时 semanticFill 已被闸门转为 fill-source clarify
       const semanticFillOp = ops.find(
-        (o): o is TableOp & { type: 'semanticFill' } => o.type === 'semanticFill',
+        (o): o is TableOp & { type: 'semanticFill' } =>
+          o.type === 'semanticFill',
       );
       if (semanticFillOp) {
         if (ops.length > 1) {
@@ -343,7 +369,12 @@ export class TableOpsService {
           };
         }
         emit('action', describeOpPending(semanticFillOp));
-        return this.runSemanticFill(instruction, sheetText, semanticFillOp, documentId);
+        return this.runSemanticFill(
+          instruction,
+          sheetText,
+          semanticFillOp,
+          documentId,
+        );
       }
 
       // 解析成功：先报计划（模型"想"了什么这里没有逐轮记录，用确定的操作数代替）
@@ -371,7 +402,10 @@ export class TableOpsService {
       if (rules.length > 0) {
         const check = checkRules(nextText, rules);
         const baselineCheck = checkRules(sheetText, rules);
-        const fresh = diffViolations(baselineCheck.violations, check.violations);
+        const fresh = diffViolations(
+          baselineCheck.violations,
+          check.violations,
+        );
         if (fresh.length > 0) {
           const freshCheck: RuleCheckResult = { ...check, violations: fresh };
           // 按规则聚合文案：规则名 + 违规数 + 前 3 个行号样本（与语义填充门禁共用）
@@ -382,7 +416,10 @@ export class TableOpsService {
             freshViolations: fresh.length,
             preExistingViolations: preExisting,
           });
-          emit('observation', `执行被规则门禁拦截（新增 ${fresh.length} 处违规），已整体撤销`);
+          emit(
+            'observation',
+            `执行被规则门禁拦截（新增 ${fresh.length} 处违规），已整体撤销`,
+          );
           return {
             ok: false,
             message:
@@ -451,14 +488,22 @@ export class TableOpsService {
         sheetText,
         targetColumn: op.targetColumn,
         hintColumns: op.hintColumns ?? [],
-        ...(op.targetSheet !== undefined ? { targetSheet: op.targetSheet } : {}),
-        ...(op.referenceSheet !== undefined ? { referenceSheet: op.referenceSheet } : {}),
+        ...(op.targetSheet !== undefined
+          ? { targetSheet: op.targetSheet }
+          : {}),
+        ...(op.referenceSheet !== undefined
+          ? { referenceSheet: op.referenceSheet }
+          : {}),
         ...(documentId !== undefined ? { documentId } : {}),
       });
 
       // 门禁拒绝最先判（ok 是布尔判别字段，判 false 后剩余联合只剩映射结果/分批报价）
       if (preview.ok === false) {
-        return { ok: false, message: preview.message, ruleViolations: preview.ruleViolations };
+        return {
+          ok: false,
+          message: preview.message,
+          ruleViolations: preview.ruleViolations,
+        };
       }
 
       // 分批报价：无副作用，前端确认后才真正开始
@@ -529,19 +574,39 @@ export class TableOpsService {
     documentId?: number;
     onProgress?: (event: TableOpsProgressEvent) => void;
   }): Promise<TableOpsRunResult> {
-    const { sheetText, sheetTextHash, liveSheetText, clarify, strategies, documentId, onProgress } = params;
+    const {
+      sheetText,
+      sheetTextHash,
+      liveSheetText,
+      clarify,
+      strategies,
+      documentId,
+      onProgress,
+    } = params;
     let seq = 0;
-    const emit = (phase: TableOpsProgressEvent['phase'], text: string): void => {
+    const emit = (
+      phase: TableOpsProgressEvent['phase'],
+      text: string,
+    ): void => {
       onProgress?.({ seq: ++seq, phase, text });
     };
 
     // TOCTOU 防护：执行基底必须与反问时一致（用户中途编辑过表格则拒绝）
     if (!sheetText.trim()) return { ok: false, message: '表格内容为空' };
-    if (clarify.baseSheetText !== undefined && clarify.baseSheetText !== sheetText) {
-      return { ok: false, message: '确认数据与发起反问时不一致，请重新发起指令' };
+    if (
+      clarify.baseSheetText !== undefined &&
+      clarify.baseSheetText !== sheetText
+    ) {
+      return {
+        ok: false,
+        message: '确认数据与发起反问时不一致，请重新发起指令',
+      };
     }
     if (hashSheetText(sheetText) !== sheetTextHash) {
-      return { ok: false, message: '表格内容已发生变化，请重新发起指令后再确认' };
+      return {
+        ok: false,
+        message: '表格内容已发生变化，请重新发起指令后再确认',
+      };
     }
     // 编辑器实时文本校验：ReAct 中途 clarify 的执行基底是中间态（baseSheetText，
     // 编辑器里没有），对它校验恒真、防不住卡片停留期间的用户编辑——
@@ -549,7 +614,10 @@ export class TableOpsService {
     if (clarify.originSheetTextHash !== undefined) {
       const live = liveSheetText ?? sheetText;
       if (hashSheetText(live) !== clarify.originSheetTextHash) {
-        return { ok: false, message: '表格内容已发生变化，请重新发起指令后再确认' };
+        return {
+          ok: false,
+          message: '表格内容已发生变化，请重新发起指令后再确认',
+        };
       }
     }
 
@@ -566,8 +634,12 @@ export class TableOpsService {
         const op: TableOp & { type: 'semanticFill' } = {
           type: 'semanticFill',
           targetColumn: aiMapping.targetColumn,
-          ...(aiMapping.targetSheet !== undefined ? { targetSheet: aiMapping.targetSheet } : {}),
-          ...(aiMapping.basisColumns.length > 0 ? { hintColumns: aiMapping.basisColumns } : {}),
+          ...(aiMapping.targetSheet !== undefined
+            ? { targetSheet: aiMapping.targetSheet }
+            : {}),
+          ...(aiMapping.basisColumns.length > 0
+            ? { hintColumns: aiMapping.basisColumns }
+            : {}),
         };
         emit('action', describeOpPending(op));
         return this.runSemanticFill(
@@ -579,7 +651,11 @@ export class TableOpsService {
       }
 
       // 策略 → 确定性 ops（用户确认后无 LLM 参与）：确定性前缀 + 编译产物
-      const compiled = compileStrategies(sheetText, strategies, clarify.pendingOps ?? []);
+      const compiled = compileStrategies(
+        sheetText,
+        strategies,
+        clarify.pendingOps ?? [],
+      );
       const ops: TableOp[] = [...(clarify.baseOps ?? []), ...compiled];
       if (ops.length === 0) {
         // keep-empty 等"放弃"策略：表格保持不变
@@ -600,7 +676,10 @@ export class TableOpsService {
       if (rules.length > 0) {
         const check = checkRules(nextText, rules);
         const baselineCheck = checkRules(sheetText, rules);
-        const fresh = diffViolations(baselineCheck.violations, check.violations);
+        const fresh = diffViolations(
+          baselineCheck.violations,
+          check.violations,
+        );
         if (fresh.length > 0) {
           const freshCheck: RuleCheckResult = { ...check, violations: fresh };
           const detail = formatViolationsByRule(freshCheck);
@@ -608,7 +687,10 @@ export class TableOpsService {
             module: 'TableOpsService',
             freshViolations: fresh.length,
           });
-          emit('observation', `执行被规则门禁拦截（新增 ${fresh.length} 处违规），已整体撤销`);
+          emit(
+            'observation',
+            `执行被规则门禁拦截（新增 ${fresh.length} 处违规），已整体撤销`,
+          );
           return {
             ok: false,
             message: `确认后的操作会新增违反表格规则的内容（${fresh.length} 处）：${detail}，已整体拒绝。`,

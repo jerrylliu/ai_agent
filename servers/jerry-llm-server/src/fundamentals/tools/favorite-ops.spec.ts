@@ -22,9 +22,9 @@ describe('favorite-ops 工具', () => {
    * ==================================================================*/
   describe('Schema', () => {
     it('toggle_document_favorite 应要求 key 与 favorited 必填', () => {
-      expect(
-        toggleDocumentFavoriteSchema.function.parameters.required,
-      ).toEqual(expect.arrayContaining(['key', 'favorited']));
+      expect(toggleDocumentFavoriteSchema.function.parameters.required).toEqual(
+        expect.arrayContaining(['key', 'favorited']),
+      );
     });
   });
 
@@ -94,9 +94,11 @@ describe('favorite-ops 工具', () => {
       const fresh = require('./favorite-ops');
       const setFavorite = jest.fn();
       fresh.initFavoriteOps({
-        findByKey: jest
-          .fn()
-          .mockResolvedValue({ key: 'gen_x', title: '别人的文档', userId: '99' }),
+        findByKey: jest.fn().mockResolvedValue({
+          key: 'gen_x',
+          title: '别人的文档',
+          userId: '99',
+        }),
         setFavorite,
       });
 

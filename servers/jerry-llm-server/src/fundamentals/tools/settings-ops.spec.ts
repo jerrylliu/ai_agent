@@ -79,7 +79,10 @@ describe('settings-ops 工具', () => {
 
       const r = await fresh.executeGetSystemStatus();
       expect(r.success).toBe(true);
-      expect(r.status.apiKeyConfigured).toEqual({ deepseek: true, zhipu: false });
+      expect(r.status.apiKeyConfigured).toEqual({
+        deepseek: true,
+        zhipu: false,
+      });
       // 明文 Key 不得出现在任何返回字段中（密钥物理隔离边界）
       expect(JSON.stringify(r)).not.toContain('sk-secret-deepseek');
       expect(r.status.currentModel).toEqual({

@@ -44,9 +44,9 @@ describe('knowledge-source-ops 工具', () => {
     });
 
     it('rebuild_knowledge_index 应要求 confirm 必填', () => {
-      expect(
-        rebuildKnowledgeIndexSchema.function.parameters.required,
-      ).toEqual(expect.arrayContaining(['confirm']));
+      expect(rebuildKnowledgeIndexSchema.function.parameters.required).toEqual(
+        expect.arrayContaining(['confirm']),
+      );
     });
   });
 
@@ -199,9 +199,11 @@ describe('knowledge-source-ops 工具', () => {
       const syncSource = jest.fn().mockResolvedValue(undefined);
       fresh.initKnowledgeSourceTools({
         knowledgeSourceService: {
-          findOne: jest
-            .fn()
-            .mockResolvedValue({ id: 5, name: '同步中', lastSyncStatus: 'syncing' }),
+          findOne: jest.fn().mockResolvedValue({
+            id: 5,
+            name: '同步中',
+            lastSyncStatus: 'syncing',
+          }),
           syncSource,
         },
         documentService: {},
@@ -220,9 +222,11 @@ describe('knowledge-source-ops 工具', () => {
       const syncSource = jest.fn().mockResolvedValue(undefined);
       fresh.initKnowledgeSourceTools({
         knowledgeSourceService: {
-          findOne: jest
-            .fn()
-            .mockResolvedValue({ id: 6, name: '待同步', lastSyncStatus: 'success' }),
+          findOne: jest.fn().mockResolvedValue({
+            id: 6,
+            name: '待同步',
+            lastSyncStatus: 'success',
+          }),
           syncSource,
         },
         documentService: {},

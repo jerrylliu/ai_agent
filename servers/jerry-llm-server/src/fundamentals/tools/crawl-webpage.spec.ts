@@ -18,7 +18,14 @@ jest.mock('../web-crawler', () => ({
   crawlWebsite: jest.fn(),
 }));
 
+jest.mock('../url-guard', () => ({
+  assertPublicHttpUrlResolvable: jest.fn(),
+}));
+
 import { executeCrawlWebpage, crawlWebpageSchema } from './crawl-webpage';
+import { assertPublicHttpUrlResolvable } from '../url-guard';
+
+const mockGuard = assertPublicHttpUrlResolvable as unknown as jest.Mock;
 
 describe('crawl_webpage 工具', () => {
   describe('crawlWebpageSchema', () => {
@@ -39,6 +46,23 @@ describe('crawl_webpage 工具', () => {
   describe('executeCrawlWebpage', () => {
     beforeEach(() => {
       jest.clearAllMocks();
+      // 默认放行：安全校验通过，聚焦测试工具本身的抓取逻辑
+      mockGuard.mockResolvedValue({ ok: true });
+    });
+
+    it('URL 指向私网/解析到内网时应拒绝抓取且不调用 crawlWebsite', async () => {
+      const { crawlWebsite } = require('../web-crawler');
+      mockGuard.mockResolvedValue({
+        ok: false,
+        reason: 'URL 解析结果指向内网/环回地址',
+      });
+
+      const r = await executeCrawlWebpage({
+        url: 'https://rebind.example.com',
+      });
+      expect(r.error).toContain('URL 不允许访问');
+      expect(r.error).toContain('内网');
+      expect(crawlWebsite).not.toHaveBeenCalled();
     });
 
     it('URL 为空时应返回错误', async () => {

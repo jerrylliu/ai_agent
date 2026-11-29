@@ -13,18 +13,15 @@ const redisSet = jest.fn(
 const redisDel = jest.fn(async (k: string) => {
   redisStore.delete(k);
 });
-const redisScan = jest.fn(async (
-  cursor: number,
-  _match: string,
-  _pattern: string,
-  _count: string,
-) => {
-  // 简化模拟：一次性返回所有匹配键，cursor 结束
-  const all = [...redisStore.keys()].filter((k) =>
-    k.startsWith('delivery:plan:'),
-  );
-  return [0, all];
-});
+const redisScan = jest.fn(
+  async (cursor: number, _match: string, _pattern: string, _count: string) => {
+    // 简化模拟：一次性返回所有匹配键，cursor 结束
+    const all = [...redisStore.keys()].filter((k) =>
+      k.startsWith('delivery:plan:'),
+    );
+    return [0, all];
+  },
+);
 
 jest.mock('../logger.js', () => ({
   logger: {
@@ -36,7 +33,12 @@ jest.mock('../logger.js', () => ({
 }));
 
 jest.mock('../redis-client.js', () => ({
-  getRedis: () => ({ get: redisGet, set: redisSet, del: redisDel, scan: redisScan }),
+  getRedis: () => ({
+    get: redisGet,
+    set: redisSet,
+    del: redisDel,
+    scan: redisScan,
+  }),
 }));
 
 jest.mock('./delivery-executor', () => ({
@@ -92,9 +94,7 @@ describe('persistPendingPlan / clearPendingPlan', () => {
 
   it('Redis set 抛异常 → 静默降级不抛出', async () => {
     redisSet.mockRejectedValueOnce(new Error('connection lost'));
-    await expect(
-      persistPendingPlan(makePlan()),
-    ).resolves.toBeUndefined();
+    await expect(persistPendingPlan(makePlan())).resolves.toBeUndefined();
   });
 });
 
@@ -103,7 +103,14 @@ describe('compensateStalePlans', () => {
     const plan = makePlan();
     await persistPendingPlan(plan);
     mockedExecute.mockResolvedValue([
-      { dedupeKey: plan.dedupeKey, success: true, channel: 'email', delivered: 1, idempotentHit: false, sentAt: Date.now() },
+      {
+        dedupeKey: plan.dedupeKey,
+        success: true,
+        channel: 'email',
+        delivered: 1,
+        idempotentHit: false,
+        sentAt: Date.now(),
+      },
     ]);
 
     const n = await compensateStalePlans();
@@ -123,7 +130,14 @@ describe('compensateStalePlans', () => {
     const good = makePlan();
     await persistPendingPlan(good);
     mockedExecute.mockResolvedValue([
-      { dedupeKey: good.dedupeKey, success: true, channel: 'email', delivered: 1, idempotentHit: false, sentAt: Date.now() },
+      {
+        dedupeKey: good.dedupeKey,
+        success: true,
+        channel: 'email',
+        delivered: 1,
+        idempotentHit: false,
+        sentAt: Date.now(),
+      },
     ]);
 
     const n = await compensateStalePlans();
@@ -136,7 +150,7 @@ describe('compensateStalePlans', () => {
   it('超过补偿尝试上限的计划被放弃删键', async () => {
     const plan = makePlan();
     // 模拟已尝试 2 次（达到 MAX_COMPENSATION_ATTEMPTS）
-    await persistPendingPlan({ ...plan, } as DeliveryPlan);
+    await persistPendingPlan({ ...plan } as DeliveryPlan);
     redisStore.set(
       `delivery:plan:${plan.dedupeKey}`,
       JSON.stringify({ ...plan, compensationAttempts: 2 }),
@@ -151,10 +165,18 @@ describe('compensateStalePlans', () => {
 
   it('防雪崩：单轮最多补偿 3 个（MAX_COMPENSATE_PER_SCAN）', async () => {
     for (let i = 0; i < 5; i++) {
-      await persistPendingPlan(makePlan({ dedupeKey: buildDedupeKey('s', 1, i) }));
+      await persistPendingPlan(
+        makePlan({ dedupeKey: buildDedupeKey('s', 1, i) }),
+      );
     }
     mockedExecute.mockResolvedValue([
-      { success: true, channel: 'email', delivered: 1, idempotentHit: false, sentAt: Date.now() },
+      {
+        success: true,
+        channel: 'email',
+        delivered: 1,
+        idempotentHit: false,
+        sentAt: Date.now(),
+      },
     ]);
 
     const n = await compensateStalePlans();

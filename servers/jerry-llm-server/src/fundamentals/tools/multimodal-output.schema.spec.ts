@@ -126,12 +126,12 @@ describe('extractLabels / extractSeries / extractPieItems', () => {
   });
 
   it('标准 series 形态优先，data|values 双收', () => {
-    expect(
-      extractSeries({ series: [{ name: 'n', values: [1, 2] }] }),
-    ).toEqual([{ name: 'n', data: [1, 2] }]);
-    expect(
-      extractSeries({ series: [{ name: 'n', data: [3] }] }),
-    ).toEqual([{ name: 'n', data: [3] }]);
+    expect(extractSeries({ series: [{ name: 'n', values: [1, 2] }] })).toEqual([
+      { name: 'n', data: [1, 2] },
+    ]);
+    expect(extractSeries({ series: [{ name: 'n', data: [3] }] })).toEqual([
+      { name: 'n', data: [3] },
+    ]);
   });
 
   it('pie：items/data/series 数组与 {名称:数值} 字典形态均可提取', () => {
@@ -297,8 +297,7 @@ describe('generateChartSchema', () => {
     const r = safeParseToolParams(generateChartParamsSchema, {
       chartType: 'line',
       title: '重庆未来天气趋势（2026年10月12日起）',
-      data:
-        '{"labels":["10-12","10-13","10-14"],"series":[{"name":"最高气温(℃)","values":[25,25,22]},{"name":"最低气温(℃)","values":[19,19,19]}]}',
+      data: '{"labels":["10-12","10-13","10-14"],"series":[{"name":"最高气温(℃)","values":[25,25,22]},{"name":"最低气温(℃)","values":[19,19,19]}]}',
     });
     expect(r.success).toBe(true);
     if (r.success) {

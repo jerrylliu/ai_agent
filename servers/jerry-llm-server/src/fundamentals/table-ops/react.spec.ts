@@ -51,7 +51,11 @@ const NAME_WHITELIST: TableRuleRuntime = {
 } as unknown as TableRuleRuntime;
 
 /** 决策工厂：执行一个带条件的 updateCells 后结束（无条件更新会被完备性闸门转反问） */
-function updateThenDone(column: string, newValue: string, where: WhereClause): unknown[] {
+function updateThenDone(
+  column: string,
+  newValue: string,
+  where: WhereClause,
+): unknown[] {
   return [
     {
       thought: '需要更新单元格',
@@ -84,14 +88,25 @@ describe('ReactDecisionSchema', () => {
       }).success,
     ).toBe(true);
     expect(
-      ReactDecisionSchema.safeParse({ thought: 'x', done: true, summary: '完成' }).success,
+      ReactDecisionSchema.safeParse({
+        thought: 'x',
+        done: true,
+        summary: '完成',
+      }).success,
     ).toBe(true);
   });
 
   it('needsClarify 反问决策：done=false 且无 op 时合法，夹带 op 或 done=true 时拒绝', () => {
-    const clarify = { kind: 'fill-source', question: '空缺内容按什么策略补充？' };
+    const clarify = {
+      kind: 'fill-source',
+      question: '空缺内容按什么策略补充？',
+    };
     expect(
-      ReactDecisionSchema.safeParse({ thought: 'x', done: false, needsClarify: clarify }).success,
+      ReactDecisionSchema.safeParse({
+        thought: 'x',
+        done: false,
+        needsClarify: clarify,
+      }).success,
     ).toBe(true);
     expect(
       ReactDecisionSchema.safeParse({
@@ -134,23 +149,34 @@ describe('describeOpPending', () => {
 
   it('updateCells / deleteRows：条件描述可读', () => {
     expect(
-      describeOpPending({ type: 'updateCells', targetColumn: '备注', newValue: 'x' }),
+      describeOpPending({
+        type: 'updateCells',
+        targetColumn: '备注',
+        newValue: 'x',
+      }),
     ).toContain('正在更新');
     expect(
       describeOpPending({
         type: 'deleteRows',
-        where: { mode: 'or', conditions: [
-          { column: '名称', op: 'empty' },
-          { column: '数量', op: 'lt', value: '0' },
-        ] },
+        where: {
+          mode: 'or',
+          conditions: [
+            { column: '名称', op: 'empty' },
+            { column: '数量', op: 'lt', value: '0' },
+          ],
+        },
       }),
     ).toContain('名称 为空 或 数量 小于 0');
   });
 
   it('setHeaderRow / groupCreateSheet 文案', () => {
-    expect(describeOpPending({ type: 'setHeaderRow', headerRow: 3, targetSheet: '汇总' })).toContain(
-      '第 3 行设为表头',
-    );
+    expect(
+      describeOpPending({
+        type: 'setHeaderRow',
+        headerRow: 3,
+        targetSheet: '汇总',
+      }),
+    ).toContain('第 3 行设为表头');
     expect(
       describeOpPending({
         type: 'groupCreateSheet',
@@ -175,7 +201,11 @@ describe('describeOpPending', () => {
       }),
     ).toContain('按「名称」从「表1」关联填充「表二」的「a1」');
     expect(
-      describeOpPending({ type: 'fillConstant', targetColumn: '备注', value: '待定' }),
+      describeOpPending({
+        type: 'fillConstant',
+        targetColumn: '备注',
+        value: '待定',
+      }),
     ).toContain('空格填充为「待定」');
   });
 });
@@ -189,7 +219,9 @@ describe('runReactiveOps', () => {
       instruction: '把 a 的金额改为 99',
       sheetText: SHEET_TEXT,
       overview: '概览',
-      llm: makeLLM(updateThenDone('金额', '99', { column: '名称', op: 'eq', value: 'a' })),
+      llm: makeLLM(
+        updateThenDone('金额', '99', { column: '名称', op: 'eq', value: 'a' }),
+      ),
       modelId: 'test-model',
       rules: [],
       onProgress: (e) => events.push(e),
@@ -199,7 +231,12 @@ describe('runReactiveOps', () => {
     expect(outcome.sheetText).toContain('a,2,10,99');
     expect(outcome.summary).toBe('更新完成');
     expect(outcome.report).toHaveLength(1);
-    expect(events.map((e) => e.phase)).toEqual(['thought', 'action', 'observation', 'thought']);
+    expect(events.map((e) => e.phase)).toEqual([
+      'thought',
+      'action',
+      'observation',
+      'thought',
+    ]);
     // action 文案是人类可读的进行时描述
     expect(events[1].text).toContain('正在更新');
   });
@@ -210,8 +247,26 @@ describe('runReactiveOps', () => {
       sheetText: SHEET_TEXT,
       overview: '概览',
       llm: makeLLM([
-        { thought: '改列', done: false, op: { type: 'updateCells', targetColumn: '不存在的列', newValue: '1', where: { column: '名称', op: 'eq', value: 'a' } } },
-        { thought: '改对列', done: false, op: { type: 'updateCells', targetColumn: '金额', newValue: '1', where: { column: '名称', op: 'eq', value: 'a' } } },
+        {
+          thought: '改列',
+          done: false,
+          op: {
+            type: 'updateCells',
+            targetColumn: '不存在的列',
+            newValue: '1',
+            where: { column: '名称', op: 'eq', value: 'a' },
+          },
+        },
+        {
+          thought: '改对列',
+          done: false,
+          op: {
+            type: 'updateCells',
+            targetColumn: '金额',
+            newValue: '1',
+            where: { column: '名称', op: 'eq', value: 'a' },
+          },
+        },
         { thought: '完成', done: true, summary: '已更新' },
       ]),
       modelId: 'test-model',
@@ -229,7 +284,11 @@ describe('runReactiveOps', () => {
       sheetText: SHEET_TEXT,
       overview: '概览',
       llm: makeLLM([
-        ...updateThenDone('名称', 'c', { column: '名称', op: 'eq', value: 'b' }),
+        ...updateThenDone('名称', 'c', {
+          column: '名称',
+          op: 'eq',
+          value: 'b',
+        }),
         // 被拦截后模型放弃
       ]),
       modelId: 'test-model',
@@ -259,7 +318,13 @@ describe('runReactiveOps', () => {
       instruction: '把 b 的金额改为 2000',
       sheetText: SHEET_TEXT,
       overview: '概览',
-      llm: makeLLM(updateThenDone('金额', '2000', { column: '名称', op: 'eq', value: 'b' })),
+      llm: makeLLM(
+        updateThenDone('金额', '2000', {
+          column: '名称',
+          op: 'eq',
+          value: 'b',
+        }),
+      ),
       modelId: 'test-model',
       rules: [rangeRule],
     });
@@ -276,7 +341,11 @@ describe('runReactiveOps', () => {
       sheetText: SHEET_TEXT,
       overview: '概览',
       llm: makeLLM([
-        { thought: '语义填充', done: false, op: { type: 'semanticFill', targetColumn: '名称' } },
+        {
+          thought: '语义填充',
+          done: false,
+          op: { type: 'semanticFill', targetColumn: '名称' },
+        },
       ]),
       modelId: 'test-model',
       rules: [],
@@ -296,8 +365,16 @@ describe('runReactiveOps', () => {
       sheetText: SHEET_TEXT,
       overview: '概览',
       llm: makeLLM([
-        { thought: '先加列', done: false, op: { type: 'addColumn', header: '备注' } },
-        { thought: '再填充', done: false, op: { type: 'semanticFill', targetColumn: '备注' } },
+        {
+          thought: '先加列',
+          done: false,
+          op: { type: 'addColumn', header: '备注' },
+        },
+        {
+          thought: '再填充',
+          done: false,
+          op: { type: 'semanticFill', targetColumn: '备注' },
+        },
       ]),
       modelId: 'test-model',
       rules: [],
@@ -318,7 +395,10 @@ describe('runReactiveOps', () => {
         {
           thought: '填充来源不明确，需要反问',
           done: false,
-          needsClarify: { kind: 'fill-source', question: '空缺内容按什么策略补充？' },
+          needsClarify: {
+            kind: 'fill-source',
+            question: '空缺内容按什么策略补充？',
+          },
         },
       ]),
       modelId: 'test-model',
@@ -337,7 +417,11 @@ describe('runReactiveOps', () => {
       sheetText: SHEET_TEXT,
       overview: '概览',
       llm: makeLLM([
-        { thought: '全列更新', done: false, op: { type: 'updateCells', targetColumn: '金额', newValue: '1' } },
+        {
+          thought: '全列更新',
+          done: false,
+          op: { type: 'updateCells', targetColumn: '金额', newValue: '1' },
+        },
       ]),
       modelId: 'test-model',
       rules: [],
@@ -416,7 +500,11 @@ describe('runReactiveOps', () => {
       sheetText: SHEET_TEXT,
       overview: '概览',
       llm: makeLLM([
-        { thought: '删不存在的列', done: false, op: { type: 'deleteColumn', column: '不存在' } },
+        {
+          thought: '删不存在的列',
+          done: false,
+          op: { type: 'deleteColumn', column: '不存在' },
+        },
         { thought: '放弃', done: true, summary: '该列不存在，无法删除' },
       ]),
       modelId: 'test-model',

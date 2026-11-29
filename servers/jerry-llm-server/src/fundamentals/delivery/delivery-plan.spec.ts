@@ -56,7 +56,10 @@ describe('delivery-plan', () => {
         filename: `f${i}.png`,
         url: `fc://image/k${i}`,
       }));
-      const r = deliveryPlanSchema.safeParse({ ...validPlan, attachments: many });
+      const r = deliveryPlanSchema.safeParse({
+        ...validPlan,
+        attachments: many,
+      });
       expect(r.success).toBe(false);
     });
   });
@@ -82,10 +85,13 @@ describe('delivery-plan', () => {
       expect(isFcProtocolUrl(url)).toBe(false);
     });
 
-    it.each(['https://x.com/a', 'HTTP://x.com/b'])('http 大小写不敏感 %s', (url) => {
-      expect(isHttpUrl(url)).toBe(true);
-      expect(isFcProtocolUrl(url)).toBe(false);
-    });
+    it.each(['https://x.com/a', 'HTTP://x.com/b'])(
+      'http 大小写不敏感 %s',
+      (url) => {
+        expect(isHttpUrl(url)).toBe(true);
+        expect(isFcProtocolUrl(url)).toBe(false);
+      },
+    );
   });
 
   describe('buildDedupeKey', () => {

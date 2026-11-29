@@ -11,7 +11,10 @@ import {
   guardExtractedMemories,
   BUILTIN_MEMORY_CATEGORIES,
 } from '../memory-extractor';
-import { mergeWithBudget, type MemoryInjectItem } from '../../services/memory.service';
+import {
+  mergeWithBudget,
+  type MemoryInjectItem,
+} from '../../services/memory.service';
 
 // ==================== 类别守护 ====================
 

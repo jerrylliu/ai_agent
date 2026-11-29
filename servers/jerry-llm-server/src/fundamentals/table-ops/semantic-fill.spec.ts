@@ -82,8 +82,12 @@ describe('汇总行声明式排除（totalRowIndexes）', () => {
   });
 
   it('buildCrossSheetReference：总行不作为跨表参照样本', () => {
-    const target = parseSheetData('Sheet: 目标\nTotalRow: 3\n产品,销售员\n办公椅,\n总计,6\n')[0];
-    const ref = parseSheetData('Sheet: 参照\n产品,类型\n办公椅,家电\n总计,6\n')[0];
+    const target = parseSheetData(
+      'Sheet: 目标\nTotalRow: 3\n产品,销售员\n办公椅,\n总计,6\n',
+    )[0];
+    const ref = parseSheetData(
+      'Sheet: 参照\n产品,类型\n办公椅,家电\n总计,6\n',
+    )[0];
     const text = buildCrossSheetReference(target, ref, ['产品']);
     // 若总行未排除会多出 "产品=总计 → 类型=6"
     expect(text).toBe('产品=办公椅 → 类型=家电');
@@ -95,7 +99,12 @@ describe('汇总行声明式排除（totalRowIndexes）', () => {
 describe('analyzeFillGaps - 基本统计', () => {
   it('目标列为空的行被找出，行号 1 起不含表头；非空行忽略', () => {
     const sheet = parseSheetData(
-      singleSheetText('城市,区域,销售额', '北京,,100', '上海,华东,200', '广州,,300'),
+      singleSheetText(
+        '城市,区域,销售额',
+        '北京,,100',
+        '上海,华东,200',
+        '广州,,300',
+      ),
     )[0];
     const stats = analyzeFillGaps(sheet, '区域', ['城市']);
     expect(stats.targetColumn).toBe('区域');
@@ -122,7 +131,13 @@ describe('analyzeFillGaps - 基本统计', () => {
   });
 
   it('单依据列的去重键不含拼接符，直接用原值', () => {
-    const sheet = makeSheet(['城市', '区域'], [['北京', ''], ['上海', '']]);
+    const sheet = makeSheet(
+      ['城市', '区域'],
+      [
+        ['北京', ''],
+        ['上海', ''],
+      ],
+    );
     const stats = analyzeFillGaps(sheet, '区域', ['城市']);
     expect(stats.distinctBasisValues).toEqual(['北京', '上海']);
   });
@@ -145,7 +160,9 @@ describe('analyzeFillGaps - 兜底与边界', () => {
 
   it('指定的依据列不存在 → 抛 TableOpsError', () => {
     const sheet = makeSheet(['城市', '区域'], [['北京', '']]);
-    expect(() => analyzeFillGaps(sheet, '区域', ['不存在的列'])).toThrow(TableOpsError);
+    expect(() => analyzeFillGaps(sheet, '区域', ['不存在的列'])).toThrow(
+      TableOpsError,
+    );
   });
 
   it('目标列不存在 → 抛 TableOpsError', () => {
@@ -181,7 +198,13 @@ describe('analyzeFillGaps - 兜底与边界', () => {
   });
 
   it('目标列空单元格含纯空格也视为空', () => {
-    const sheet = makeSheet(['城市', '区域'], [['北京', '  '], ['上海', '']]);
+    const sheet = makeSheet(
+      ['城市', '区域'],
+      [
+        ['北京', '  '],
+        ['上海', ''],
+      ],
+    );
     const stats = analyzeFillGaps(sheet, '区域', ['城市']);
     expect(stats.emptyRowIndexes).toEqual([1, 2]);
   });
@@ -191,7 +214,14 @@ describe('analyzeFillGaps - 兜底与边界', () => {
 
 describe('fillMappingMissing', () => {
   const stats = analyzeFillGaps(
-    makeSheet(['城市', '区域'], [['北京', ''], ['上海', ''], ['广州', '']]),
+    makeSheet(
+      ['城市', '区域'],
+      [
+        ['北京', ''],
+        ['上海', ''],
+        ['广州', ''],
+      ],
+    ),
     '区域',
     ['城市'],
   );
@@ -251,7 +281,10 @@ describe('applyFillMapping', () => {
   it('多依据列：键按 " | " 拼接匹配', () => {
     const sheet = makeSheet(
       ['城市', '门店', '区域'],
-      [['北京', 'A店', ''], ['北京', 'B店', '']],
+      [
+        ['北京', 'A店', ''],
+        ['北京', 'B店', ''],
+      ],
     );
     const mapping = new Map([
       ['北京 | A店', '华北一区'],
@@ -264,7 +297,13 @@ describe('applyFillMapping', () => {
   });
 
   it('映射里没有的依据值 → 跳过该行不写入（调用方负责前置校验）', () => {
-    const sheet = makeSheet(['城市', '区域'], [['北京', ''], ['广州', '']]);
+    const sheet = makeSheet(
+      ['城市', '区域'],
+      [
+        ['北京', ''],
+        ['广州', ''],
+      ],
+    );
     const mapping = new Map([['北京', '华北']]);
     const applied = applyFillMapping(sheet, '区域', ['城市'], mapping);
     expect(applied).toBe(1);
@@ -297,7 +336,10 @@ describe('splitBatches', () => {
 
   it('恰好整批 → 不产生空批', () => {
     const batches = splitBatches([1, 2, 3, 4], 2);
-    expect(batches).toEqual([[1, 2], [3, 4]]);
+    expect(batches).toEqual([
+      [1, 2],
+      [3, 4],
+    ]);
   });
 
   it('空行号清单 → 空批数组', () => {
@@ -504,7 +546,9 @@ describe('buildCrossSheetReference - 跨表对照文本', () => {
 
   it('参照表存在该列但值都对不上 → 返回 undefined（无参照价值）', () => {
     const emptyRef = makeSheet(['产品', '类型'], [['空调', '家电']]);
-    expect(buildCrossSheetReference(target, emptyRef, ['产品'])).toBeUndefined();
+    expect(
+      buildCrossSheetReference(target, emptyRef, ['产品']),
+    ).toBeUndefined();
   });
 
   it('maxLines 截断对照行数', () => {

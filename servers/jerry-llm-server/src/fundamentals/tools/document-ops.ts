@@ -132,10 +132,7 @@ export async function executeCreateDocument(
 
 export const updateDocumentParamsSchema = z.object({
   documentId: z.number().int().positive().describe('要更新的文档ID'),
-  content: z
-    .string()
-    .min(1)
-    .describe('新的文档内容（纯文本或 Markdown 格式）'),
+  content: z.string().min(1).describe('新的文档内容（纯文本或 Markdown 格式）'),
   title: z.string().optional().describe('新标题（可选，不传则保持原标题）'),
   tags: z
     .array(z.string())

@@ -144,7 +144,13 @@ async function bootstrap() {
   });
   const speechService = app.get(SpeechService);
   const authService = app.get(AuthService);
-  wss.on('connection', createSpeechWsHandler(speechService, authService));
+  // ws 'connection' 回调期望 void 返回，async handler 需显式 void 化
+  const speechWsHandler = createSpeechWsHandler(speechService, authService);
+  wss.on(
+    'connection',
+    (...args: Parameters<typeof speechWsHandler>) =>
+      void speechWsHandler(...args),
+  );
 
   // ============================================
   // 优雅关闭：进程收到 SIGINT/SIGTERM 时回收 Redis 连接

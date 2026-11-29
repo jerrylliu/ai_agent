@@ -266,7 +266,10 @@ export class MemoryService {
       searchMemoryVectors(params),
       new Promise<never>((_, reject) =>
         setTimeout(
-          () => reject(new Error(`记忆向量检索超时(${config.memoryVectorTimeoutMs}ms)`)),
+          () =>
+            reject(
+              new Error(`记忆向量检索超时(${config.memoryVectorTimeoutMs}ms)`),
+            ),
           config.memoryVectorTimeoutMs,
         ),
       ),
@@ -286,11 +289,14 @@ export class MemoryService {
         countMemoryVectorsForUser(userId),
       ]);
       if (mysqlCount > 0 && vectorCount === 0) {
-        logger.warn('记忆假空检测命中：MySQL 有记忆但向量库为空，触发自愈重建', {
-          module: 'MemoryService',
-          userId,
-          mysqlCount,
-        });
+        logger.warn(
+          '记忆假空检测命中：MySQL 有记忆但向量库为空，触发自愈重建',
+          {
+            module: 'MemoryService',
+            userId,
+            mysqlCount,
+          },
+        );
         await this.rebuildVectorsForUser(userId);
       }
     } catch (e: any) {
@@ -329,10 +335,7 @@ export class MemoryService {
       // 边界自愈：存量数据从未同步过向量（vectorSynced=false），此时仅改属性
       // 会命中"仅 metadata 更新但向量不存在"——自动降级全量重试一次，
       // 避免用户看到"待同步"还得手动补传
-      if (
-        !contentChanged &&
-        e.message?.includes('向量不存在')
-      ) {
+      if (!contentChanged && e.message?.includes('向量不存在')) {
         try {
           await upsertMemoryVector({
             memoryId: memory.id,
@@ -385,7 +388,10 @@ export class MemoryService {
    *
    * @throws 记忆不存在/不属于该用户时抛错（防止跨用户操作他人记忆）
    */
-  async syncSingleMemoryVector(memoryId: number, userId: string): Promise<void> {
+  async syncSingleMemoryVector(
+    memoryId: number,
+    userId: string,
+  ): Promise<void> {
     const memory = await this.userMemoryRepository.findOne({
       where: { id: memoryId, userId },
     });
@@ -432,10 +438,7 @@ export class MemoryService {
         updatedAt: m.updatedAt,
       })),
     });
-    await this.userMemoryRepository.update(
-      { userId },
-      { vectorSynced: true },
-    );
+    await this.userMemoryRepository.update({ userId }, { vectorSynced: true });
     return written;
   }
 
@@ -627,10 +630,10 @@ export class MemoryService {
       throw new Error('记忆不存在');
     }
 
-    const contentChanged =
-      content !== undefined && content !== memory.content;
+    const contentChanged = content !== undefined && content !== memory.content;
     const categoryChanged =
-      category !== undefined && (guardCategory(category) ?? memory.category) !== memory.category;
+      category !== undefined &&
+      (guardCategory(category) ?? memory.category) !== memory.category;
     const importanceChanged =
       importance !== undefined && importance !== memory.importance;
     const attrsChanged = categoryChanged || importanceChanged;

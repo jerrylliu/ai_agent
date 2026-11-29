@@ -110,11 +110,15 @@ export function cleanMessagesForFinalSummary(
       if (!(msg instanceof ToolMessage)) continue;
       const toolName =
         (typeof msg.name === 'string' && msg.name) ||
-        (msg.tool_call_id ? toolCallIdToName.get(msg.tool_call_id) : undefined) ||
+        (msg.tool_call_id
+          ? toolCallIdToName.get(msg.tool_call_id)
+          : undefined) ||
         '工具';
       const content = typeof msg.content === 'string' ? msg.content : '';
       if (content) {
-        lastRoundResults.push(`- [${toolName}] ${truncate(content, MAX_TOOL_RESULT_CHARS)}`);
+        lastRoundResults.push(
+          `- [${toolName}] ${truncate(content, MAX_TOOL_RESULT_CHARS)}`,
+        );
       }
     }
   }

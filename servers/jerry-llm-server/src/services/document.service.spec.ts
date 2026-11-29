@@ -213,9 +213,7 @@ describe('DocumentService.diffVersions', () => {
     // 不显式设置会被其他用例泄漏的 mockReturnValue 污染（测试顺序脆弱性）
     const { readVersionFile } = require('../fundamentals/file-storage');
     (readVersionFile as jest.Mock).mockReturnValue(null);
-    await expect(service.diffVersions(1, 101, 102)).rejects.toThrow(
-      /v2.*丢失/,
-    );
+    await expect(service.diffVersions(1, 101, 102)).rejects.toThrow(/v2.*丢失/);
   });
 
   it('空内容但文件存在的版本是合法版本，允许参与对比（产出全文新增 diff）', async () => {

@@ -43,7 +43,12 @@ describe('checkRules / buildColumnStats - 汇总行跳过', () => {
 
   it('notEmpty：总行留空的格不违规', () => {
     const rules: TableRuleRuntime[] = [
-      { id: 1, name: '销售员不能留空', type: 'notEmpty', params: { column: '销售员' } },
+      {
+        id: 1,
+        name: '销售员不能留空',
+        type: 'notEmpty',
+        params: { column: '销售员' },
+      },
     ];
     const result = checkRules(text, rules);
     expect(result.violations).toHaveLength(0);
@@ -51,7 +56,12 @@ describe('checkRules / buildColumnStats - 汇总行跳过', () => {
 
   it('allowedValues：总行"总计"标签不在白名单也不违规', () => {
     const rules: TableRuleRuntime[] = [
-      { id: 2, name: '区域白名单', type: 'allowedValues', params: { column: '区域', values: ['华南', '华北'] } },
+      {
+        id: 2,
+        name: '区域白名单',
+        type: 'allowedValues',
+        params: { column: '区域', values: ['华南', '华北'] },
+      },
     ];
     const result = checkRules(text, rules);
     expect(result.violations).toHaveLength(0);
@@ -59,7 +69,12 @@ describe('checkRules / buildColumnStats - 汇总行跳过', () => {
 
   it('numericRange：总行 600 超上限不违规', () => {
     const rules: TableRuleRuntime[] = [
-      { id: 3, name: '销售额上限', type: 'numericRange', params: { column: '销售额', max: 500 } },
+      {
+        id: 3,
+        name: '销售额上限',
+        type: 'numericRange',
+        params: { column: '销售额', max: 500 },
+      },
     ];
     const result = checkRules(text, rules);
     expect(result.violations).toHaveLength(0);
@@ -68,7 +83,12 @@ describe('checkRules / buildColumnStats - 汇总行跳过', () => {
   it('unique：总行与明细行同值不算重复', () => {
     const dupText = text.replace('总计,,600', '总计,甲,600');
     const rules: TableRuleRuntime[] = [
-      { id: 4, name: '销售员唯一', type: 'unique', params: { column: '销售员' } },
+      {
+        id: 4,
+        name: '销售员唯一',
+        type: 'unique',
+        params: { column: '销售员' },
+      },
     ];
     const result = checkRules(dupText, rules);
     expect(result.violations).toHaveLength(0);
@@ -88,7 +108,12 @@ describe('checkRules / buildColumnStats - 汇总行跳过', () => {
       '总计,6,5800,600',
     ].join('\n');
     const rules: TableRuleRuntime[] = [
-      { id: 5, name: '销售额公式', type: 'formula', params: { targetColumn: '销售额', expression: '[数量]*[单价]' } },
+      {
+        id: 5,
+        name: '销售额公式',
+        type: 'formula',
+        params: { targetColumn: '销售额', expression: '[数量]*[单价]' },
+      },
     ];
     const result = checkRules(fText, rules);
     expect(result.violations).toHaveLength(0);
@@ -106,7 +131,12 @@ describe('checkRules / buildColumnStats - 汇总行跳过', () => {
 
 describe('checkRules - notEmpty 非空', () => {
   const rules: TableRuleRuntime[] = [
-    { id: 1, name: '区域不能留空', type: 'notEmpty', params: { column: '区域' } },
+    {
+      id: 1,
+      name: '区域不能留空',
+      type: 'notEmpty',
+      params: { column: '区域' },
+    },
   ];
 
   it('空单元格违规，行号从 1 起且不含表头', () => {
@@ -134,7 +164,11 @@ describe('checkRules - notEmpty 非空', () => {
     expect(result.checkedRules).toBe(0);
     expect(result.violations).toHaveLength(0);
     expect(result.invalidRules).toEqual([
-      { ruleId: 1, ruleName: '区域不能留空', reason: expect.stringContaining('找不到列') },
+      {
+        ruleId: 1,
+        ruleName: '区域不能留空',
+        reason: expect.stringContaining('找不到列'),
+      },
     ]);
   });
 });
@@ -186,7 +220,12 @@ describe('checkRules - numericRange 数值范围', () => {
 
   it('只设 min / 只设 max 的单边范围', () => {
     const minOnly: TableRuleRuntime[] = [
-      { id: 4, name: '下限', type: 'numericRange', params: { column: '数量', min: 1 } },
+      {
+        id: 4,
+        name: '下限',
+        type: 'numericRange',
+        params: { column: '数量', min: 1 },
+      },
     ];
     const result = checkRules(singleSheetText('数量', '5', '-3', ''), minOnly);
     expect(result.violations).toHaveLength(1);
@@ -194,7 +233,12 @@ describe('checkRules - numericRange 数值范围', () => {
     expect(result.violations[0].expectation).toContain('≥ 1');
 
     const maxOnly: TableRuleRuntime[] = [
-      { id: 5, name: '上限', type: 'numericRange', params: { column: '数量', max: 100 } },
+      {
+        id: 5,
+        name: '上限',
+        type: 'numericRange',
+        params: { column: '数量', max: 100 },
+      },
     ];
     const result2 = checkRules(singleSheetText('数量', '50', '200'), maxOnly);
     expect(result2.violations).toHaveLength(1);
@@ -210,7 +254,15 @@ describe('checkRules - unique 唯一性', () => {
 
   it('重复出现（首次除外）即违规，且指明与第几行重复；空值不参与比对', () => {
     // 注：空行会被 CSV 解析跳过，空单元格行必须写成 ','（两个空字段）
-    const text = singleSheetText('订单号', 'A001', 'A002', 'A001', ',', 'A002', ',');
+    const text = singleSheetText(
+      '订单号',
+      'A001',
+      'A002',
+      'A001',
+      ',',
+      'A002',
+      ',',
+    );
     const result = checkRules(text, rules);
     expect(result.violations).toHaveLength(2);
     expect(result.violations[0].rowIndex).toBe(3);
@@ -242,7 +294,9 @@ describe('checkRules - formula 跨列公式', () => {
     const result = checkRules(text, rules);
     expect(result.violations).toHaveLength(2);
     expect(result.violations[0].rowIndex).toBe(3);
-    expect(result.violations[0].expectation).toContain('销售额 = [数量]*[单价]');
+    expect(result.violations[0].expectation).toContain(
+      '销售额 = [数量]*[单价]',
+    );
     expect(result.violations[1].rowIndex).toBe(5);
   });
 
@@ -256,16 +310,32 @@ describe('checkRules - formula 跨列公式', () => {
 
   it('表达式语法错误 / 引用列缺失 → 规则失效不中断', () => {
     const badSyntax: TableRuleRuntime[] = [
-      { id: 8, name: '语法错', type: 'formula', params: { targetColumn: '销售额', expression: '[数量]*+' } },
+      {
+        id: 8,
+        name: '语法错',
+        type: 'formula',
+        params: { targetColumn: '销售额', expression: '[数量]*+' },
+      },
     ];
-    const r1 = checkRules(singleSheetText('数量,单价,销售额', '1,2,3'), badSyntax);
+    const r1 = checkRules(
+      singleSheetText('数量,单价,销售额', '1,2,3'),
+      badSyntax,
+    );
     expect(r1.invalidRules).toHaveLength(1);
     expect(r1.violations).toHaveLength(0);
 
     const missingRef: TableRuleRuntime[] = [
-      { id: 9, name: '引用缺失', type: 'formula', params: { targetColumn: '销售额', expression: '[库存]*[单价]' } },
+      {
+        id: 9,
+        name: '引用缺失',
+        type: 'formula',
+        params: { targetColumn: '销售额', expression: '[库存]*[单价]' },
+      },
     ];
-    const r2 = checkRules(singleSheetText('数量,单价,销售额', '1,2,3'), missingRef);
+    const r2 = checkRules(
+      singleSheetText('数量,单价,销售额', '1,2,3'),
+      missingRef,
+    );
     expect(r2.invalidRules[0].ruleId).toBe(9);
     expect(r2.invalidRules[0].reason).toContain('找不到列');
   });
@@ -276,7 +346,12 @@ describe('checkRules - 护栏', () => {
     const rows = Array.from({ length: 1001 }, () => ',');
     const text = `Sheet: 大表\n区域,数量\n${rows.join('\n')}`;
     const rules: TableRuleRuntime[] = [
-      { id: 10, name: '区域非空', type: 'notEmpty', params: { column: '区域' } },
+      {
+        id: 10,
+        name: '区域非空',
+        type: 'notEmpty',
+        params: { column: '区域' },
+      },
     ];
     const result = checkRules(text, rules);
     expect(result.violations).toHaveLength(1000);
@@ -287,7 +362,12 @@ describe('checkRules - 护栏', () => {
     const rows = Array.from({ length: 1000 }, () => ',');
     const text = `Sheet: 大表\n区域,数量\n${rows.join('\n')}`;
     const rules: TableRuleRuntime[] = [
-      { id: 12, name: '区域非空', type: 'notEmpty', params: { column: '区域' } },
+      {
+        id: 12,
+        name: '区域非空',
+        type: 'notEmpty',
+        params: { column: '区域' },
+      },
     ];
     const result = checkRules(text, rules);
     expect(result.violations).toHaveLength(1000);
@@ -296,7 +376,12 @@ describe('checkRules - 护栏', () => {
 
   it('无违规时 truncated 为 false', () => {
     const rules: TableRuleRuntime[] = [
-      { id: 11, name: '区域非空', type: 'notEmpty', params: { column: '区域' } },
+      {
+        id: 11,
+        name: '区域非空',
+        type: 'notEmpty',
+        params: { column: '区域' },
+      },
     ];
     const result = checkRules(singleSheetText('区域', '华南'), rules);
     expect(result.truncated).toBe(false);
@@ -326,7 +411,12 @@ describe('applyRuleFixes - 修复动作', () => {
   });
 
   it('formula：按表达式重算违规单元格；无法计算的行跳过', () => {
-    const text = singleSheetText('数量,单价,销售额', '2,3,99', '4,5,19', 'x,y,9');
+    const text = singleSheetText(
+      '数量,单价,销售额',
+      '2,3,99',
+      '4,5,19',
+      'x,y,9',
+    );
     const rules: TableRuleRuntime[] = [
       {
         id: 21,
@@ -371,7 +461,12 @@ describe('applyRuleFixes - 修复动作', () => {
   it('未配置修复动作 → 只标记不修复', () => {
     const text = singleSheetText('区域,数量', ',10');
     const rules: TableRuleRuntime[] = [
-      { id: 23, name: '区域非空', type: 'notEmpty', params: { column: '区域' } },
+      {
+        id: 23,
+        name: '区域非空',
+        type: 'notEmpty',
+        params: { column: '区域' },
+      },
     ];
     const check = checkRules(text, rules);
     const { sheetText, report } = applyRuleFixes(text, rules, check.violations);
@@ -516,7 +611,13 @@ describe('parseTableRuleJson - 脏数据兜底', () => {
   });
 
   it('fixActionJson 为 null → 无修复动作', () => {
-    const rule = parseTableRuleJson(2, '非空', 'notEmpty', JSON.stringify({ column: '区域' }), null);
+    const rule = parseTableRuleJson(
+      2,
+      '非空',
+      'notEmpty',
+      JSON.stringify({ column: '区域' }),
+      null,
+    );
     expect(rule).toEqual({
       id: 2,
       name: '非空',
@@ -529,9 +630,13 @@ describe('parseTableRuleJson - 脏数据兜底', () => {
   it('paramsJson 非法 JSON / 校验不过 / type 不认识 → 返回 null 不抛错', () => {
     expect(parseTableRuleJson(3, 'x', 'notEmpty', '{broken', null)).toBeNull();
     // params 缺 column 字段
-    expect(parseTableRuleJson(4, 'x', 'notEmpty', JSON.stringify({ min: 1 }), null)).toBeNull();
+    expect(
+      parseTableRuleJson(4, 'x', 'notEmpty', JSON.stringify({ min: 1 }), null),
+    ).toBeNull();
     // 未知的规则类型
-    expect(parseTableRuleJson(5, 'x', 'unknownType', JSON.stringify({}), null)).toBeNull();
+    expect(
+      parseTableRuleJson(5, 'x', 'unknownType', JSON.stringify({}), null),
+    ).toBeNull();
     // fixAction 形状非法
     expect(
       parseTableRuleJson(
@@ -561,8 +666,16 @@ describe('parseTableRuleJson - 脏数据兜底', () => {
       targetSheet: '销售明细',
     });
     // NULL/空串 → 未绑定（无 targetSheet 键，作用于第一个工作表）
-    expect(parseTableRuleJson(8, 'x', 'notEmpty', JSON.stringify({ column: '区域' }), null, null))
-      .not.toHaveProperty('targetSheet');
+    expect(
+      parseTableRuleJson(
+        8,
+        'x',
+        'notEmpty',
+        JSON.stringify({ column: '区域' }),
+        null,
+        null,
+      ),
+    ).not.toHaveProperty('targetSheet');
   });
 });
 
@@ -578,7 +691,12 @@ describe('checkRules - targetSheet 工作表绑定', () => {
   it('绑定第二个 sheet 的规则检查那张表；未绑定规则检查第一个 sheet', () => {
     const rules: TableRuleRuntime[] = [
       // 未绑定 → 第一个 sheet"目标"，金额 100 在范围内，无违规
-      { id: 1, name: '目标金额范围', type: 'numericRange', params: { column: '金额', min: 0, max: 10000 } },
+      {
+        id: 1,
+        name: '目标金额范围',
+        type: 'numericRange',
+        params: { column: '金额', min: 0, max: 10000 },
+      },
       // 绑定第二个 sheet"销售明细"，第 1 行区域为空
       {
         id: 2,
@@ -615,7 +733,11 @@ describe('checkRules - targetSheet 工作表绑定', () => {
     expect(result.checkedRules).toBe(0);
     expect(result.violations).toHaveLength(0);
     expect(result.invalidRules).toEqual([
-      { ruleId: 1, ruleName: '明细区域不能留空', reason: expect.stringContaining('找不到工作表') },
+      {
+        ruleId: 1,
+        ruleName: '明细区域不能留空',
+        reason: expect.stringContaining('找不到工作表'),
+      },
     ]);
   });
 
@@ -630,7 +752,10 @@ describe('checkRules - targetSheet 工作表绑定', () => {
       },
     ];
     // 第 2 行区域为空但销售额有值（纯空行会被解析器跳过，不能用空行测空缺）
-    const result = checkRules(singleSheetText('区域,销售额', '华南,100', ',200'), rules);
+    const result = checkRules(
+      singleSheetText('区域,销售额', '华南,100', ',200'),
+      rules,
+    );
     expect(result.invalidRules).toHaveLength(0);
     expect(result.violations).toHaveLength(1);
     expect(result.violations[0].rowIndex).toBe(2);
@@ -667,18 +792,27 @@ describe('applyRuleFixes - 多 sheet 修复', () => {
     const check = checkRules(text, rules);
     expect(check.violations).toHaveLength(2);
     // 默认字符串排序：目(U+76EE) < 销(U+9500)
-    expect(check.violations.map((v) => v.sheetName).sort()).toEqual(['目标', '销售明细']);
+    expect(check.violations.map((v) => v.sheetName).sort()).toEqual([
+      '目标',
+      '销售明细',
+    ]);
 
     const result = applyRuleFixes(text, rules, check.violations);
     // 无修复失败报告
-    expect(result.report.every((r) => !r.message.startsWith('修复失败'))).toBe(true);
+    expect(result.report.every((r) => !r.message.startsWith('修复失败'))).toBe(
+      true,
+    );
     // 目标 sheet：-5 被固定值改写为 0，数据行数不变（删行没有波及第一个 sheet）
     const blocks = result.sheetText.split('\n\n');
     expect(blocks[0]).toContain('2026-01-01,0');
     // 标题行 + 表头行 + 1 行数据
     expect(blocks[0].trim().split('\n')).toHaveLength(3);
     // 销售明细 sheet：空区域行被删除，只剩华南行
-    expect(blocks[1].trim().split('\n')).toEqual(['Sheet: 销售明细', '区域,销售额', '华南,200']);
+    expect(blocks[1].trim().split('\n')).toEqual([
+      'Sheet: 销售明细',
+      '区域,销售额',
+      '华南,200',
+    ]);
   });
 });
 
@@ -699,8 +833,16 @@ describe('diffViolations - 多重集差集', () => {
   });
 
   it('after 与 before 完全一致 → 无新增', () => {
-    const list = [mk({}), mk({ rowIndex: 2, currentValue: 'x', expectation: '应为 A/B 之一' })];
-    expect(diffViolations(list, list.map((v) => ({ ...v })))).toEqual([]);
+    const list = [
+      mk({}),
+      mk({ rowIndex: 2, currentValue: 'x', expectation: '应为 A/B 之一' }),
+    ];
+    expect(
+      diffViolations(
+        list,
+        list.map((v) => ({ ...v })),
+      ),
+    ).toEqual([]);
   });
 
   it('after 多出的违规 → 报告为新增', () => {
@@ -729,7 +871,9 @@ describe('diffViolations - 多重集差集', () => {
 
   it('不同规则/不同列的相似违规不互抵（键含 ruleId 与列名）', () => {
     const before = [mk({ ruleId: 1, column: '区域' })];
-    const after = [mk({ ruleId: 2, column: '负责人', ruleName: '负责人不能留空' })];
+    const after = [
+      mk({ ruleId: 2, column: '负责人', ruleName: '负责人不能留空' }),
+    ];
     expect(diffViolations(before, after)).toHaveLength(1);
   });
 });

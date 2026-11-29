@@ -274,6 +274,6 @@ function extractKeywordsSimple(query: string): string[] {
   ]);
 
   return query
-    .split(/[\s,，。？?！!、；;：:""''（）()\[\]【】{}]+/)
+    .split(/[\s,，。？?！!、；;：:""''（）()[\]【】{}]+/)
     .filter((word) => word.length >= 2 && !stopWords.has(word));
 }

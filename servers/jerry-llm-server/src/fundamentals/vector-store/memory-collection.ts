@@ -151,7 +151,11 @@ export async function upsertMemoryVector(params: {
       ids: [memoryDocId(params.memoryId)],
       include: ['documents', 'embeddings'],
     });
-    if (!existing.documents || existing.documents.length === 0 || !existing.documents[0]) {
+    if (
+      !existing.documents ||
+      existing.documents.length === 0 ||
+      !existing.documents[0]
+    ) {
       // 向量还不存在（如历史上同步失败）：降级为全量写（需要 content）
       throw new Error('向量不存在，无法仅更新 metadata，需要全量同步');
     }
@@ -191,7 +195,9 @@ export async function deleteMemoryVector(memoryId: number): Promise<void> {
 /**
  * 删除某用户的全部记忆向量（清空记忆场景，按 metadata 过滤批量删除）
  */
-export async function deleteAllMemoryVectorsForUser(userId: string): Promise<void> {
+export async function deleteAllMemoryVectorsForUser(
+  userId: string,
+): Promise<void> {
   const collection = await getMemoryCollection();
   await collection.delete({ where: { userId } });
 }
@@ -253,7 +259,9 @@ export async function searchMemoryVectors(params: {
  *
  * MySQL 有记忆但此数为 0 → "假空"异常信号（collection 被删/重建失败/同步全挂）
  */
-export async function countMemoryVectorsForUser(userId: string): Promise<number> {
+export async function countMemoryVectorsForUser(
+  userId: string,
+): Promise<number> {
   const collection = await getMemoryCollection();
   // include 用最小合法集合（空数组在部分 SDK 版本校验不过）：只数条数，不取内容
   const result = await collection.get({

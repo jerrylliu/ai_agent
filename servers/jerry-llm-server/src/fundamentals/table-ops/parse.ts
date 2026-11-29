@@ -15,7 +15,11 @@
  * 不接触全表数据——一是省 token（大表也不怕），二是计算本来就不归 LLM 管。
  */
 
-import { SystemMessage, HumanMessage, type BaseMessage } from '@langchain/core/messages';
+import {
+  SystemMessage,
+  HumanMessage,
+  type BaseMessage,
+} from '@langchain/core/messages';
 import {
   buildModelConfig,
   createRateLimitedLLM,
@@ -24,7 +28,11 @@ import {
 } from '../model-provider.js';
 import { extractJsonText } from '../llm-json-parser.js';
 import { logger } from '../logger.js';
-import { TableOpsPlanSchema, type TableOp, type ClarifyHint } from './schema.js';
+import {
+  TableOpsPlanSchema,
+  type TableOp,
+  type ClarifyHint,
+} from './schema.js';
 import type { BaseChatModel } from '@langchain/core/language_models/chat_models';
 
 /** 指令解析的系统提示词（主/兜底路径共用）。
@@ -87,7 +95,9 @@ const EMPTY_OPS_RETRY_FEEDBACK = `你上一轮返回了 {"ops":[]}，这很可�
 请重新输出 JSON 对象 {"ops":[...]}（需反问时 {"ops":[],"needsClarify":{...}}）。`;
 
 /** 校验失败纠正反馈（自动重试一次用）：把 zod 校验明细直接回喂给模型修正 */
-const INVALID_OPS_RETRY_FEEDBACK = (issues: string) => `你上一轮输出的 JSON 未通过校验：${issues.slice(0, 200)}。
+const INVALID_OPS_RETRY_FEEDBACK = (
+  issues: string,
+) => `你上一轮输出的 JSON 未通过校验：${issues.slice(0, 200)}。
 常见原因与修正方式：
 - empty/notEmpty 条件不需要 value 字段；比较条件（eq/ne/contains/gt/lt/gte/lte）必须带 value
 - 操作 type 必须是清单里逐字列出的类型之一；列名/工作表名必须与表格概览逐字一致
@@ -124,7 +134,8 @@ export function markStructuredOutputUnavailable(modelId: string): void {
  * 字段全为 string——预先宽松化再校验，比让用户重试体验好得多 */
 function stringifyPrimitives(value: unknown): unknown {
   if (value === null) return '';
-  if (typeof value === 'number' || typeof value === 'boolean') return String(value);
+  if (typeof value === 'number' || typeof value === 'boolean')
+    return String(value);
   if (Array.isArray(value)) return value.map(stringifyPrimitives);
   if (value && typeof value === 'object') {
     const out: Record<string, unknown> = {};
@@ -167,7 +178,9 @@ export async function parseTableOpsInstruction(
    * 单次完整请求（主路径 FC → 失败/不可用转兜底文本抽取）。
    * 返回结果态而非抛错——空/校验失败都视为"可纠正"，由外层统一编排重问。
    */
-  const requestOps = async (roundMessages: BaseMessage[]): Promise<ParseAttempt> => {
+  const requestOps = async (
+    roundMessages: BaseMessage[],
+  ): Promise<ParseAttempt> => {
     // 主路径：function calling 结构化输出。
     // 显式指定 method: 'functionCalling'——默认的 jsonSchema 方法会发
     // response_format=json_schema，zhipu 等兼容端点返回 400
@@ -179,10 +192,13 @@ export async function parseTableOpsInstruction(
       structuredOutputUnavailableModelId === modelId ||
       !getModelCapabilities(modelId).supportsToolChoice
     ) {
-      logger.info('当前模型不支持强制结构化输出，指令解析直接走提示词抽取路径', {
-        module: 'TableOpsParse',
-        modelId,
-      });
+      logger.info(
+        '当前模型不支持强制结构化输出，指令解析直接走提示词抽取路径',
+        {
+          module: 'TableOpsParse',
+          modelId,
+        },
+      );
     } else {
       try {
         const structured = llm.withStructuredOutput(TableOpsPlanSchema, {
@@ -191,7 +207,11 @@ export async function parseTableOpsInstruction(
         const plan = await structured.invoke(roundMessages);
         // 契约：needsClarify（参数不明需反问）合法且优先——此时 ops 可为空，不算误判
         if (plan.needsClarify) {
-          return { kind: 'ok', ops: plan.ops ?? [], needsClarify: plan.needsClarify };
+          return {
+            kind: 'ok',
+            ops: plan.ops ?? [],
+            needsClarify: plan.needsClarify,
+          };
         }
         // 裸空 ops 不是合法解析结果——返回 empty 态，由外层统一纠正重问
         if (!plan.ops || plan.ops.length === 0) return { kind: 'empty' };
@@ -200,16 +220,22 @@ export async function parseTableOpsInstruction(
         const msg = err instanceof Error ? err.message : String(err);
         if (/response_format|tool_choice|Thinking mode/i.test(msg)) {
           structuredOutputUnavailableModelId = modelId;
-          logger.warn('当前模型不支持强制结构化输出，后续指令直接走提示词抽取路径', {
-            module: 'TableOpsParse',
-            modelId,
-            error: msg,
-          });
+          logger.warn(
+            '当前模型不支持强制结构化输出，后续指令直接走提示词抽取路径',
+            {
+              module: 'TableOpsParse',
+              modelId,
+              error: msg,
+            },
+          );
         } else {
-          logger.warn('表格指令 withStructuredOutput 失败，降级为提示词抽取路径', {
-            module: 'TableOpsParse',
-            error: msg,
-          });
+          logger.warn(
+            '表格指令 withStructuredOutput 失败，降级为提示词抽取路径',
+            {
+              module: 'TableOpsParse',
+              error: msg,
+            },
+          );
         }
       }
     }
@@ -217,7 +243,9 @@ export async function parseTableOpsInstruction(
     // 兜底路径：普通调用 + extractJsonText + zod safeParse
     const fallbackMessages: BaseMessage[] = [
       ...roundMessages,
-      new HumanMessage('请严格只输出一个 JSON 对象，不要任何解释、markdown 围栏或多余文字。'),
+      new HumanMessage(
+        '请严格只输出一个 JSON 对象，不要任何解释、markdown 围栏或多余文字。',
+      ),
     ];
     const raw = await llm.invoke(fallbackMessages);
     // content 可能是 string，也可能是 content-block 数组（部分 provider 如
@@ -303,7 +331,11 @@ export async function parseTableOpsInstruction(
       return { kind: 'invalid', issues: issueDesc };
     }
 
-    return { kind: 'ok', ops: result.data.ops, needsClarify: result.data.needsClarify };
+    return {
+      kind: 'ok',
+      ops: result.data.ops,
+      needsClarify: result.data.needsClarify,
+    };
   };
 
   let attempt = await requestOps(messages);
@@ -315,7 +347,10 @@ export async function parseTableOpsInstruction(
       modelId,
       instruction: instruction.slice(0, 200),
     });
-    attempt = await requestOps([...messages, new HumanMessage(EMPTY_OPS_RETRY_FEEDBACK)]);
+    attempt = await requestOps([
+      ...messages,
+      new HumanMessage(EMPTY_OPS_RETRY_FEEDBACK),
+    ]);
   } else if (attempt.kind === 'invalid') {
     logger.warn('表格指令解析结果校验失败，带纠正反馈自动重试一次', {
       module: 'TableOpsParse',
@@ -331,7 +366,9 @@ export async function parseTableOpsInstruction(
   // 重问后仍失败：empty 交给上层报"无需执行"；invalid 抛可读错误
   if (attempt.kind === 'empty') return { ops: [] };
   if (attempt.kind === 'invalid') {
-    throw new Error(`AI 解析出的操作不合法（${attempt.issues.slice(0, 120)}），请重试或换一种说法`);
+    throw new Error(
+      `AI 解析出的操作不合法（${attempt.issues.slice(0, 120)}），请重试或换一种说法`,
+    );
   }
   return { ops: attempt.ops, needsClarify: attempt.needsClarify };
 }

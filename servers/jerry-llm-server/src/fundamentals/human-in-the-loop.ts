@@ -421,7 +421,12 @@ export function handleConfirmationResponse(
   // 切飞书确认 → 手机错过 resolved 广播 → 回 App 旧弹框永远挂着。
   // 只回放 pending 不够——resolved 的确认不在 pending 列表里，前端旧弹框没有
   // 任何事件可关。把最近 resolved 的也补推一遍，前端按 id 关闭弹窗（幂等）。
-  recordRecentlyResolved(pending.ownerUserId, confirmationId, confirmed, source);
+  recordRecentlyResolved(
+    pending.ownerUserId,
+    confirmationId,
+    confirmed,
+    source,
+  );
 
   // Prometheus 指标
   metrics.hitlResolved.inc({

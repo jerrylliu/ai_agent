@@ -23,7 +23,7 @@
 
 import { useEffect, useRef, useState } from "react";
 
-import { ChevronRight, ChevronLeft, Check, Bot } from "lucide-react";
+import { Bot, Check } from "lucide-react";
 
 import { useChat } from "../hooks/useChat";
 import { useAppRecovery } from "../hooks/useAppRecovery";
@@ -34,11 +34,12 @@ import { useUpdateCheck } from "../hooks/useUpdateCheck";
 
 import { AuthDialog } from "../components/Auth";
 import { UpdateDialog } from "../components/Update";
+import { DataPersonBackground } from "../components/Background";
 import { clearKnowledgeBase, respondToConfirmation } from "../lib/api";
 import { DocumentManager } from "../components/Document";
 import { KnowledgeSourceManager } from "../components/KnowledgeSource";
 import { ErrorBoundary } from "../components/ui/error-boundary";
-import { SidebarHeader, SessionList, UserProfile } from "../components/Sidebar";
+import { SidebarHeader, SessionList, UserProfile, IconRail, type RailPanel } from "../components/Sidebar";
 import { FavoriteDocumentsPanel } from "../components/Document";
 import { FavoriteDocProvider } from "../contexts/FavoriteDocContext";
 import { SettingsDialog } from "../components/Settings";
@@ -56,12 +57,15 @@ import {
   ToolUsagePanel,
   EvaluationPanel,
   KgGraphPanel,
+  WelcomeChips,
+  SystemStatsCard,
 } from "../components/Chat";
 
 import { useUIStore } from "../stores/ui-store";
 import { useSettingsStore } from "../stores/settings-store";
 import { useToastStore } from "../stores/toast-store";
 import { useConfirmStore } from "../stores/confirm-store";
+import { useDataPersonStore } from "../stores/data-person-store";
 import { useShallow } from "zustand/react/shallow";
 
 const ChatAgent: React.FC = () => {
@@ -178,6 +182,10 @@ const ChatAgent: React.FC = () => {
   // 侧边栏 Tab：会话列表 / 我的收藏
   const [showFavoritesTab, setShowFavoritesTab] = useState(false);
 
+  // 桌面端窄轨浮出面板（新模板）：sessions=会话列表 / favorites=我的收藏 / null=关闭。
+  // 移动端不使用（仍走 showSidebar 抽屉逻辑）
+  const [railPanel, setRailPanel] = useState<RailPanel | null>(null);
+
   // DOM引用
   const avatarInputRef = useRef<HTMLInputElement>(null);
 
@@ -191,6 +199,9 @@ const ChatAgent: React.FC = () => {
     logout,
     uploadAvatar,
   } = useAuth();
+
+  // 3D 方块背景总开关（选择器订阅：仅该值变化时才重渲染整页）
+  // 3D 背景是否启用由 isMobile 判定后统一计算（见下方 isMobile 声明处）
 
   const {
     sessions,
@@ -413,6 +424,9 @@ const ChatAgent: React.FC = () => {
 
   // ==================== 移动端适配（P1） ====================
   const isMobile = useIsMobile();
+  // 3D 背景开关：移动端强制关闭（不渲染组件、不加载 Three.js 场景）
+  const bgEnabledDesktop = useDataPersonStore((s) => s.backgroundEnabled);
+  const bgEnabled = !isMobile && bgEnabledDesktop;
 
   // ==================== 版本更新检测 ====================
   // 启动 3 秒后自动检测一次；发现新版本时弹出 UpdateDialog
@@ -436,20 +450,201 @@ const ChatAgent: React.FC = () => {
     // 仅在断点切换时触发，避免用户手动开合后被重置
   }, [isMobile, setShowSidebar]);
 
-  // 输入框位置模式：center = 欢迎页居中，bottom = 对话底部
+  // 输入框位置模式：桌面端一律 bottom（新模板欢迎页：输入框吸底 + 上方欢迎语/chips）。
+  // 移动端保持改造前的原样：空会话居中（center）→ 有消息后切 bottom（飞入过渡）。
+  // isMessagesLoading 仍需等待，避免切换会话闪欢迎语
   useEffect(() => {
-    if (sessionHasContent.has(currentSessionId) || isMessagesLoading) {
-      setInputMode("bottom");
+    if (isMobile) {
+      // 原版逻辑：有内容或加载中 → bottom；空会话 → center
+      if (sessionHasContent.has(currentSessionId) || isMessagesLoading) {
+        setInputMode("bottom");
+      } else {
+        setInputMode("center");
+      }
     } else {
-      setInputMode("center");
+      setInputMode("bottom");
     }
-  }, [currentSessionId, sessionHasContent, isMessagesLoading]);
+  }, [currentSessionId, sessionHasContent, isMessagesLoading, isMobile]);
+
+  // 侧栏列表内容（移动端抽屉与桌面端浮出面板共用）：标题搜索 + Tab + 会话/收藏列表。
+  // 关闭/新建/切换会话的回调由调用方注入（两种容器的行为不同）；
+  // UserProfile 不在这里渲染——移动端抽屉单独追加，桌面端头像职责已移到顶栏右上角
+  const renderSidebarContent = (opts: {
+    onClose: () => void;
+    createNew: () => void;
+    onSwitchSession: (sessionId: string) => void;
+  }) => (
+    <>
+      <SidebarHeader
+        createNewSession={opts.createNew}
+        searchKeyword={searchKeyword}
+        setSearchKeyword={setSearchKeyword}
+        onToggleSidebar={opts.onClose}
+      />
+
+      {/* Tab 切换栏：会话 / 我的收藏。
+          桌面端 = 胶囊分段器（新模板）；移动端 = 原下划线 Tab（保持原样） */}
+      {isMobile ? (
+        <div className="flex border-b border-border mx-3">
+          <button
+            type="button"
+            onClick={() => setShowFavoritesTab(false)}
+            className={`flex-1 py-2 text-xs font-medium transition-colors text-center ${
+              !showFavoritesTab
+                ? "text-foreground border-b-2 border-primary"
+                : "text-muted-foreground hover:text-foreground"
+            }`}
+          >
+            会话
+          </button>
+          <button
+            type="button"
+            onClick={() => setShowFavoritesTab(true)}
+            className={`flex-1 py-2 text-xs font-medium transition-colors text-center ${
+              showFavoritesTab
+                ? "text-foreground border-b-2 border-primary"
+                : "text-muted-foreground hover:text-foreground"
+            }`}
+          >
+            我的收藏
+          </button>
+        </div>
+      ) : (
+        <div className="mx-3 mb-3 p-1 rounded-full bg-muted/60 flex">
+          <button
+            type="button"
+            onClick={() => setShowFavoritesTab(false)}
+            className={`flex-1 py-1.5 text-xs font-medium rounded-full transition-all text-center ${
+              !showFavoritesTab
+                ? "bg-card shadow-sm text-foreground"
+                : "text-muted-foreground hover:text-foreground"
+            }`}
+          >
+            会话
+          </button>
+          <button
+            type="button"
+            onClick={() => setShowFavoritesTab(true)}
+            className={`flex-1 py-1.5 text-xs font-medium rounded-full transition-all text-center ${
+              showFavoritesTab
+                ? "bg-card shadow-sm text-foreground"
+                : "text-muted-foreground hover:text-foreground"
+            }`}
+          >
+            我的收藏
+          </button>
+        </div>
+      )}
+
+      {/* 会话列表 / 收藏列表 */}
+      {showFavoritesTab ? (
+        <FavoriteDocumentsPanel />
+      ) : (
+        <SessionList
+          sessions={sessions}
+          currentSessionId={currentSessionId}
+          searchKeyword={searchKeyword}
+          isLoading={isLoading}
+          history={history}
+          showHistoryList={showHistoryList}
+          showRecentQuestions={showRecentQuestions}
+          onSwitchSession={opts.onSwitchSession}
+          onDeleteSession={deleteSession}
+          onTogglePin={toggleSessionPin}
+          onHistoryClick={handleHistoryClick}
+          onToggleHistoryList={() =>
+            setShowHistoryList(!showHistoryList)
+          }
+          onToggleRecentQuestions={() =>
+            setShowRecentQuestions(!showRecentQuestions)
+          }
+          onClearHistory={clearHistory}
+          onClearSearch={() => setSearchKeyword("")}
+          onCreateSession={opts.createNew}
+          onRenameSession={renameSession}
+          onDuplicateSession={duplicateSession}
+          onExportSession={exportSession}
+        />
+      )}
+    </>
+  );
 
   // ==================== JSX 渲染区域 ====================
   return (
     <FavoriteDocProvider>
       <div className="flex h-full bg-background relative">
-        {/* ==================== 左侧边栏区域 ==================== */}
+        {/* ==================== 3D 方块背景（铺满整个视口） ==================== */}
+        {/* 总开关关闭时不渲染。fixed inset-0：连 #root 顶部 25px 标题栏留白条
+            后方也是 3D（absolute 只能覆盖 padding 以内的内容区）。
+            UI 层整体抬 z-10 浮于其上 */}
+        {bgEnabled && (
+          <div className="fixed inset-0 z-0">
+            <DataPersonBackground
+              phase={isTyping ? "active" : "idle"}
+              pulseKey={messages.length}
+              // 主题联动：白天浅色 / 夜间深色 / 赛博地面缝线更亮
+              theme={theme}
+            />
+          </div>
+        )}
+
+        <div className="relative z-10 flex h-full w-full">
+        {/* ==================== 桌面端窄轨侧栏（新模板） ==================== */}
+        {/* 图标轨：新对话/会话/收藏/文档/记忆/图谱/头像/更多/设置；
+            会话、收藏唤出浮出面板，文档/记忆/图谱直达对应全屏面板 */}
+        <IconRail
+          activePanel={railPanel}
+          onTogglePanel={(p) => {
+            // 会话/收藏：浮出面板 toggle；文档/记忆/图谱：直达全屏面板
+            if (p === "documents") {
+              setRailPanel(null);
+              setShowDocumentManager(true);
+            } else if (p === "memory") {
+              setRailPanel(null);
+              setShowMemorySummary(true);
+            } else if (p === "kg") {
+              setRailPanel(null);
+              setShowKgGraph(true);
+            } else {
+              setRailPanel((cur) => (cur === p ? null : p));
+            }
+          }}
+          onCreateSession={() => {
+            createNewSession();
+            setRailPanel(null);
+          }}
+          onOpenSettings={() => setShowSettings(true)}
+          showMoreMenu={showMoreMenu}
+          onToggleMoreMenu={() => setShowMoreMenu(!showMoreMenu)}
+          onClearKnowledgeBase={clearKnowledgeBase}
+          onCheckKnowledgeBaseStatus={() =>
+            void checkKnowledgeBaseStatus().catch(() => {})
+          }
+          onKbFeedback={toast.setKbFeedback}
+          onOpenMemorySummary={() => setShowMemorySummary(true)}
+          onOpenDocumentManager={() => setShowDocumentManager(true)}
+          onOpenKnowledgeSourceManager={() =>
+            setShowKnowledgeSourceManager(true)
+          }
+          onOpenTokenUsage={() => setShowTokenUsage(true)}
+          onOpenToolUsage={() => setShowToolUsage(true)}
+          onOpenEvaluation={() => setShowEvaluation(true)}
+          onOpenKgGraph={() => setShowKgGraph(true)}
+          onRefreshAppData={() =>
+            recovery.refreshNow("manual", { force: true })
+          }
+          isRecovering={recovery.isRecovering}
+          knowledgeBaseStatus={knowledgeBaseStatus}
+          isAuthenticated={isAuthenticated}
+          user={user}
+          avatarUploading={avatarUploading}
+          avatarInputRef={avatarInputRef}
+          onAvatarUpload={handleAvatarUpload}
+          onLogout={logout}
+          onShowAuthDialog={() => setShowAuthDialog(true)}
+        />
+
+        {/* ==================== 移动端抽屉侧栏（原逻辑不动） ==================== */}
         {/* 移动端遮罩：抽屉打开时覆盖聊天区，点击关闭 */}
         {isMobile && showSidebar && (
           <div
@@ -457,98 +652,21 @@ const ChatAgent: React.FC = () => {
             onClick={() => setShowSidebar(false)}
           />
         )}
-        <div className="relative h-full">
-          <button
-            className={`absolute left-0 top-1/2 -translate-y-1/2 z-30 w-7 h-14 flex items-center justify-center bg-card border border-r-0 border-gray-200 dark:border-slate-600 rounded-r-lg cursor-pointer hover:bg-gray-50 dark:hover:bg-slate-700 transition-colors shadow-sm ${
-              showSidebar ? "translate-x-0" : "translate-x-0"
-            } ${isMobile ? "hidden" : ""}`}
-            style={{ left: showSidebar ? "288px" : "0px" }}
-            onClick={() => setShowSidebar(!showSidebar)}
-            title={showSidebar ? "收起侧边栏" : "展开侧边栏"}
-          >
-            {showSidebar ? (
-              <ChevronLeft className="h-4 w-4 text-gray-500 dark:text-gray-300" />
-            ) : (
-              <ChevronRight className="h-4 w-4 text-gray-500 dark:text-gray-300" />
-            )}
-          </button>
-
+        {isMobile && (
           <div
-            className={`h-full bg-card border-r border-gray-200 dark:border-slate-600 overflow-hidden shadow-lg cyberpunk-border-glow ${
-              isMobile
-                ? // 移动端：固定定位抽屉，滑入/滑出
-                  "fixed inset-y-0 left-0 z-50 w-72 shadow-2xl transition-transform duration-300 ease-in-out"
-                : // 桌面端：保持原有的宽度展开/收起
-                  "transition-all duration-300 ease-in-out"
-            } ${showSidebar ? (isMobile ? "translate-x-0" : "w-72") : isMobile ? "-translate-x-full" : "w-0"}`}
+            className={`bg-card border-r border-gray-200 dark:border-slate-600 overflow-hidden shadow-lg cyberpunk-border-glow fixed inset-y-0 left-0 z-50 w-72 shadow-2xl transition-transform duration-300 ease-in-out ${
+              showSidebar ? "translate-x-0" : "-translate-x-full"
+            }`}
           >
             {showSidebar && (
               // env(safe-area-inset-*)：沉浸式下侧边栏背景全屏延伸，内容用安全区间距避让系统栏（桌面端为 0，行为不变）
               // pl-[var(--safe-left)]：平板横屏时系统导航栏在左侧，不给左内边距抽屉头部会被压住
               <div className="w-72 h-full flex flex-col pt-[var(--safe-top)] pb-[calc(var(--safe-bottom)+var(--safe-keyboard))] pl-[var(--safe-left)]">
-                <SidebarHeader
-                  createNewSession={createNewSession}
-                  searchKeyword={searchKeyword}
-                  setSearchKeyword={setSearchKeyword}
-                  onToggleSidebar={() => setShowSidebar(!showSidebar)}
-                />
-
-                {/* Tab 切换栏：会话 / 我的收藏 */}
-                <div className="flex border-b border-border mx-3">
-                  <button
-                    type="button"
-                    onClick={() => setShowFavoritesTab(false)}
-                    className={`flex-1 py-2 text-xs font-medium transition-colors text-center ${
-                      !showFavoritesTab
-                        ? "text-foreground border-b-2 border-primary"
-                        : "text-muted-foreground hover:text-foreground"
-                    }`}
-                  >
-                    会话
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setShowFavoritesTab(true)}
-                    className={`flex-1 py-2 text-xs font-medium transition-colors text-center ${
-                      showFavoritesTab
-                        ? "text-foreground border-b-2 border-primary"
-                        : "text-muted-foreground hover:text-foreground"
-                    }`}
-                  >
-                    我的收藏
-                  </button>
-                </div>
-
-                {/* 会话列表 / 收藏列表 */}
-                {showFavoritesTab ? (
-                  <FavoriteDocumentsPanel />
-                ) : (
-                  <SessionList
-                    sessions={sessions}
-                    currentSessionId={currentSessionId}
-                    searchKeyword={searchKeyword}
-                    isLoading={isLoading}
-                    history={history}
-                    showHistoryList={showHistoryList}
-                    showRecentQuestions={showRecentQuestions}
-                    onSwitchSession={handleSwitchSession}
-                    onDeleteSession={deleteSession}
-                    onTogglePin={toggleSessionPin}
-                    onHistoryClick={handleHistoryClick}
-                    onToggleHistoryList={() =>
-                      setShowHistoryList(!showHistoryList)
-                    }
-                    onToggleRecentQuestions={() =>
-                      setShowRecentQuestions(!showRecentQuestions)
-                    }
-                    onClearHistory={clearHistory}
-                    onClearSearch={() => setSearchKeyword("")}
-                    onCreateSession={createNewSession}
-                    onRenameSession={renameSession}
-                    onDuplicateSession={duplicateSession}
-                    onExportSession={exportSession}
-                  />
-                )}
+                {renderSidebarContent({
+                  onClose: () => setShowSidebar(false),
+                  createNew: createNewSession,
+                  onSwitchSession: handleSwitchSession,
+                })}
 
                 <UserProfile
                   isAuthenticated={isAuthenticated}
@@ -563,44 +681,73 @@ const ChatAgent: React.FC = () => {
               </div>
             )}
           </div>
-        </div>
+        )}
+
+        {/* ==================== 桌面端浮出面板（窄轨图标唤出） ==================== */}
+        {/* 圆角浮岛磨砂卡片：与窄轨观感一致；点击遮罩/切换会话后自动关闭 */}
+        {!isMobile && railPanel && (
+          <>
+            <div
+              className="absolute inset-0 z-30 bg-black/30"
+              onClick={() => setRailPanel(null)}
+            />
+            {/* flex flex-col：让 SessionList 根节点（flex-1 min-h-0）真正
+                受面板高度约束，滚动条按面板高度呈现、贯通到底 */}
+            <div className="absolute inset-y-3 left-[68px] z-40 w-72 flex flex-col cyberpunk-frosted-panel rounded-2xl border border-gray-200/60 dark:border-slate-600/60 shadow-xl overflow-hidden cyberpunk-border-glow">
+              {renderSidebarContent({
+                onClose: () => setRailPanel(null),
+                createNew: () => {
+                  createNewSession();
+                  setRailPanel(null);
+                },
+                onSwitchSession: (id) => {
+                  handleSwitchSession(id);
+                  setRailPanel(null);
+                },
+              })}
+            </div>
+          </>
+        )}
 
         {/* ==================== 中间聊天区域 ==================== */}
         {/* 左右安全区：平板横屏时系统导航栏在侧边，头部操作按钮/消息列表需内缩避让（桌面与竖屏下为 0，行为不变） */}
         <div className="flex-1 flex flex-col min-w-0 pl-[var(--safe-left)] pr-[var(--safe-right)]">
-          {/* 头部始终显示 */}
-          <HeaderContent
-            knowledgeBaseStatus={knowledgeBaseStatus}
-            showMoreMenu={showMoreMenu}
-            onToggleMoreMenu={() => setShowMoreMenu(!showMoreMenu)}
-            onClearKnowledgeBase={clearKnowledgeBase}
-            onCheckKnowledgeBaseStatus={() =>
-              void checkKnowledgeBaseStatus().catch(() => {})
-            }
-            onKbFeedback={toast.setKbFeedback}
-            onOpenMemorySummary={() => setShowMemorySummary(true)}
-            onOpenDocumentManager={() => setShowDocumentManager(true)}
-            onOpenKnowledgeSourceManager={() =>
-              setShowKnowledgeSourceManager(true)
-            }
-            onOpenTokenUsage={() => setShowTokenUsage(true)}
-            onOpenToolUsage={() => setShowToolUsage(true)}
-            onOpenEvaluation={() => setShowEvaluation(true)}
-            onOpenKgGraph={() => setShowKgGraph(true)}
-            onRefreshAppData={() =>
-              recovery.refreshNow("manual", { force: true })
-            }
-            isRecovering={recovery.isRecovering}
-            onOpenSidebar={
-              isMobile ? () => setShowSidebar(true) : undefined
-            }
-          />
+          {/* 顶栏：仅移动端渲染（汉堡 + 知识库胶囊 + 更多菜单）。
+              桌面端不再渲染顶栏——标题文字移除，功能入口全部在窄轨，3D 直接顶到窗口顶部 */}
+          {isMobile && (
+            <HeaderContent
+              knowledgeBaseStatus={knowledgeBaseStatus}
+              showMoreMenu={showMoreMenu}
+              onToggleMoreMenu={() => setShowMoreMenu(!showMoreMenu)}
+              onClearKnowledgeBase={clearKnowledgeBase}
+              onCheckKnowledgeBaseStatus={() =>
+                void checkKnowledgeBaseStatus().catch(() => {})
+              }
+              onKbFeedback={toast.setKbFeedback}
+              onOpenMemorySummary={() => setShowMemorySummary(true)}
+              onOpenDocumentManager={() => setShowDocumentManager(true)}
+              onOpenKnowledgeSourceManager={() =>
+                setShowKnowledgeSourceManager(true)
+              }
+              onOpenTokenUsage={() => setShowTokenUsage(true)}
+              onOpenToolUsage={() => setShowToolUsage(true)}
+              onOpenEvaluation={() => setShowEvaluation(true)}
+              onOpenKgGraph={() => setShowKgGraph(true)}
+              onRefreshAppData={() =>
+                recovery.refreshNow("manual", { force: true })
+              }
+              isRecovering={recovery.isRecovering}
+              onOpenSidebar={() => setShowSidebar(true)}
+              isMobile={isMobile}
+            />
+          )}
 
           <KbFeedbackToast feedback={toast.kbFeedback} />
 
           {/* 输入框动画容器 */}
           <div className="flex-1 relative min-h-0">
-            {/* 消息列表 */}
+            {/* 消息列表：容器不加磨砂（否则整片聊天区都是磨砂），
+                磨砂玻璃只在消息气泡层（见 ChatBubble 的 cyberpunk-msg-frosted） */}
             {messages.length > 0 && (
               <div
                 className={`absolute inset-0 flex flex-col overflow-hidden ${
@@ -635,57 +782,125 @@ const ChatAgent: React.FC = () => {
               </div>
             )}
 
-            {/* 标题 + 输入框：同一个绝对定位容器，一起从居中移动到底部 */}
-            <div
-              className="absolute left-1/2 max-w-[750px] transition-[top,bottom,width] duration-500 ease-in-out pointer-events-none"
-              style={{
-                width: inputMode === "center" ? "80%" : "95%",
-                // 底部模式：用 bottom 吸附，让容器随预览区高度自适应向上撑开
-                // env(safe-area-inset-bottom)：手势导航手机上避免被系统条遮挡（桌面端为 0，行为不变）
-                // 居中模式：保持 top 50% 居中显示
-                top: inputMode === "center" ? "43%" : "auto",
-                bottom:
-                  inputMode === "center"
-                    ? "auto"
-                    : "calc(16px + var(--safe-bottom) + var(--safe-keyboard))",
-                transform:
-                  inputMode === "center"
-                    ? "translate(-50%, -50%)"
-                    : "translate(-50%, 0)",
-              }}
-            >
-              {/* 欢迎标题：底部时淡出 */}
+            {/* 标题 + 输入框：同一个绝对定位容器。
+                移动端 = 完全还原原版（居中 43% + Bot 图标欢迎语 + 飞入过渡）；
+                桌面端 = 新模板（吸底 + 欢迎语/chips 固定上方） */}
+            {isMobile ? (
+              // ==================== 移动端：原版实现 ====================
               <div
-                className="flex items-center justify-center gap-1 mb-10 transition-opacity duration-500 ease-in-out"
-                style={{ opacity: inputMode === "center" ? 1 : 0 }}
+                className="absolute left-1/2 max-w-[750px] transition-[top,bottom,width] duration-500 ease-in-out pointer-events-none"
+                style={{
+                  width: inputMode === "center" ? "80%" : "95%",
+                  // 底部模式：用 bottom 吸附，让容器随预览区高度自适应向上撑开
+                  // env(safe-area-inset-bottom)：手势导航手机上避免被系统条遮挡
+                  // 居中模式：保持 top 43% 居中显示
+                  top: inputMode === "center" ? "43%" : "auto",
+                  bottom:
+                    inputMode === "center"
+                      ? "auto"
+                      : "calc(16px + var(--safe-bottom) + var(--safe-keyboard))",
+                  transform:
+                    inputMode === "center"
+                      ? "translate(-50%, -50%)"
+                      : "translate(-50%, 0)",
+                }}
               >
-                <Bot className="h-8 w-8 max-md:h-6 max-md:w-6 text-primary cyberpunk-header-title" />
-                <h2 className="text-2xl max-md:text-lg font-medium text-foreground whitespace-nowrap cyberpunk-useremail">
-                  你好，我是以太忆核
-                </h2>
-              </div>
+                {/* 欢迎标题：底部时淡出 */}
+                <div
+                  className="flex items-center justify-center gap-1 mb-10 transition-opacity duration-500 ease-in-out"
+                  style={{ opacity: inputMode === "center" ? 1 : 0 }}
+                >
+                  <Bot className="h-8 w-8 max-md:h-6 max-md:w-6 text-primary cyberpunk-header-title" />
+                  <h2 className="text-2xl max-md:text-lg font-medium text-foreground whitespace-nowrap cyberpunk-useremail">
+                    你好，我是以太忆核
+                  </h2>
+                </div>
 
-              <div className="pointer-events-auto">
-                <ChatInput
-                  inputValue={inputValue}
-                  onInputChange={setInputValue}
-                  onSend={handleSend}
-                  onKeyDown={handleKeyDown}
-                  isTyping={isTyping}
-                  onStopGeneration={stopGeneration}
-                  pendingImages={pendingImages}
-                  onClearPendingImages={clearPendingImages}
-                  onRemovePendingImage={removePendingImage}
-                  pendingDocuments={pendingDocuments}
-                  onClearPendingDocuments={clearPendingDocuments}
-                  onRemovePendingDocument={removePendingDocument}
-                  onSendFile={sendFile}
-                  parsingFile={parsingFile}
-                  supportsVision={supportsVision}
-                  compact={inputMode === "bottom"}
-                />
+                <div className="pointer-events-auto">
+                  <ChatInput
+                    inputValue={inputValue}
+                    onInputChange={setInputValue}
+                    onSend={handleSend}
+                    onKeyDown={handleKeyDown}
+                    isTyping={isTyping}
+                    onStopGeneration={stopGeneration}
+                    pendingImages={pendingImages}
+                    onClearPendingImages={clearPendingImages}
+                    onRemovePendingImage={removePendingImage}
+                    pendingDocuments={pendingDocuments}
+                    onClearPendingDocuments={clearPendingDocuments}
+                    onRemovePendingDocument={removePendingDocument}
+                    onSendFile={sendFile}
+                    parsingFile={parsingFile}
+                    supportsVision={supportsVision}
+                    compact={inputMode === "bottom"}
+                  />
+                </div>
               </div>
-            </div>
+            ) : (
+              // ==================== 桌面端：新模板 ====================
+              <>
+                {/* 欢迎语 + chips + 系统状态卡片：独立于吸底输入框。
+                    锚定方式 = 组顶部定位（top = 62% - 37px，37px 为"标题+chips"
+                    原始组高的一半）：保证标题/chips 固定在原位不随组高变化，
+                    新增卡片向下生长进 chips 与输入框之间的空隙。
+                    首条消息后淡出 */}
+                <div
+                  className="absolute left-1/2 flex flex-col items-center transition-opacity duration-500 ease-in-out pointer-events-none"
+                  style={{
+                    top: "calc(62% - 37px)",
+                    transform: "translate(-50%, 0)",
+                    opacity: messages.length === 0 ? 1 : 0,
+                    visibility: messages.length === 0 ? "visible" : "hidden",
+                  }}
+                >
+                  <h2 className="text-xl font-medium text-foreground whitespace-nowrap cyberpunk-useremail mb-4">
+                    你好，我是以太忆核，今天你想做什么？
+                  </h2>
+                  <div className="pointer-events-auto">
+                    <WelcomeChips
+                      onPick={(prompt) => void sendMessage(prompt, [], [])}
+                    />
+                  </div>
+                  {/* 系统状态小卡片：chips 与输入框之间的空隙（chips 自带 mb-4）。
+                      仅 Tauri 桌面端渲染（Hook 内判定），浏览器/App 端返回 null */}
+                  <div className="mb-4">
+                    <SystemStatsCard />
+                  </div>
+                </div>
+
+                {/* 输入框：保持吸底 */}
+                <div
+                  className="absolute left-1/2 max-w-[750px] transition-[width] duration-500 ease-in-out pointer-events-none"
+                  style={{
+                    width: "95%",
+                    bottom: "calc(16px + var(--safe-bottom) + var(--safe-keyboard))",
+                    transform: "translate(-50%, 0)",
+                  }}
+                >
+                  <div className="pointer-events-auto">
+                    <ChatInput
+                      inputValue={inputValue}
+                      onInputChange={setInputValue}
+                      onSend={handleSend}
+                      onKeyDown={handleKeyDown}
+                      isTyping={isTyping}
+                      onStopGeneration={stopGeneration}
+                      pendingImages={pendingImages}
+                      onClearPendingImages={clearPendingImages}
+                      onRemovePendingImage={removePendingImage}
+                      pendingDocuments={pendingDocuments}
+                      onClearPendingDocuments={clearPendingDocuments}
+                      onRemovePendingDocument={removePendingDocument}
+                      onSendFile={sendFile}
+                      parsingFile={parsingFile}
+                      supportsVision={supportsVision}
+                      compact={false}
+                    />
+                  </div>
+                </div>
+              </>
+            )}
           </div>
         </div>
 
@@ -693,6 +908,7 @@ const ChatAgent: React.FC = () => {
         <ModelPanel
           showModelPanel={showModelPanel}
           onToggleModelPanel={() => setShowModelPanel(!showModelPanel)}
+          isMobile={isMobile}
           currentModelId={currentModelId}
           availableModels={availableModels}
           hasDeepseekApiKey={hasDeepseekApiKey}
@@ -716,6 +932,7 @@ const ChatAgent: React.FC = () => {
           onConfigureApiKey={configureApiKey}
           onAlert={handleAlert}
         />
+        </div>
       </div>
 
       {/* ==================== 弹窗组件 ==================== */}
@@ -769,8 +986,10 @@ const ChatAgent: React.FC = () => {
           className="fixed inset-0 z-50 bg-black/50"
           style={{ top: isMobile ? 0 : "25px" }}
         >
-          {/* 左右安全区：平板横屏时系统导航栏可能在左/右侧，全屏弹层内容需内缩避让 */}
-          <div className="absolute inset-0 bg-card shadow-2xl pt-[var(--safe-top)] pb-[calc(var(--safe-bottom)+var(--safe-keyboard))] pl-[var(--safe-left)] pr-[var(--safe-right)]">
+          {/* 左右安全区：平板横屏时系统导航栏可能在左/右侧，全屏弹层内容需内缩避让。
+              背景：桌面=磨砂面板；移动端=原 bg-card 实底（CSS 层 pointer:fine 已兜底，
+              这里类名二选一保证语义清晰） */}
+          <div className={`absolute inset-0 shadow-2xl pt-[var(--safe-top)] pb-[calc(var(--safe-bottom)+var(--safe-keyboard))] pl-[var(--safe-left)] pr-[var(--safe-right)] ${isMobile ? "bg-card" : "cyberpunk-frosted-panel"}`}>
             <ErrorBoundary>
               <DocumentManager
                 onClose={() => setShowDocumentManager(false)}
@@ -787,8 +1006,9 @@ const ChatAgent: React.FC = () => {
           className="fixed inset-0 z-50 bg-black/50"
           style={{ top: isMobile ? 0 : "25px" }}
         >
-          {/* 左右安全区：平板横屏时系统导航栏可能在左/右侧，全屏弹层内容需内缩避让 */}
-          <div className="absolute inset-0 bg-card shadow-2xl pt-[var(--safe-top)] pb-[calc(var(--safe-bottom)+var(--safe-keyboard))] pl-[var(--safe-left)] pr-[var(--safe-right)]">
+          {/* 左右安全区：平板横屏时系统导航栏可能在左/右侧，全屏弹层内容需内缩避让。
+              背景：桌面=磨砂面板；移动端=原 bg-card 实底 */}
+          <div className={`absolute inset-0 shadow-2xl pt-[var(--safe-top)] pb-[calc(var(--safe-bottom)+var(--safe-keyboard))] pl-[var(--safe-left)] pr-[var(--safe-right)] ${isMobile ? "bg-card" : "cyberpunk-frosted-panel"}`}>
             <ErrorBoundary>
               <KnowledgeSourceManager
                 onClose={() => setShowKnowledgeSourceManager(false)}

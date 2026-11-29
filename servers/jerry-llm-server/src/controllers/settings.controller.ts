@@ -67,7 +67,8 @@ export class SettingsController {
       ) {
         return {
           success: false,
-          message: 'memoryEnabled / summaryEnabled / injectMemoryOnNewSession 至少提供一个',
+          message:
+            'memoryEnabled / summaryEnabled / injectMemoryOnNewSession 至少提供一个',
         };
       }
 

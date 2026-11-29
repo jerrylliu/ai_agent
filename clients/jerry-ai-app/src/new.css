@@ -115,6 +115,15 @@
   --sidebar-accent-foreground: oklch(0.205 0 0); /* 侧边栏强调文字：深灰/近黑色 */
   --sidebar-border: oklch(0.922 0 0);          /* 侧边栏边框：浅灰色 */
   --sidebar-ring: oklch(0.708 0 0);            /* 侧边栏焦点环：中灰色 */
+
+  /* ==================== 磨砂玻璃变量（桌面端 pointer:fine 生效） ====================
+     白天模式：白色磨砂——白半透明底 + 中性灰边框，透出浅色 3D 房间 */
+  --frosted-thin: rgba(255, 255, 255, 0.42);   /* 轻磨砂底（窄轨/输入框/菜单） */
+  --frosted-strong: rgba(255, 255, 255, 0.62); /* 重磨砂底（全屏面板/Dialog/气泡） */
+  --frosted-hover: rgba(255, 255, 255, 0.78);  /* 重磨砂悬停加深 */
+  --frosted-border: rgba(100, 116, 139, 0.28); /* 磨砂边框（中性灰） */
+  --frosted-glow-sm: 0 0 6px rgba(100, 116, 139, 0.18);
+  --frosted-glow-lg: 0 0 8px rgba(100, 116, 139, 0.28);
 }
 
 /* ==================== 暗色模式颜色定义 ==================== */
@@ -150,6 +159,14 @@
   --sidebar-accent-foreground: oklch(0.97 0 0);      /* 侧边栏强调文字：近白色 */
   --sidebar-border: oklch(1 0 0 / 22%);              /* 侧边栏边框：白色半透明22% */
   --sidebar-ring: oklch(0.75 0.15 270);              /* 侧边栏焦点环：亮紫色 */
+
+  /* 磨砂玻璃变量（桌面端）：夜间模式——深色磨砂，比赛博少一点紫、更中性 */
+  --frosted-thin: rgba(18, 18, 26, 0.32);
+  --frosted-strong: rgba(18, 18, 26, 0.48);
+  --frosted-hover: rgba(18, 18, 26, 0.62);
+  --frosted-border: rgba(255, 255, 255, 0.14);
+  --frosted-glow-sm: 0 0 6px rgba(167, 139, 250, 0.14);
+  --frosted-glow-lg: 0 0 8px rgba(167, 139, 250, 0.22);
 }
 
 /* ==================== 赛博朋克模式颜色定义 ==================== */
@@ -187,6 +204,14 @@
   --sidebar-accent-foreground: #5FF6FF;              /* 侧边栏强调文字：霓虹青色 */
   --sidebar-border: #5FF6FF33;                       /* 侧边栏边框：霓虹青色半透明20% */
   --sidebar-ring: #5FF6FF;                           /* 侧边栏焦点环：霓虹青色 */
+
+  /* 磨砂玻璃变量（桌面端）：赛博模式——深紫磨砂 + 霓虹青边框/光晕（原效果） */
+  --frosted-thin: rgba(31, 17, 30, 0.18);
+  --frosted-strong: rgba(31, 17, 30, 0.35);
+  --frosted-hover: rgba(31, 17, 30, 0.5);
+  --frosted-border: #5ff6ff44;
+  --frosted-glow-sm: 0 0 6px #5ff6ff44, 0 0 12px #5ff6ff22;
+  --frosted-glow-lg: 0 0 8px #5ff6ff66, 0 0 16px #5ff6ff33;
 }
 
 /* ==================== Tauri Decorum 自定义标题栏适配 ==================== */
@@ -399,18 +424,87 @@ button.decorum-tb-btn {
   border-color: #5FF6FF22;
 }
 
-/* ---------- cyberpunk-welcome-input：欢迎页输入框容器 ---------- */
-.cyberpunk .cyberpunk-welcome-input {
-  border-color: #FFFF7A88;
-  background-color: #1F111E;
-  box-shadow: 0 0 1px #1F111E, 0 0 1px #1F111E, 0 0 2px #1F111E;
+/* ---------- 桌面端专属样式区（pointer: fine = 精确指针设备） ----------
+   手机端保持模板改造前的原样：磨砂玻璃、输入框半透明、弹窗磨砂等
+   视觉改版只在桌面端生效，移动端走原有 bg-card 实底样式 */
+@media (pointer: fine) {
+/* ---------- cyberpunk-frosted：磨砂玻璃（窄轨 / 弹出菜单共用） ---------- */
+/* 半透明底 + backdrop blur：透出 3D 背景的同时模糊成磨砂质感。
+   颜色走 --frosted-* 变量：白天白磨砂 / 夜间深磨砂 / 赛博紫磨砂，
+   三主题共用同一套类名，仅桌面端（pointer:fine）生效。
+   !important：压过组件上的 Tailwind bg-* 工具类（bg-card / dark:bg-slate-800
+   与本类同为两级选择器，加载顺序不定会导致磨砂时有时无） */
+.cyberpunk-frosted {
+  background-color: var(--frosted-thin) !important;
+  backdrop-filter: blur(4px) saturate(1.15) !important;
+  -webkit-backdrop-filter: blur(4px) saturate(1.15) !important;
+}
+
+/* ---------- cyberpunk-frosted-panel：全屏面板磨砂（文档管理/知识源等） ---------- */
+.cyberpunk-frosted-panel {
+  background-color: var(--frosted-strong) !important;
+  backdrop-filter: blur(18px) saturate(1.25) !important;
+  -webkit-backdrop-filter: blur(18px) saturate(1.25) !important;
+}
+
+/* 全屏面板 / Dialog 内部的实底卡片全部透明化：磨砂只由面板底一层呈现，
+   否则内部 bg-card 组件会把磨砂底盖成实心色 */
+.cyberpunk-frosted-panel .bg-card,
+.cyberpunk-frosted-panel [class*="bg-card"],
+[role="dialog"] .bg-card,
+[role="dialog"] [class*="bg-card"] {
+  background-color: transparent !important;
+}
+
+/* shadcn Dialog 弹窗（记忆摘要/Token 用量等）统一磨砂 */
+[role="dialog"] {
+  background-color: var(--frosted-strong) !important;
+  backdrop-filter: blur(18px) saturate(1.25) !important;
+  -webkit-backdrop-filter: blur(18px) saturate(1.25) !important;
+}
+
+/* 设置面板（手写弹窗，无 role="dialog"，用专属类定向磨砂） */
+.cyberpunk-ms-dialog-card {
+  background-color: var(--frosted-strong) !important;
+  backdrop-filter: blur(18px) saturate(1.25) !important;
+  -webkit-backdrop-filter: blur(18px) saturate(1.25) !important;
+}
+/* 设置面板内部实底卡片透明化（与其他磨砂面板同规则） */
+.cyberpunk-ms-dialog-card .bg-card,
+.cyberpunk-ms-dialog-card [class*="bg-card"] {
+  background-color: transparent !important;
+}
+
+/* ---------- cyberpunk-msg-frosted：AI 消息气泡磨砂 ---------- */
+/* 聊天区域内只有消息气泡本身磨砂（用户气泡保持主色实底），
+   聊天区容器不磨砂。bg-card 兜底：移动端/磨砂 CSS 失效时回实底 */
+.cyberpunk-msg-frosted {
+  background-color: var(--frosted-strong) !important;
+  backdrop-filter: blur(14px) saturate(1.2) !important;
+  -webkit-backdrop-filter: blur(14px) saturate(1.2) !important;
+}
+
+.cyberpunk-msg-frosted:hover {
+  background-color: var(--frosted-hover) !important;
+}
+
+/* ---------- cyberpunk-welcome-input：聊天输入框容器 ---------- */
+/* 与窄轨/菜单同款磨砂：变量底色 + blur，透出 3D 光斑。
+   !important 压过 ChatInput 根元素上的 bg-white dark:bg-slate-800 */
+.cyberpunk-welcome-input {
+  border-color: var(--frosted-border);
+  background-color: var(--frosted-thin) !important;
+  backdrop-filter: blur(4px) saturate(1.15) !important;
+  -webkit-backdrop-filter: blur(4px) saturate(1.15) !important;
+  box-shadow: var(--frosted-glow-sm);
   transition: box-shadow 0.3s ease, border-color 0.3s ease;
 }
 
-.cyberpunk .cyberpunk-welcome-input:focus-within {
-  border-color: #FFFF7A88;
-  box-shadow: 0 0 8px #FFFF7A88, 0 0 16px #FFFF7A44, 0 0 24px #FFFF7A22;
+.cyberpunk-welcome-input:focus-within {
+  border-color: var(--frosted-border);
+  box-shadow: var(--frosted-glow-lg);
 }
+} /* end pointer:fine */
 
 /* ---------- cyberpunk-plus-btn：欢迎页+号按钮发光 ---------- */
 .cyberpunk .cyberpunk-plus-btn svg {

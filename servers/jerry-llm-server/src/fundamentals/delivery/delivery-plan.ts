@@ -64,10 +64,7 @@ export const deliveryAttachmentSchema = z.object({
       '附件地址：工具返回的 fc:// 协议引用或 http(s) 外链。' +
         '发送前系统会校验 fc:// 引用真实存在，引用缺失将拒发整封邮件',
     ),
-  cid: z
-    .string()
-    .optional()
-    .describe('Content-ID，邮件内嵌图片用，可选'),
+  cid: z.string().optional().describe('Content-ID，邮件内嵌图片用，可选'),
 });
 
 /** 交付计划：由 send_notification 登记Executor 在循环外消费 */
@@ -76,15 +73,17 @@ export const deliveryPlanSchema = z.object({
     .enum(['email', 'feishu', 'webhook'])
     .describe('交付通道（与 send_notification 三通道一致）'),
   title: z.string().min(1).max(500).describe('通知标题（邮件主题/卡片标题）'),
-  content: z
-    .string()
-    .max(200_000)
-    .describe('通知正文，Markdown 文本'),
+  content: z.string().max(200_000).describe('通知正文，Markdown 文本'),
   recipients: z
     .array(z.string())
     .optional()
-    .describe('接收人列表（email 传邮箱；feishu 传 open_id/chat_id/邮箱；webhook 忽略）'),
-  webhookUrl: z.string().optional().describe('webhook 通道地址，仅 webhook 时必填'),
+    .describe(
+      '接收人列表（email 传邮箱；feishu 传 open_id/chat_id/邮箱；webhook 忽略）',
+    ),
+  webhookUrl: z
+    .string()
+    .optional()
+    .describe('webhook 通道地址，仅 webhook 时必填'),
   attachments: z
     .array(deliveryAttachmentSchema)
     .max(20)

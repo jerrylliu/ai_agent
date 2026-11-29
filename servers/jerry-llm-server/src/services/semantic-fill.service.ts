@@ -58,7 +58,10 @@ import {
   diffViolations,
   formatViolationsByRule,
 } from '../fundamentals/table-ops/rules.js';
-import type { RuleCheckResult, TableRuleRuntime } from '../fundamentals/table-ops/rules.js';
+import type {
+  RuleCheckResult,
+  TableRuleRuntime,
+} from '../fundamentals/table-ops/rules.js';
 import { TableRuleService } from './table-rule.service.js';
 
 // ==================== 结果类型（controller / table-ops 分流共用） ====================
@@ -213,15 +216,27 @@ export class SemanticFillService {
    * @throws Error        LLM 调用失败（上层转结构化错误响应）
    */
   async preview(params: SemanticFillParams): Promise<SemanticFillPreview> {
-    const { sheets, sheet } = this.resolveSheet(params.sheetText, params.targetSheet);
-    const stats = analyzeFillGaps(sheet, params.targetColumn, params.hintColumns);
+    const { sheets, sheet } = this.resolveSheet(
+      params.sheetText,
+      params.targetSheet,
+    );
+    const stats = analyzeFillGaps(
+      sheet,
+      params.targetColumn,
+      params.hintColumns,
+    );
     if (stats.emptyRowIndexes.length === 0) {
-      throw new TableOpsError(`「${params.targetColumn}」列没有空缺单元格，无需填充`);
+      throw new TableOpsError(
+        `「${params.targetColumn}」列没有空缺单元格，无需填充`,
+      );
     }
 
     // 去重值少 → 映射路径：一次 LLM 调用推断全部去重值，代码刷全表
     if (stats.distinctCount <= MAX_DISTINCT_FOR_MAPPING) {
-      const constraints = await this.buildFillConstraints(params.documentId, params.targetColumn);
+      const constraints = await this.buildFillConstraints(
+        params.documentId,
+        params.targetColumn,
+      );
       return this.runMappingPath(sheets, sheet, stats, params, constraints);
     }
 
@@ -237,8 +252,12 @@ export class SemanticFillService {
       distinctCount: stats.distinctCount,
       batchCount: countBatches(stats.emptyRowIndexes.length),
       batchRows: BATCH_ROWS,
-      ...(params.targetSheet !== undefined ? { targetSheet: params.targetSheet } : {}),
-      ...(params.referenceSheet !== undefined ? { referenceSheet: params.referenceSheet } : {}),
+      ...(params.targetSheet !== undefined
+        ? { targetSheet: params.targetSheet }
+        : {}),
+      ...(params.referenceSheet !== undefined
+        ? { referenceSheet: params.referenceSheet }
+        : {}),
     };
     logger.info('语义填充判定为分批路径', {
       module: 'SemanticFillService',
@@ -258,8 +277,18 @@ export class SemanticFillService {
     params: SemanticFillParams,
     constraints: string | undefined,
   ): Promise<SemanticFillPreview> {
-    const crossReference = this.resolveCrossReference(sheets, sheet, stats, params.referenceSheet);
-    const inferred = await inferFillMapping(stats, params.instruction, constraints, crossReference);
+    const crossReference = this.resolveCrossReference(
+      sheets,
+      sheet,
+      stats,
+      params.referenceSheet,
+    );
+    const inferred = await inferFillMapping(
+      stats,
+      params.instruction,
+      constraints,
+      crossReference,
+    );
 
     // 逐值校验（方案："逐值校验，缺失即整体拒绝"）：LLM 漏掉任何一个去重值都不可信，
     // 静默跳过会让部分行永远填不上且用户无感知
@@ -274,12 +303,21 @@ export class SemanticFillService {
     const mapping = new Map(inferred.mapping.map((m) => [m.from, m.to]));
     // 基线文本必须在应用填充前截取（applyFillMapping 会原地改写 sheet）
     const baselineText = serializeSheetData(sheets);
-    const appliedRows = applyFillMapping(sheet, params.targetColumn, stats.hintColumns, mapping);
+    const appliedRows = applyFillMapping(
+      sheet,
+      params.targetColumn,
+      stats.hintColumns,
+      mapping,
+    );
     const filledText = serializeSheetData(sheets);
 
     // 规则门禁（功能 5，根治语义）：只拒绝本次填充**新增**的违规——文档既有
     // 违规不拦截与它无关的填充（填 A 列不该被 B 列的历史脏数据连坐）
-    const gate = await this.ruleGate(params.documentId, filledText, baselineText);
+    const gate = await this.ruleGate(
+      params.documentId,
+      filledText,
+      baselineText,
+    );
     if (!gate.passed) {
       logger.info('语义填充（映射路径）被规则门禁整体拒绝（新增违规）', {
         module: 'SemanticFillService',
@@ -345,7 +383,9 @@ export class SemanticFillService {
    * @throws TableOpsError 并发任务超限 / 列不存在 / 没有空缺行
    */
   startBatchTask(params: SemanticFillParams): SemanticFillStartResult {
-    const running = [...this.tasks.values()].filter((t) => t.status === 'running').length;
+    const running = [...this.tasks.values()].filter(
+      (t) => t.status === 'running',
+    ).length;
     if (running >= MAX_RUNNING_TASKS) {
       throw new TableOpsError(
         `已有 ${running} 个填充任务在进行中，请等待完成或取消后再发起新任务`,
@@ -353,10 +393,19 @@ export class SemanticFillService {
     }
     this.sweepStaleTasks();
 
-    const { sheets, sheet } = this.resolveSheet(params.sheetText, params.targetSheet);
-    const stats = analyzeFillGaps(sheet, params.targetColumn, params.hintColumns);
+    const { sheets, sheet } = this.resolveSheet(
+      params.sheetText,
+      params.targetSheet,
+    );
+    const stats = analyzeFillGaps(
+      sheet,
+      params.targetColumn,
+      params.hintColumns,
+    );
     if (stats.emptyRowIndexes.length === 0) {
-      throw new TableOpsError(`「${params.targetColumn}」列没有空缺单元格，无需填充`);
+      throw new TableOpsError(
+        `「${params.targetColumn}」列没有空缺单元格，无需填充`,
+      );
     }
     // start 不复检 distinctCount ≤ 100：报价到确认之间数据可能变化，
     // 去重值变少时走分批任务只是多批几次调用，结果等价、流程统一
@@ -372,7 +421,9 @@ export class SemanticFillService {
       completedBatches: 0,
       appliedRows: 0,
       cancelRequested: false,
-      ...(params.documentId !== undefined ? { documentId: params.documentId } : {}),
+      ...(params.documentId !== undefined
+        ? { documentId: params.documentId }
+        : {}),
       createdAt: Date.now(),
     };
     this.tasks.set(task.id, task);
@@ -390,7 +441,12 @@ export class SemanticFillService {
     // 这里再挂 catch 兜底防未处理 Promise 拒绝；
     // finalizeTask 无条件调用——即使 runTask 内部 finalizeWithGate 意外抛错，
     // 也保证清理定时器被挂上（正常路径重复调用只是多挂一个幂等的 setTimeout）
-    const crossReference = this.resolveCrossReference(sheets, sheet, stats, params.referenceSheet);
+    const crossReference = this.resolveCrossReference(
+      sheets,
+      sheet,
+      stats,
+      params.referenceSheet,
+    );
     void this.runTask(
       task,
       sheets,
@@ -400,21 +456,19 @@ export class SemanticFillService {
       params.instruction,
       params.sheetText,
       crossReference,
-    ).catch(
-      (err: unknown) => {
-        logger.error('语义填充任务执行循环出现未捕获异常', {
-          module: 'SemanticFillService',
-          taskId: task.id,
-          error: err instanceof Error ? err.message : String(err),
-          stack: err instanceof Error ? err.stack : undefined,
-        });
-        if (task.status === 'running') {
-          task.status = 'failed';
-          task.error = '任务执行出现意外错误，已填充的部分结果仍可应用';
-        }
-        this.finalizeTask(task);
-      },
-    );
+    ).catch((err: unknown) => {
+      logger.error('语义填充任务执行循环出现未捕获异常', {
+        module: 'SemanticFillService',
+        taskId: task.id,
+        error: err instanceof Error ? err.message : String(err),
+        stack: err instanceof Error ? err.stack : undefined,
+      });
+      if (task.status === 'running') {
+        task.status = 'failed';
+        task.error = '任务执行出现意外错误，已填充的部分结果仍可应用';
+      }
+      this.finalizeTask(task);
+    });
 
     return {
       taskId: task.id,
@@ -441,12 +495,15 @@ export class SemanticFillService {
       emptyCount: task.emptyCount,
       batchCount: task.batchCount,
       completedBatches: task.completedBatches,
-      progress: task.batchCount > 0 ? task.completedBatches / task.batchCount : 0,
+      progress:
+        task.batchCount > 0 ? task.completedBatches / task.batchCount : 0,
       appliedRows: task.appliedRows,
       cancelRequested: task.cancelRequested,
       ...(task.filledText !== undefined ? { filledText: task.filledText } : {}),
       ...(task.error !== undefined ? { error: task.error } : {}),
-      ...(task.failedBatch !== undefined ? { failedBatch: task.failedBatch } : {}),
+      ...(task.failedBatch !== undefined
+        ? { failedBatch: task.failedBatch }
+        : {}),
     };
   }
 
@@ -462,7 +519,10 @@ export class SemanticFillService {
       return { cancelled: false, message: '任务不存在或已过期' };
     }
     if (task.status !== 'running') {
-      return { cancelled: false, message: `任务已是终态（${task.status}），无需取消` };
+      return {
+        cancelled: false,
+        message: `任务已是终态（${task.status}），无需取消`,
+      };
     }
     task.cancelRequested = true;
     logger.info('收到语义填充任务取消请求', {
@@ -490,7 +550,10 @@ export class SemanticFillService {
     try {
       // 生成期规则约束（根治语义的"事前遵守"半边）：白名单/数值范围/公式
       // 约束注入提示词，让 LLM 在源头按规则取值，而不是只靠终态门禁拦截
-      const constraints = await this.buildFillConstraints(task.documentId, task.targetColumn);
+      const constraints = await this.buildFillConstraints(
+        task.documentId,
+        task.targetColumn,
+      );
       for (let bi = 0; bi < batches.length; bi++) {
         // 协作式取消：当前批完整落表后、下一批开始前停止
         if (task.cancelRequested) {
@@ -530,7 +593,11 @@ export class SemanticFillService {
                 `如第 ${missingRows.slice(0, 5).join('、')} 行），本批整体失败`,
             );
           }
-          const applied = applyBatchFills(sheet, task.targetColumn, output.fills);
+          const applied = applyBatchFills(
+            sheet,
+            task.targetColumn,
+            output.fills,
+          );
           task.appliedRows += applied;
           task.completedBatches = bi + 1;
           logger.info('语义填充批次完成', {
@@ -643,7 +710,12 @@ export class SemanticFillService {
       truncated: false,
     };
     if (documentId === undefined) {
-      return { passed: true, check: emptyCheck, freshCheck: emptyCheck, preExistingCount: 0 };
+      return {
+        passed: true,
+        check: emptyCheck,
+        freshCheck: emptyCheck,
+        preExistingCount: 0,
+      };
     }
 
     let rules: TableRuleRuntime[] = [];
@@ -655,10 +727,20 @@ export class SemanticFillService {
         documentId,
         error: err instanceof Error ? err.message : String(err),
       });
-      return { passed: true, check: emptyCheck, freshCheck: emptyCheck, preExistingCount: 0 };
+      return {
+        passed: true,
+        check: emptyCheck,
+        freshCheck: emptyCheck,
+        preExistingCount: 0,
+      };
     }
     if (rules.length === 0) {
-      return { passed: true, check: emptyCheck, freshCheck: emptyCheck, preExistingCount: 0 };
+      return {
+        passed: true,
+        check: emptyCheck,
+        freshCheck: emptyCheck,
+        preExistingCount: 0,
+      };
     }
 
     const check = checkRules(text, rules);
@@ -726,9 +808,17 @@ export class SemanticFillService {
 
     const parts: string[] = [];
     for (const rule of rules) {
-      if (rule.type === 'allowedValues' && rule.params.column === targetColumn) {
-        parts.push(`「${targetColumn}」只能填这些值之一：${rule.params.values.join('、')}`);
-      } else if (rule.type === 'numericRange' && rule.params.column === targetColumn) {
+      if (
+        rule.type === 'allowedValues' &&
+        rule.params.column === targetColumn
+      ) {
+        parts.push(
+          `「${targetColumn}」只能填这些值之一：${rule.params.values.join('、')}`,
+        );
+      } else if (
+        rule.type === 'numericRange' &&
+        rule.params.column === targetColumn
+      ) {
         const { min, max } = rule.params;
         const desc =
           min !== undefined && max !== undefined
@@ -739,13 +829,18 @@ export class SemanticFillService {
                 ? `≤ ${max}`
                 : '数字';
         parts.push(`「${targetColumn}」必须填数字且在 ${desc}`);
-      } else if (rule.type === 'formula' && rule.params.targetColumn === targetColumn) {
+      } else if (
+        rule.type === 'formula' &&
+        rule.params.targetColumn === targetColumn
+      ) {
         parts.push(
           `「${targetColumn}」应等于表达式 ${rule.params.expression} 的计算结果（按每行的数值精确计算）`,
         );
       }
     }
-    return parts.length > 0 ? `填充值必须满足以下规则约束：${parts.join('；')}。` : undefined;
+    return parts.length > 0
+      ? `填充值必须满足以下规则约束：${parts.join('；')}。`
+      : undefined;
   }
 
   /** 任务置终态后的统一动作：记录完成时间 + 延迟清理内存（防泄漏） */

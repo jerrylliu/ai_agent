@@ -26,16 +26,18 @@
  */
 
 import { z } from 'zod';
-import { SystemMessage, HumanMessage, AIMessage, type BaseMessage } from '@langchain/core/messages';
+import {
+  SystemMessage,
+  HumanMessage,
+  AIMessage,
+  type BaseMessage,
+} from '@langchain/core/messages';
 import type { BaseChatModel } from '@langchain/core/language_models/chat_models';
 import { logger } from '../logger.js';
 import { markStructuredOutputUnavailable } from './parse.js';
 import { TableOpSchema, type TableOp } from './schema.js';
 import type { OpReport, WhereClause } from './schema.js';
-import {
-  executeTableOps,
-  TableOpsError,
-} from './executor.js';
+import { executeTableOps, TableOpsError } from './executor.js';
 import {
   checkRules,
   diffViolations,
@@ -70,7 +72,9 @@ export const ReactDecisionSchema = z
       .min(1)
       .max(500)
       .describe('一两句中文：本轮的判断与打算（会实时展示给用户）'),
-    done: z.boolean().describe('true = 所有必要操作已完成（或经判断无需任何操作）'),
+    done: z
+      .boolean()
+      .describe('true = 所有必要操作已完成（或经判断无需任何操作）'),
     op: TableOpSchema.optional().describe(
       'done=false 且无 needsClarify 时必填：本轮要执行的一个操作',
     ),
@@ -83,7 +87,9 @@ export const ReactDecisionSchema = z
           .string()
           .min(2)
           .max(500)
-          .describe('一句中文向用户说明缺什么信息、需要确认什么（不要附带选项内容，选项由系统生成）'),
+          .describe(
+            '一句中文向用户说明缺什么信息、需要确认什么（不要附带选项内容，选项由系统生成）',
+          ),
       })
       .optional()
       .describe(
@@ -94,7 +100,9 @@ export const ReactDecisionSchema = z
       .min(2)
       .max(1000)
       .optional()
-      .describe('done=true 时必填：面向用户的整体结果总结（做了什么、结果如何）'),
+      .describe(
+        'done=true 时必填：面向用户的整体结果总结（做了什么、结果如何）',
+      ),
   })
   .superRefine((d, ctx) => {
     if (d.needsClarify) {
@@ -103,14 +111,16 @@ export const ReactDecisionSchema = z
         ctx.addIssue({
           code: z.ZodIssueCode.custom,
           path: ['needsClarify'],
-          message: 'needsClarify（需反问）时不能同时 done=true，要么反问要么结束',
+          message:
+            'needsClarify（需反问）时不能同时 done=true，要么反问要么结束',
         });
       }
       if (d.op !== undefined && d.op !== null) {
         ctx.addIssue({
           code: z.ZodIssueCode.custom,
           path: ['needsClarify'],
-          message: 'needsClarify（需反问）时不得输出 op——参数由用户确认后生成，禁止猜测',
+          message:
+            'needsClarify（需反问）时不得输出 op——参数由用户确认后生成，禁止猜测',
         });
       }
       return;
@@ -119,7 +129,8 @@ export const ReactDecisionSchema = z
       ctx.addIssue({
         code: z.ZodIssueCode.custom,
         path: ['op'],
-        message: 'done=false 时必须提供 op（本轮要执行的操作），或用 needsClarify 向用户反问',
+        message:
+          'done=false 时必须提供 op（本轮要执行的操作），或用 needsClarify 向用户反问',
       });
     }
     if (d.done && (d.summary === undefined || d.summary.trim() === '')) {
@@ -249,7 +260,10 @@ export function describeOpPending(op: TableOp): string {
     case 'aggregateUpdateCell': {
       const fn = AGG_FN_LABEL[op.fn] ?? op.fn;
       const source = op.sourceSheet ? `，从「${op.sourceSheet}」` : '';
-      const col = op.sourceColumn && op.sourceColumn !== op.column ? `的「${op.sourceColumn}」列` : '';
+      const col =
+        op.sourceColumn && op.sourceColumn !== op.column
+          ? `的「${op.sourceColumn}」列`
+          : '';
       const where = op.where ? describeWhere(op.where) : '';
       return `正在对${sheet}的「${op.rowLabel}」行执行${fn}${source}${col}${where}……`;
     }
@@ -341,8 +355,11 @@ export interface ReactiveParams {
  * 决策解析失败自动纠正重试一次；连续失败 / 能力不支持 → fallback（上层走旧路径）。
  * 任何一步都不会让坏数据进最终文本（校验失败不执行、门禁违规即回滚）。
  */
-export async function runReactiveOps(params: ReactiveParams): Promise<ReactiveOutcome> {
-  const { instruction, sheetText, overview, llm, modelId, rules, onProgress } = params;
+export async function runReactiveOps(
+  params: ReactiveParams,
+): Promise<ReactiveOutcome> {
+  const { instruction, sheetText, overview, llm, modelId, rules, onProgress } =
+    params;
 
   const structured = llm.withStructuredOutput(ReactDecisionSchema, {
     method: 'functionCalling',
@@ -357,7 +374,8 @@ export async function runReactiveOps(params: ReactiveParams): Promise<ReactiveOu
   let seq = 0;
 
   // 门禁基线：初始文本的违规多重集（只拒操作**新增**的违规，与旧路径同语义）
-  const baseline = rules.length > 0 ? checkRules(sheetText, rules).violations : null;
+  const baseline =
+    rules.length > 0 ? checkRules(sheetText, rules).violations : null;
 
   const emit = (phase: TableOpsProgressEvent['phase'], text: string): void => {
     const parsed = TableOpsProgressEventSchema.safeParse({
@@ -393,7 +411,9 @@ export async function runReactiveOps(params: ReactiveParams): Promise<ReactiveOu
         error: msg,
       });
       messages.push(
-        new HumanMessage('你上一轮的输出无法解析为合法决策，请检查字段要求后重新输出本轮决策。'),
+        new HumanMessage(
+          '你上一轮的输出无法解析为合法决策，请检查字段要求后重新输出本轮决策。',
+        ),
       );
       try {
         return await structured.invoke(messages);
@@ -453,7 +473,9 @@ export async function runReactiveOps(params: ReactiveParams): Promise<ReactiveOu
     if (!decision.op) {
       // superRefine 已保证 op 存在；防御性兜底（理论上不可达）
       messages.push(
-        new HumanMessage('done=false 时必须提供 op。请重新输出本轮决策（或 done=true 结束）。'),
+        new HumanMessage(
+          'done=false 时必须提供 op。请重新输出本轮决策（或 done=true 结束）。',
+        ),
       );
       continue;
     }
@@ -512,14 +534,20 @@ export async function runReactiveOps(params: ReactiveParams): Promise<ReactiveOu
             `操作已撤销：它会新增违反表格规则的内容（${fresh.length} 处）：${formatViolationsByRule(freshCheck)}。` +
             '请调整做法避开这些规则（如修正条件或取值），或结束（done=true）并在 summary 说明无法完成的原因';
           emit('observation', '操作被规则门禁拦截，已撤销');
-          messages.push(new AIMessage(JSON.stringify(decision)), new HumanMessage(`执行观察：${observation}`));
+          messages.push(
+            new AIMessage(JSON.stringify(decision)),
+            new HumanMessage(`执行观察：${observation}`),
+          );
           continue;
         }
       }
       currentText = result.sheetText;
       report.push(...result.report);
       // "第 1 步失败：" 前缀是批量执行的步骤编号，单 op 场景去掉更自然
-      observation = (result.report[0]?.message ?? '操作完成').replace(/^第 1 步失败：/, '');
+      observation = (result.report[0]?.message ?? '操作完成').replace(
+        /^第 1 步失败：/,
+        '',
+      );
       emit('observation', observation);
     } catch (err) {
       observation =
@@ -528,11 +556,17 @@ export async function runReactiveOps(params: ReactiveParams): Promise<ReactiveOu
           : `执行异常：${err instanceof Error ? err.message : String(err)}`;
       emit('observation', `执行失败：${observation}`);
     }
-    messages.push(new AIMessage(JSON.stringify(decision)), new HumanMessage(`执行观察：${observation}`));
+    messages.push(
+      new AIMessage(JSON.stringify(decision)),
+      new HumanMessage(`执行观察：${observation}`),
+    );
   }
 
   // 轮次耗尽：已执行的部分仍然有效（每步都过了门禁），如实告知用户
-  logger.warn('ReAct 循环达到轮次上限', { module: 'TableOpsReact', executedOps: report.length });
+  logger.warn('ReAct 循环达到轮次上限', {
+    module: 'TableOpsReact',
+    executedOps: report.length,
+  });
   return {
     kind: 'done',
     sheetText: currentText,

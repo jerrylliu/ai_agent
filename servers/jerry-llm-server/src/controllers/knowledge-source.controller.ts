@@ -102,7 +102,12 @@ export class KnowledgeSourceController {
       success: true,
       data: Object.values(SourceType).map((t) => ({
         value: t,
-        label: t === 'web' ? 'Web 网页' : t === 'feishu' ? '飞书' : t,
+        label:
+          t === SourceType.WEB
+            ? 'Web 网页'
+            : t === SourceType.FEISHU
+              ? '飞书'
+              : t,
       })),
     };
   }

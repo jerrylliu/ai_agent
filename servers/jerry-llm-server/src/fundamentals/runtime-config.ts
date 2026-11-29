@@ -587,7 +587,8 @@ export function getUploadExtractLimits(): {
   const maxChars = currentConfig.uploadExtract.maxChars;
   return {
     maxChars,
-    maxParagraphs: maxChars === 0 ? 0 : Math.max(500, Math.ceil(maxChars / 100)),
+    maxParagraphs:
+      maxChars === 0 ? 0 : Math.max(500, Math.ceil(maxChars / 100)),
   };
 }
 

@@ -32,11 +32,8 @@ const aiWithToolCalls = (text = '', toolName = 'search_knowledge_base') =>
     content: text,
     tool_calls: [{ id: 'tc_1', name: toolName, args: {} }],
   });
-const tool = (
-  text = '工具结果',
-  toolCallId = 'tc_1',
-  name?: string,
-) => new ToolMessage({ content: text, tool_call_id: toolCallId, name });
+const tool = (text = '工具结果', toolCallId = 'tc_1', name?: string) =>
+  new ToolMessage({ content: text, tool_call_id: toolCallId, name });
 
 describe('cleanMessagesForFinalSummary', () => {
   describe('核心清理逻辑', () => {
@@ -72,7 +69,7 @@ describe('cleanMessagesForFinalSummary', () => {
       const digest = result.find(
         (m) =>
           m instanceof HumanMessage &&
-          String((m as HumanMessage).content).includes('最近一次工具调用'),
+          String(m.content).includes('最近一次工具调用'),
       ) as HumanMessage | undefined;
       expect(digest).toBeDefined();
       const digestText = String(digest!.content);

@@ -148,9 +148,8 @@ export class MemoryController {
   async rebuildMemoryVectors(@Req() req: any) {
     const effectiveUserId = req?.userId || 'default';
     try {
-      const written = await this.memoryService.rebuildVectorsForUser(
-        effectiveUserId,
-      );
+      const written =
+        await this.memoryService.rebuildVectorsForUser(effectiveUserId);
       return { success: true, syncedCount: written };
     } catch (error: any) {
       return {

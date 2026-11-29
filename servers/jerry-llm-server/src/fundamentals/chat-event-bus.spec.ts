@@ -183,7 +183,10 @@ describe('chat-event-bus', () => {
     );
     expect(u1).toHaveBeenNthCalledWith(
       2,
-      expect.objectContaining({ kind: 'settings_changed', section: 'features' }),
+      expect.objectContaining({
+        kind: 'settings_changed',
+        section: 'features',
+      }),
     );
   });
 

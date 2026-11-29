@@ -19,7 +19,7 @@
       }
     ],
     "security": {
-      "csp": null
+      "csp": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: http: https:; font-src 'self' data:; media-src 'self' blob: data:; connect-src 'self' http: https: ws: wss:; object-src 'none'; base-uri 'self'"
     },
     "withGlobalTauri": true
   },

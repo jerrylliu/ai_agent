@@ -44,7 +44,9 @@ const TargetSheetField = {
     .min(1)
     .max(200)
     .optional()
-    .describe('规则作用的工作表名；省略时作用于文档的第一个工作表（多 sheet 文档必填）'),
+    .describe(
+      '规则作用的工作表名；省略时作用于文档的第一个工作表（多 sheet 文档必填）',
+    ),
 };
 
 /** 非空：校验列内空单元格 */
@@ -81,7 +83,9 @@ export const FormulaParamsSchema = z.object({
     .string()
     .min(1)
     .max(500)
-    .describe('表达式：用 [列名] 引用其他列，支持数字和 + - * / ( )，如 "[数量]*[单价]"'),
+    .describe(
+      '表达式：用 [列名] 引用其他列，支持数字和 + - * / ( )，如 "[数量]*[单价]"',
+    ),
 });
 
 /** 修复动作：违规行的处理方式；未配置 = 只标记不修复 */
@@ -96,7 +100,9 @@ export const FixActionSchema = z.discriminatedUnion('kind', [
       .string()
       .min(1)
       .max(500)
-      .describe('按表达式逐行重算违规单元格，如 "[数量]*[单价]"；无法计算的行跳过'),
+      .describe(
+        '按表达式逐行重算违规单元格，如 "[数量]*[单价]"；无法计算的行跳过',
+      ),
   }),
   z.object({
     kind: z.literal('deleteRow').describe('删除违规行'),
@@ -109,7 +115,8 @@ export const NotEmptyRuleSchema = z
     name: z.string().min(1).max(200).describe('规则名（如"区域不能留空"）'),
     type: z.literal('notEmpty'),
     params: NotEmptyParamsSchema,
-    fixAction: FixActionSchema.optional().describe('可选修复动作；省略则只标记不修复'),
+    fixAction:
+      FixActionSchema.optional().describe('可选修复动作；省略则只标记不修复'),
   })
   .extend(TargetSheetField);
 export const AllowedValuesRuleSchema = z
@@ -117,7 +124,8 @@ export const AllowedValuesRuleSchema = z
     name: z.string().min(1).max(200).describe('规则名'),
     type: z.literal('allowedValues'),
     params: AllowedValuesParamsSchema,
-    fixAction: FixActionSchema.optional().describe('可选修复动作；省略则只标记不修复'),
+    fixAction:
+      FixActionSchema.optional().describe('可选修复动作；省略则只标记不修复'),
   })
   .extend(TargetSheetField);
 export const NumericRangeRuleSchema = z
@@ -125,7 +133,8 @@ export const NumericRangeRuleSchema = z
     name: z.string().min(1).max(200).describe('规则名'),
     type: z.literal('numericRange'),
     params: NumericRangeParamsSchema,
-    fixAction: FixActionSchema.optional().describe('可选修复动作；省略则只标记不修复'),
+    fixAction:
+      FixActionSchema.optional().describe('可选修复动作；省略则只标记不修复'),
   })
   .extend(TargetSheetField);
 export const UniqueRuleSchema = z
@@ -133,7 +142,8 @@ export const UniqueRuleSchema = z
     name: z.string().min(1).max(200).describe('规则名'),
     type: z.literal('unique'),
     params: UniqueParamsSchema,
-    fixAction: FixActionSchema.optional().describe('可选修复动作；省略则只标记不修复'),
+    fixAction:
+      FixActionSchema.optional().describe('可选修复动作；省略则只标记不修复'),
   })
   .extend(TargetSheetField);
 export const FormulaRuleSchema = z
@@ -141,7 +151,8 @@ export const FormulaRuleSchema = z
     name: z.string().min(1).max(200).describe('规则名'),
     type: z.literal('formula'),
     params: FormulaParamsSchema,
-    fixAction: FixActionSchema.optional().describe('可选修复动作；省略则只标记不修复'),
+    fixAction:
+      FixActionSchema.optional().describe('可选修复动作；省略则只标记不修复'),
   })
   .extend(TargetSheetField);
 
@@ -215,7 +226,8 @@ function resolveColumnOrInvalid(sheet: SheetData, column: string): number {
 
 /** 数值范围的期望文案 */
 function numericRangeExpectation(min?: number, max?: number): string {
-  if (min !== undefined && max !== undefined) return `应为 ${min} ~ ${max} 之间的数字`;
+  if (min !== undefined && max !== undefined)
+    return `应为 ${min} ~ ${max} 之间的数字`;
   if (min !== undefined) return `应为 ≥ ${min} 的数字`;
   if (max !== undefined) return `应为 ≤ ${max} 的数字`;
   return '应为数字';
@@ -229,7 +241,10 @@ function numericRangeExpectation(min?: number, max?: number): string {
  * 归入 invalidRules 交给面板标红处理——这正是方案要求的"改表头/删列后规则
  * 状态机转为失效，标红提示处理，不静默失灵"。
  */
-export function checkRules(text: string, rules: TableRuleRuntime[]): RuleCheckResult {
+export function checkRules(
+  text: string,
+  rules: TableRuleRuntime[],
+): RuleCheckResult {
   const sheets = parseSheetData(text);
   const violations: RuleViolation[] = [];
   const invalidRules: InvalidRuleInfo[] = [];
@@ -275,7 +290,11 @@ function checkSingleRule(
   // 汇总行声明式跳过（totalRowIndexes）：聚合结果行不是明细数据——总行的销售额
   // 天然不满足明细公式、总行的明细列本就允许留空，任何规则都不该对它报违规
   const totalSet = new Set(sheet.totalRowIndexes);
-  const push = (rowIndex: number, colIdx: number, expectation: string): void => {
+  const push = (
+    rowIndex: number,
+    colIdx: number,
+    expectation: string,
+  ): void => {
     if (violations.length >= MAX_VIOLATIONS) {
       dropped += 1;
       return;
@@ -312,7 +331,11 @@ function checkSingleRule(
         // 空值跳过：空值是否允许由"非空"规则独立管理，避免一条规则两头管
         if (!cell) return;
         if (!allowed.includes(cell)) {
-          push(i + 1, colIdx, `应为 ${allowed.slice(0, 5).join('/')}${allowed.length > 5 ? ' 等' : ''} 之一`);
+          push(
+            i + 1,
+            colIdx,
+            `应为 ${allowed.slice(0, 5).join('/')}${allowed.length > 5 ? ' 等' : ''} 之一`,
+          );
         }
       });
       break;
@@ -326,11 +349,19 @@ function checkSingleRule(
         if (!cell) return; // 空值跳过（归非空规则管）
         const n = parseLooseNumber(cell);
         if (n === null) {
-          push(i + 1, colIdx, `${numericRangeExpectation(min, max)}（当前" ${cell} "不是数字）`);
+          push(
+            i + 1,
+            colIdx,
+            `${numericRangeExpectation(min, max)}（当前" ${cell} "不是数字）`,
+          );
           return;
         }
         if ((min !== undefined && n < min) || (max !== undefined && n > max)) {
-          push(i + 1, colIdx, `${numericRangeExpectation(min, max)}（当前 ${n}）`);
+          push(
+            i + 1,
+            colIdx,
+            `${numericRangeExpectation(min, max)}（当前 ${n}）`,
+          );
         }
       });
       break;
@@ -352,26 +383,40 @@ function checkSingleRule(
       break;
     }
     case 'formula': {
-      const targetColIdx = resolveColumnOrInvalid(sheet, rule.params.targetColumn);
+      const targetColIdx = resolveColumnOrInvalid(
+        sheet,
+        rule.params.targetColumn,
+      );
       // 表达式编译 + 引用列定位提前到检查期：语法错误/引用缺失在这里转失效
       const refs = collectExpressionColumnRefs(rule.params.expression);
       const refColIdx = refs.map((name) => resolveColumnOrInvalid(sheet, name));
       sheet.rows.forEach((row, i) => {
         if (totalSet.has(i)) return; // 汇总行不参与规则校验（总行=明细合计，天然不满足明细公式）
-        const expected = evaluateSheetExpression(rule.params.expression, (name) => {
-          const idx = refColIdx[refs.indexOf(name)] ?? -1;
-          return idx >= 0 ? parseLooseNumber(row[idx] ?? '') : null;
-        });
+        const expected = evaluateSheetExpression(
+          rule.params.expression,
+          (name) => {
+            const idx = refColIdx[refs.indexOf(name)] ?? -1;
+            return idx >= 0 ? parseLooseNumber(row[idx] ?? '') : null;
+          },
+        );
         // 表达式无法计算（引用列非数字/除零）→ 跳过该行，不误报
         if (expected === null) return;
         const actualCell = (row[targetColIdx] ?? '').trim();
         const actual = parseLooseNumber(actualCell);
         if (actual === null) {
-          push(i + 1, targetColIdx, `应满足 ${rule.params.targetColumn} = ${rule.params.expression}（约为 ${formatExpressionNumber(expected)}），当前"${actualCell}"不是数字`);
+          push(
+            i + 1,
+            targetColIdx,
+            `应满足 ${rule.params.targetColumn} = ${rule.params.expression}（约为 ${formatExpressionNumber(expected)}），当前"${actualCell}"不是数字`,
+          );
           return;
         }
         if (Math.abs(actual - expected) > FORMULA_TOLERANCE) {
-          push(i + 1, targetColIdx, `应满足 ${rule.params.targetColumn} = ${rule.params.expression}（本行应约为 ${formatExpressionNumber(expected)}，当前 ${formatExpressionNumber(actual)}）`);
+          push(
+            i + 1,
+            targetColIdx,
+            `应满足 ${rule.params.targetColumn} = ${rule.params.expression}（本行应约为 ${formatExpressionNumber(expected)}，当前 ${formatExpressionNumber(actual)}）`,
+          );
         }
       });
       break;
@@ -396,7 +441,10 @@ function violationKey(v: RuleViolation): string {
  * 的违规。用内容键计数（多重集）而非集合：同内容多处违规的增减也能感知
  * （before 2 处 → after 3 处 = 新增 1 处）。
  */
-export function diffViolations(before: RuleViolation[], after: RuleViolation[]): RuleViolation[] {
+export function diffViolations(
+  before: RuleViolation[],
+  after: RuleViolation[],
+): RuleViolation[] {
   const counts = new Map<string, number>();
   for (const v of before) {
     const key = violationKey(v);
@@ -465,7 +513,11 @@ export function applyRuleFixes(
     const ruleViolations = byRule.get(rule.id);
     if (!ruleViolations || ruleViolations.length === 0) continue;
     if (!rule.fixAction) {
-      report.push({ ruleId: rule.id, ruleName: rule.name, message: '未配置修复动作，已跳过（只标记）' });
+      report.push({
+        ruleId: rule.id,
+        ruleName: rule.name,
+        message: '未配置修复动作，已跳过（只标记）',
+      });
       continue;
     }
     try {
@@ -511,10 +563,13 @@ export function applyRuleFixes(
         for (const v of ruleViolations) {
           const row = sheet.rows[v.rowIndex - 1];
           if (!row) continue;
-          const result = evaluateSheetExpression(rule.fixAction.expression, (name) => {
-            const idx = refColIdx[refs.indexOf(name)] ?? -1;
-            return idx >= 0 ? parseLooseNumber(row[idx] ?? '') : null;
-          });
+          const result = evaluateSheetExpression(
+            rule.fixAction.expression,
+            (name) => {
+              const idx = refColIdx[refs.indexOf(name)] ?? -1;
+              return idx >= 0 ? parseLooseNumber(row[idx] ?? '') : null;
+            },
+          );
           if (result === null) {
             skipped += 1;
             continue;
@@ -526,9 +581,10 @@ export function applyRuleFixes(
         report.push({
           ruleId: rule.id,
           ruleName: rule.name,
-          message: skipped > 0
-            ? `已按表达式重算 ${applied} 行（${skipped} 行无法计算已跳过）`
-            : `已按表达式重算 ${applied} 行`,
+          message:
+            skipped > 0
+              ? `已按表达式重算 ${applied} 行（${skipped} 行无法计算已跳过）`
+              : `已按表达式重算 ${applied} 行`,
         });
       }
     } catch (err) {
@@ -583,7 +639,11 @@ export interface SheetColumnStats {
 export function buildColumnStats(text: string): SheetColumnStats[] {
   const sheets = parseSheetData(text);
   return sheets.map((sheet) => {
-    const colCount = Math.max(sheet.headers.length, ...sheet.rows.map((r) => r.length), 0);
+    const colCount = Math.max(
+      sheet.headers.length,
+      ...sheet.rows.map((r) => r.length),
+      0,
+    );
     // 汇总行声明式排除：统计是 AI 提议规则的原料——总行的大数值会污染 min/max，
     // 总行的空明细格会虚高空值率（导致误提议"销售员不能留空"这类规则）
     const totalSet = new Set(sheet.totalRowIndexes);
@@ -637,11 +697,19 @@ export function columnStatsToOverview(stats: SheetColumnStats[]): string {
     .map((sheet) => {
       const lines = [`工作表「${sheet.sheetName}」：`];
       for (const col of sheet.columns) {
-        const parts = [`共 ${col.totalRows} 行`, `空 ${col.emptyCount}`, `去重 ${col.distinctCount}`];
+        const parts = [
+          `共 ${col.totalRows} 行`,
+          `空 ${col.emptyCount}`,
+          `去重 ${col.distinctCount}`,
+        ];
         if (col.numericCount > 0) {
-          parts.push(`数字 ${col.numericCount} 个（${formatExpressionNumber(col.numericMin ?? 0)} ~ ${formatExpressionNumber(col.numericMax ?? 0)}）`);
+          parts.push(
+            `数字 ${col.numericCount} 个（${formatExpressionNumber(col.numericMin ?? 0)} ~ ${formatExpressionNumber(col.numericMax ?? 0)}）`,
+          );
         }
-        lines.push(`- ${col.column}：${parts.join('，')}${col.distinctValues.length > 0 && col.distinctCount <= 20 ? `；取值：${col.distinctValues.join('/')}` : ''}`);
+        lines.push(
+          `- ${col.column}：${parts.join('，')}${col.distinctValues.length > 0 && col.distinctCount <= 20 ? `；取值：${col.distinctValues.join('/')}` : ''}`,
+        );
       }
       return lines.join('\n');
     })
@@ -661,7 +729,9 @@ export function formatViolationsByRule(check: RuleCheckResult): string {
     byRule.set(v.ruleId, entry);
   }
   return [...byRule.values()]
-    .map((e) => `「${e.name}」${e.rows.length} 处（如第 ${e.rows.join('、')} 行）`)
+    .map(
+      (e) => `「${e.name}」${e.rows.length} 处（如第 ${e.rows.join('、')} 行）`,
+    )
     .join('；');
 }
 

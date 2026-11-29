@@ -59,7 +59,9 @@ export interface DeliveryWorkspace {
    * @param ref 形如 fc://image/{key}、fc://document/{key} 的引用
    * @returns 解析成功返回真实产物地址；解析不到返回 null（触发拒发）
    */
-  resolveAsset: (ref: string) => Promise<ResolvedAsset | null> | ResolvedAsset | null;
+  resolveAsset: (
+    ref: string,
+  ) => Promise<ResolvedAsset | null> | ResolvedAsset | null;
 }
 
 // ==================== 回执 ====================
@@ -210,9 +212,7 @@ export async function executeDeliveryPlan(
       delivered: 0,
       errors: [
         `附件完整性校验失败，整封拒发（缺 ${validation.missing.length} 个附件）：` +
-          validation.missing
-            .map((m) => `${m.filename}(${m.url})`)
-            .join('、'),
+          validation.missing.map((m) => `${m.filename}(${m.url})`).join('、'),
       ],
       missingAttachments: validation.missing,
       idempotentHit: false,

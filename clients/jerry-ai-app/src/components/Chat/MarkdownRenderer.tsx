@@ -485,7 +485,7 @@ const MarkdownRenderer: React.FC<MarkdownRendererProps> = React.memo(({ children
               }}
             />
           ),
-          a: ({ node, href, ...props }) => {
+          a: ({ href, ...props }) => {
             // 引用角标占位链接（transformCitationMarkers 产出）：渲染为 CitationChip
             const citeMatch =
               typeof href === 'string' ? /^#cite-(\d+)$/.exec(href) : null;

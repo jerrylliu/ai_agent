@@ -25,7 +25,11 @@ export const FillMappingOutputSchema = z.object({
   mapping: z
     .array(
       z.object({
-        from: z.string().min(1).max(200).describe('依据列的原值（逐字来自输入清单）'),
+        from: z
+          .string()
+          .min(1)
+          .max(200)
+          .describe('依据列的原值（逐字来自输入清单）'),
         to: z.string().min(1).max(200).describe('推断出的填充值（不能为空）'),
       }),
     )
@@ -40,7 +44,11 @@ export const BatchFillOutputSchema = z.object({
     .array(
       z.object({
         row: z.number().int().positive().describe('数据行号（1 起，不含表头）'),
-        value: z.string().min(1).max(500).describe('该行目标列的填充值（不能为空）'),
+        value: z
+          .string()
+          .min(1)
+          .max(500)
+          .describe('该行目标列的填充值（不能为空）'),
       }),
     )
     .min(1)
@@ -113,7 +121,9 @@ export function analyzeFillGaps(
       basisNames.push(sheet.headers[c]?.trim() || `第${c + 1}列`);
     }
     if (basisCols.length === 0) {
-      throw new TableOpsError(`表中只有「${targetColumn}」一列，没有可用于推断的依据列`);
+      throw new TableOpsError(
+        `表中只有「${targetColumn}」一列，没有可用于推断的依据列`,
+      );
     }
   }
 
@@ -191,7 +201,9 @@ export function applyFillMapping(
     const row = sheet.rows[i];
     const targetCell = (row[targetIdx] ?? '').trim();
     if (targetCell !== '') continue;
-    const basisKey = basisCols.map((idx) => (row[idx] ?? '').trim()).join(' | ');
+    const basisKey = basisCols
+      .map((idx) => (row[idx] ?? '').trim())
+      .join(' | ');
     if (!basisKey) continue;
     const value = mapping.get(basisKey);
     if (value === undefined || value.trim() === '') continue;
@@ -246,13 +258,22 @@ export function buildCrossSheetReference(
       if (!value || seen.has(value)) continue;
       seen.add(value);
       // 参照表中该值的行 → 其他列取值样本（≤4 列，单元格截断 30 字符）
-      const refRow = referenceSheet.rows.find((r) => (r[pair.refIdx] ?? '').trim() === value);
+      const refRow = referenceSheet.rows.find(
+        (r) => (r[pair.refIdx] ?? '').trim() === value,
+      );
       if (!refRow) continue;
       const samples: string[] = [];
-      for (let c = 0; c < referenceSheet.headers.length && samples.length < 4; c++) {
+      for (
+        let c = 0;
+        c < referenceSheet.headers.length && samples.length < 4;
+        c++
+      ) {
         if (c === pair.refIdx) continue;
         const v = (refRow[c] ?? '').trim();
-        if (v) samples.push(`${referenceSheet.headers[c]?.trim() || `第${c + 1}列`}=${v.slice(0, 30)}`);
+        if (v)
+          samples.push(
+            `${referenceSheet.headers[c]?.trim() || `第${c + 1}列`}=${v.slice(0, 30)}`,
+          );
       }
       if (samples.length > 0) {
         lines.push(`${pair.name}=${value} → ${samples.join('，')}`);
@@ -268,7 +289,10 @@ export function buildCrossSheetReference(
 export const BATCH_ROWS = 100;
 
 /** 把空缺行号切成批（顺序切分，批内行号升序） */
-export function splitBatches(rowIndexes: number[], batchRows: number = BATCH_ROWS): number[][] {
+export function splitBatches(
+  rowIndexes: number[],
+  batchRows: number = BATCH_ROWS,
+): number[][] {
   const batches: number[][] = [];
   for (let i = 0; i < rowIndexes.length; i += batchRows) {
     batches.push(rowIndexes.slice(i, i + batchRows));
@@ -277,7 +301,10 @@ export function splitBatches(rowIndexes: number[], batchRows: number = BATCH_ROW
 }
 
 /** 分批报价文案用的批数计算 */
-export function countBatches(rowCount: number, batchRows: number = BATCH_ROWS): number {
+export function countBatches(
+  rowCount: number,
+  batchRows: number = BATCH_ROWS,
+): number {
   return Math.max(1, Math.ceil(rowCount / batchRows));
 }
 
@@ -298,14 +325,20 @@ export function buildBatchRowsText(
     .map((rowIndex) => {
       const row = sheet.rows[rowIndex - 1];
       if (!row) return `第 ${rowIndex} 行：（行不存在）`;
-      const parts = basisCols.map((idx, k) => `${basisNames[k]}=${(row[idx] ?? '').trim().slice(0, SAMPLE_CELL_MAX)}`);
+      const parts = basisCols.map(
+        (idx, k) =>
+          `${basisNames[k]}=${(row[idx] ?? '').trim().slice(0, SAMPLE_CELL_MAX)}`,
+      );
       return `第 ${rowIndex} 行：${parts.join('，')}（${targetColumn}为空）`;
     })
     .join('\n');
 }
 
 /** 批级校验（方案："批内缺一值则该批整体失败"）：返回缺失的行号清单（空数组 = 通过） */
-export function batchFillMissingRows(rowIndexes: number[], output: BatchFillOutput): number[] {
+export function batchFillMissingRows(
+  rowIndexes: number[],
+  output: BatchFillOutput,
+): number[] {
   const filledRows = new Set(output.fills.map((f) => f.row));
   return rowIndexes.filter((r) => !filledRows.has(r));
 }
@@ -324,7 +357,9 @@ export function applyBatchFills(
   for (const fill of fills) {
     const row = sheet.rows[fill.row - 1];
     if (!row) {
-      throw new TableOpsError(`第 ${fill.row} 行不存在（表格可能在任务执行期间被修改）`);
+      throw new TableOpsError(
+        `第 ${fill.row} 行不存在（表格可能在任务执行期间被修改）`,
+      );
     }
     const value = fill.value.trim();
     if (!value) continue;

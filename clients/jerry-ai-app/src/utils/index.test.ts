@@ -47,7 +47,10 @@ describe('cn', () => {
     });
 
     it('应处理条件类名 (mixed types)', () => {
-      expect(cn('base', false && 'hidden', 'active')).toBe('base active');
+      // 用变量模拟运行期布尔值，直接写 false && 'hidden' 会被
+      // no-constant-binary-expression 判为常量表达式
+      const isHidden = false;
+      expect(cn('base', isHidden && 'hidden', 'active')).toBe('base active');
     });
 
     it('应处理 condition 表达式', () => {
@@ -67,7 +70,9 @@ describe('cn', () => {
     });
 
     it('混合字符串、数组和条件值', () => {
-      expect(cn('base', ['flex', false && 'grid'], true && 'active')).toBe('base flex active');
+      const showGrid = false;
+      const showActive = true;
+      expect(cn('base', ['flex', showGrid && 'grid'], showActive && 'active')).toBe('base flex active');
     });
   });
 

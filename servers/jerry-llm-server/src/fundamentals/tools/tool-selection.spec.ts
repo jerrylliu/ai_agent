@@ -44,7 +44,10 @@ describe('动态工具选择 selectToolsByQuery', () => {
   it('复合任务（≥2 个强意图工具命中）应返回全量', () => {
     // "画图表" 命中 generate_chart 的 !!画图；"生成PDF" 命中 generate_document
     // 的 !!生成PDF；"推送" 命中 send_notification 的 !!推送 → 强意图 ≥2
-    const r = selectToolsByQuery('查重庆天气画图表并生成PDF最后推送到邮箱', NAMES);
+    const r = selectToolsByQuery(
+      '查重庆天气画图表并生成PDF最后推送到邮箱',
+      NAMES,
+    );
     expect(r).toEqual(NAMES);
   });
 
