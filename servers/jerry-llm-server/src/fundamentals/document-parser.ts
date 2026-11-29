@@ -35,9 +35,10 @@ import {
 const PDFJS_ROOT_PATH = path.dirname(
   require.resolve('pdfjs-dist/package.json'),
 );
-const PDFJS_CMAP_URL =
+/** pdfjs cMap 资源目录（中文等 CID 字体文本提取必需），导出供 pdf-outline 复用 */
+export const PDFJS_CMAP_URL =
   path.join(PDFJS_ROOT_PATH, 'cmaps').replace(/\\/g, '/') + '/';
-const PDFJS_STANDARD_FONT_URL =
+export const PDFJS_STANDARD_FONT_URL =
   path.join(PDFJS_ROOT_PATH, 'standard_fonts').replace(/\\/g, '/') + '/';
 
 // --- DOMMatrix / DOMPoint polyfill ---
@@ -135,7 +136,11 @@ function ensureBrowserApiPolyfill(): void {
 type PdfjsModule = typeof import('pdfjs-dist');
 let pdfjsLib: PdfjsModule | null = null;
 
-async function getPdfjs(): Promise<PdfjsModule> {
+/**
+ * 获取 pdfjs 模块单例（含浏览器 API polyfill + legacy 构建降级逻辑）。
+ * 导出复用：pdf-outline.ts（PDF 书签定位）等模块也需要 pdfjs，避免重复 polyfill 代码。
+ */
+export async function getPdfjs(): Promise<PdfjsModule> {
   if (pdfjsLib) return pdfjsLib;
   ensureBrowserApiPolyfill();
 
@@ -205,7 +210,7 @@ export async function parseDocument(
     case 'application/vnd.ms-excel':
       return await parseExcelFile(filePath);
 
-    default:
+    default: {
       // 对于 application/octet-stream 等未知 MIME 类型，按扩展名回退解析
       const ext = path.extname(filePath).toLowerCase();
       const textExts = [
@@ -228,6 +233,7 @@ export async function parseDocument(
         return await parseTextFile(filePath);
       }
       throw new Error(`不支持的文件类型: ${mimeType}（扩展名: ${ext}）`);
+    }
   }
 }
 
@@ -477,7 +483,8 @@ async function parsePdfWithPdfjs(filePath: string): Promise<ParsedDocument> {
       }
 
       pageTexts.push(pageText.trim());
-      await page.cleanup();
+      // cleanup 为同步释放（类型签名非 Promise），无需 await
+      page.cleanup();
     }
 
     const text = pageTexts.join('\n\n');
@@ -633,6 +640,94 @@ export function parseCsvLine(line: string): string[] {
   return cells;
 }
 
+/**
+ * 纯数字 CSV 单元格数值化（导出生效，读取路径不变）。
+ *
+ * 为什么必须转：sheet 结构化文本里的一切都是字符串，aoa_to_sheet 会把
+ * "120000" 写成文本单元格——Excel 中 SUM/公式对文本无效，用户改明细数字
+ * 汇总也不联动（2026-11-29 测试 2.2 事故）。
+ *
+ * 护栏（保持文本的边界）：
+ *   - "26.67%"、"1月" 这类非纯数值；
+ *   - 前导零编号（"007"、"-007"，转了会丢零）；
+ *   - 中国大陆手机号（11 位纯数字，转数值后失去编号语义）；
+ *   - 超过 11 字符的数字（Excel 对 12 位以上的数字显示为科学计数法，
+ *     单据号/身份证号会被显示毁掉；≤11 位远在 2^53 精度安全区内）。
+ *
+ * @param cell 原始 CSV 单元格字符串
+ * @returns 可安全转为 number 的返回 number，否则原样返回
+ */
+export function coerceNumericCell(cell: string): string | number {
+  const t = cell.trim();
+  if (!t || t.length > 11) return cell;
+  // 中国大陆手机号：11 位纯数字，保持文本语义
+  if (/^1[3-9]\d{9}$/.test(t)) return cell;
+  // /^-?0\d/ 排除前导零编号（"007"、"-007"），避免编号被转成 7
+  if (/^-?0\d/.test(t)) return cell;
+  if (/^-?(0|[1-9]\d*)(\.\d+)?$/.test(t)) return Number(t);
+  return cell;
+}
+
+// ==================== 行内公式安全防护（R2 越界引用 / R3 危险函数） ====================
+//
+// 背景与决策（2026-11-29 风险评审）：withFormulas 开启后模型输出的 "=..." 会写成
+// 真实 Excel 公式，引入两个风险面：
+//   R2 模型数错行号 → 公式引用越界，Excel 显示 #REF!/错误值；
+//   R3 提示注入可诱导模型写 WEBSERVICE/INDIRECT 等外部引用类函数（数据外传面）。
+// 防护策略（fail-safe 可见）：校验失败的单元格**保持文本原样**——用户能看到模型
+// 写了什么（错误可见、可重问），绝静默丢弃数据，也绝不写入必然报错的公式。
+
+/** 外部引用/任意代码执行类危险函数黑名单：公式体命中任一即不写成公式 */
+const DANGEROUS_FORMULA_RE =
+  /\b(?:WEBSERVICE|FILTERXML|HYPERLINK|RTD|CALL|REGISTER(?:\.\w+)?|INDIRECT|DGET|SQL\.REQUEST)\s*\(/i;
+
+/** 已知"字母+数字"形态的 Excel 函数名（扫描引用前剔除，避免 LOG10 被误判为 LOG 列第 10 行） */
+const DIGIT_FUNC_RE = /\bLOG10\s*\(/gi;
+
+/**
+ * 校验公式中的**同表**引用是否越界（纯函数，便于测试）。
+ *
+ * 只校验不带 "!" 前缀的同表引用：跨表引用无法从公式文本可靠归属目标表边界
+ * （LookupFill 生成的跨表公式由系统按实际行数构造，天然安全，不经过本函数）。
+ * 引用扫描前先剔除引号内容（sheet 名可能含 A1 形态字样）与已知含数字函数名。
+ *
+ * @param formula 不带等号的公式体
+ * @param maxRow 本表最大内容行号（1 起，含表头）
+ * @param maxCol 本表最大列索引（0 起）
+ * @returns true = 存在越界引用（调用方应保持文本不写公式）
+ */
+export function hasOutOfBoundsRef(
+  formula: string,
+  maxRow: number,
+  maxCol: number,
+): boolean {
+  // 引号内容（跨表 sheet 名）、跨表引用整段（含 range 尾部）与含数字函数名先剔除，
+  // 防止误扫描。跨表 range 必须整段剔除：`明细表!$B$2:$B$4` 中只有 $B$2 紧邻 "!"，
+  // 尾部 $B$4 前面是 ":"——若不整段剔除，尾部会被误当**本表**引用参与边界校验，
+  // 模型写跨表 SUMIF 时必然被误判越界而保持文本（2026-11-29 生产案例）
+  const cleaned = formula
+    .replace(/'[^']*'/g, '')
+    .replace(
+      /[A-Za-z0-9_\u4e00-\u9fff]+\s*!\s*\$?[A-Za-z]{1,3}\$?\d{1,7}(?::\s*\$?[A-Za-z]{1,3}\$?\d{1,7})?/g,
+      '',
+    )
+    .replace(DIGIT_FUNC_RE, 'LOGX(');
+  // A1/R1C1 里的 A1 形态：列 1-3 个字母 + 行号；前后不能是标识符字符（防命中
+  // 变量名片段），列字母上限 Excel 硬约束 XFD（16384 列）
+  const refRe =
+    /(?<![A-Za-z0-9_$.])\$?([A-Za-z]{1,3})\$?(\d{1,7})(?![A-Za-z0-9_])/g;
+  let m: RegExpExecArray | null;
+  while ((m = refRe.exec(cleaned)) !== null) {
+    // 前一字符是 ! → 跨表引用，边界归属不明，跳过
+    if (m.index > 0 && cleaned.charAt(m.index - 1) === '!') continue;
+    const col = XLSX.utils.decode_col(m[1].toUpperCase());
+    const row = Number(m[2]);
+    if (row < 1 || row > maxRow) return true;
+    if (col > maxCol || col >= 16384) return true;
+  }
+  return false;
+}
+
 /** sheet 标题行格式（与 parseExcelFile 产物、前端 table-convert.ts 三方对齐） */
 export const SHEET_HEADING_RE = /^#{0,4}\s*Sheet\s*[:：]\s*(.+)$/;
 
@@ -688,7 +783,10 @@ export function isTotalLabelRow(cells: string[]): boolean {
  * @param headerRowContent 表头内容行号（detectReportHeaderRow 的产出；null 按 1）
  * @returns 汇总行内容行号列表（升序）；无则空数组
  */
-export function detectTotalRowIndexes(csv: string, headerRowContent: number | null): number[] {
+export function detectTotalRowIndexes(
+  csv: string,
+  headerRowContent: number | null,
+): number[] {
   const headerIdx = headerRowContent ?? 1;
   const lines = csv
     .split(/\r?\n/)
@@ -715,8 +813,10 @@ export function buildSheetBlockText(sheetName: string, csv: string): string {
   const totalRows = detectTotalRowIndexes(csv, headerRow);
   const directiveLines: string[] = [];
   if (headerRow !== null) directiveLines.push(`HeaderRow: ${headerRow}`);
-  if (totalRows.length > 0) directiveLines.push(`TotalRow: ${totalRows.join(',')}`);
-  const directiveText = directiveLines.length > 0 ? `${directiveLines.join('\n')}\n` : '';
+  if (totalRows.length > 0)
+    directiveLines.push(`TotalRow: ${totalRows.join(',')}`);
+  const directiveText =
+    directiveLines.length > 0 ? `${directiveLines.join('\n')}\n` : '';
   return `Sheet: ${sheetName}\n${directiveText}${csv}`;
 }
 
@@ -791,7 +891,8 @@ const SHEET_NAME_MAX_LENGTH = 28;
  */
 function dedupeSheetName(rawName: string, used: Set<string>): string {
   let base = rawName.replace(SHEET_NAME_INVALID_CHARS, '_').trim() || 'Sheet1';
-  if (base.length > SHEET_NAME_MAX_LENGTH) base = base.slice(0, SHEET_NAME_MAX_LENGTH);
+  if (base.length > SHEET_NAME_MAX_LENGTH)
+    base = base.slice(0, SHEET_NAME_MAX_LENGTH);
   if (!used.has(base)) {
     used.add(base);
     return base;
@@ -835,7 +936,8 @@ export function sheetTextToXlsx(
   }
   interface OutSheet {
     name: string;
-    rows: string[][];
+    /** 数值化后单元格可能是 number（coerceNumericCell），AOA 两种类型并存 */
+    rows: Array<Array<string | number>>;
     /** 块首指令区捕获的 TotalRow 内容行号（1 起含说明行；rows[n-1] 即内容行 n）。
      *  指令本身不写进 Excel，但公式导出需要它跳过汇总行（与 executor.lookupFill 同语义） */
     totalLines: number[];
@@ -852,7 +954,12 @@ export function sheetTextToXlsx(
   for (const rawLine of text.split(/\r?\n/)) {
     const m = rawLine.trim().match(SHEET_HEADING_RE);
     if (m) {
-      current = { name: m[1].trim(), rows: [], totalLines: [], lookupFills: [] };
+      current = {
+        name: m[1].trim(),
+        rows: [],
+        totalLines: [],
+        lookupFills: [],
+      };
       directiveZone = true;
       sheets.push(current);
       continue;
@@ -893,7 +1000,7 @@ export function sheetTextToXlsx(
       }
       directiveZone = false; // 第一个非指令行：结构区结束
     }
-    current.rows.push(parseCsvLine(rawLine));
+    current.rows.push(parseCsvLine(rawLine).map(coerceNumericCell));
   }
 
   const validSheets = sheets.filter((s) => s.rows.length > 0);
@@ -903,6 +1010,71 @@ export function sheetTextToXlsx(
   const workbook = XLSX.utils.book_new();
   for (const sheet of validSheets) {
     const ws = XLSX.utils.aoa_to_sheet(sheet.rows);
+    // 行内公式（withFormulas 时生效）：CSV 单元格以 = 开头写成真实 Excel 公式，
+    // 占比/合计这类同行计算才能随数据联动。纯值导出（withFormulas=false）保持
+    // 文本语义不变——编辑器里用户手打的 "=xx" 文本不静默变公式
+    if (options?.withFormulas) {
+      // R2 防护边界：本表最大内容行号（1 起含表头）与最大列索引（0 起），
+      // 行内公式的同表引用越界时保持文本不写公式（见 hasOutOfBoundsRef JSDoc）
+      const maxRow = sheet.rows.length;
+      const maxCol =
+        sheet.rows.reduce((mx, r) => Math.max(mx, r.length), 0) - 1;
+      for (const addr of Object.keys(ws)) {
+        if (addr.startsWith('!')) continue;
+        const cell = ws[addr];
+        if (
+          cell &&
+          typeof cell === 'object' &&
+          cell.t === 's' &&
+          typeof cell.v === 'string' &&
+          cell.v.startsWith('=') &&
+          cell.v.length > 1
+        ) {
+          const formula = cell.v.slice(1);
+          // R5 防护：括号不平衡 = 公式被 CSV 解析腰斩。模型把含逗号的公式写进
+          // CSV 却未用双引号包裹时，parseCsvLine 会按逗号把它切成多格（生产案例
+          // 2026-11-29 18:32：SUMIF(明细表!$B$2:$B$4 缺条件与闭合括号写入 <f>），
+          // Excel 打开必判损坏弹修复对话框并删除公式。不平衡的片段保持文本
+          //（宁缺勿错：文件可正常打开，损失的只是这条公式）
+          const opens = (formula.match(/\(/g) ?? []).length;
+          const closes = (formula.match(/\)/g) ?? []).length;
+          if (opens !== closes) {
+            logger.warn('行内公式括号不平衡（疑似被 CSV 切断），保持文本', {
+              module: 'DocumentParser',
+              sheet: sheet.name,
+              addr,
+              formula,
+            });
+            continue;
+          }
+          // R3 防护：外部引用类危险函数（提示注入面）→ 保持文本
+          if (DANGEROUS_FORMULA_RE.test(formula)) {
+            logger.warn('行内公式命中危险函数黑名单，保持文本不写公式', {
+              module: 'DocumentParser',
+              sheet: sheet.name,
+              addr,
+            });
+            continue;
+          }
+          // R2 防护：同表引用越界（模型数错行号）→ 保持文本，错误可见而非 #REF!
+          if (hasOutOfBoundsRef(formula, maxRow, maxCol)) {
+            logger.warn('行内公式引用越界，保持文本不写公式', {
+              module: 'DocumentParser',
+              sheet: sheet.name,
+              addr,
+              formula,
+              maxRow,
+            });
+            continue;
+          }
+          // SheetJS 公式格式：f 不带等号。缓存值占位 0 必须写：SheetJS 会丢弃
+          // 无 v 的公式单元格（round-trip 丢失），exceljs 产物由 fullCalcOnLoad
+          // 保证 Excel 打开时重算出真实结果。R4 已知边界：服务端无公式求值引擎，
+          // 占位 0 只会被不执行重算的轻量预览器看到；Excel/WPS 打开即重算
+          ws[addr] = { t: 'n', f: formula, v: 0 };
+        }
+      }
+    }
     // withFormulas（opt-in）：把 LookupFill 声明改写为真实 Excel 公式——
     // 用户在 Excel 中可验证、可续算，公式与数据不分离（决策 4：本期做公式导出）
     if (options?.withFormulas && sheet.lookupFills.length > 0) {
@@ -932,28 +1104,28 @@ export function sheetTextToXlsx(
           //（TotalRow 指令导出时已消费、行留在数据区；内容行 n ↔ rows[n-1]）
           if (sheet.totalLines.includes(r + 1)) continue;
           const row = sheet.rows[r] ?? [];
+          // 数值化后单元格可能是 number，统一 String 化再判空（避免 .trim() 崩溃）
           const targetCell = row[targetColIdx];
           const keyCell = row[targetKeyIdx];
           // 与 executor.lookupFill 同语义：只给空格写公式（不覆盖已有值），键为空的行跳过
-          if (targetCell && targetCell.trim()) continue;
-          const keyVal = (keyCell ?? '').trim();
+          if (targetCell !== undefined && String(targetCell).trim()) continue;
+          const keyVal = String(keyCell ?? '').trim();
           if (!keyVal) continue;
           // 首个命中行（与 executor 关联语义一致）；未命中留空——不写必然 #N/A 的公式
           const hitRow = src.rows
             .slice(1)
-            .find((r2) => ((r2[srcKeyIdx] ?? '') as string).trim() === keyVal);
+            .find((r2) => String(r2[srcKeyIdx] ?? '').trim() === keyVal);
           if (!hitRow) continue;
-          const rawVal = ((hitRow[srcValIdx] ?? '') as string).trim();
+          const rawVal = String(hitRow[srcValIdx] ?? '').trim();
           if (!rawVal) continue;
           // 缓存值必须随公式一起写：SheetJS 会丢弃无 v 的公式单元格（round-trip 丢失），
           // 且不重算公式的预览工具也能直接读到值；Excel 打开后可重算验证
           const addr = XLSX.utils.encode_cell({ r, c: targetColIdx });
           const formula = `INDEX(${valueRange},MATCH(${keyCol}${r + 1},${keyRange},0))`;
           const num = Number(rawVal.replace(/,/g, ''));
-          ws[addr] =
-            Number.isFinite(num)
-              ? { t: 'n', v: num, f: formula }
-              : { t: 's', v: rawVal, f: formula };
+          ws[addr] = Number.isFinite(num)
+            ? { t: 'n', v: num, f: formula }
+            : { t: 's', v: rawVal, f: formula };
           written++;
         }
         if (written > 0) {
@@ -966,7 +1138,11 @@ export function sheetTextToXlsx(
         }
       }
     }
-    XLSX.utils.book_append_sheet(workbook, ws, dedupeSheetName(sheet.name, usedNames));
+    XLSX.utils.book_append_sheet(
+      workbook,
+      ws,
+      dedupeSheetName(sheet.name, usedNames),
+    );
   }
   return XLSX.write(workbook, { type: 'buffer', bookType: 'xlsx' }) as Buffer;
 }

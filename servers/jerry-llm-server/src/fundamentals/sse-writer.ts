@@ -208,6 +208,26 @@ export function sendFileCard(
 }
 
 /**
+ * 发送 document_failed 事件（generate_document 生成失败回执）
+ *
+ * 背景：延迟落盘路径（模型只给 title+format，正文走回复正文通道）在
+ * 流式结束后才真正生成文件——失败时模型已回复完毕，无法再通过工具结果
+ * 告知用户。此事件让前端在 AI 消息下方展示失败提示，替代"文件悄悄消失"。
+ */
+export function sendDocumentFailed(
+  res: Response | undefined,
+  data: {
+    filename: string;
+    format: string;
+    /** 失败原因（面向用户的简短描述） */
+    reason: string;
+  },
+) {
+  if (!res || res.writableEnded) return;
+  res.write(`event: document_failed\ndata: ${JSON.stringify(data)}\n\n`);
+}
+
+/**
  * 发送工作流相关事件
  * 事件类型：workflow_start / workflow_step_start / workflow_step_done / workflow_complete
  * 与 tool_status / content 事件并行推送，前端可独立渲染流水线进度面板

@@ -27,11 +27,18 @@ describe('detectReportHeaderRow / buildSheetBlockText - 表头锚定', () => {
     // 汇总行锚定基于表头行号："总计"是表头（第 3 行）后的第 4 个内容行
     expect(block).toContain('TotalRow: 7');
     // 指令在 CSV 之前（块首指令区）
-    expect(block.indexOf('HeaderRow: 3')).toBeLessThan(block.indexOf('产品类别'));
+    expect(block.indexOf('HeaderRow: 3')).toBeLessThan(
+      block.indexOf('产品类别'),
+    );
   });
 
   it('单行说明 + 表头 → 表头锚定第 2 行（原有行为保持）', () => {
-    const csv = ['销售汇总报告,', '产品类别,金额小计', '电子产品,24393', '总计,24393'].join('\n');
+    const csv = [
+      '销售汇总报告,',
+      '产品类别,金额小计',
+      '电子产品,24393',
+      '总计,24393',
+    ].join('\n');
     expect(detectReportHeaderRow(csv)).toBe(2);
     const block = buildSheetBlockText('汇总', csv);
     expect(block).toContain('HeaderRow: 2');

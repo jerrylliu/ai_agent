@@ -70,7 +70,7 @@ export class GeneratedDocumentService {
   async save(params: {
     buffer: Buffer;
     filename: string;
-    format: 'pdf' | 'docx' | 'html' | 'md';
+    format: 'pdf' | 'docx' | 'html' | 'md' | 'xlsx';
     mimeType: string;
     userId?: string;
     sessionId?: string;

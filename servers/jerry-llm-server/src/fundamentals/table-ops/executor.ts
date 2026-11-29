@@ -23,12 +23,7 @@ import {
   parseCsvLine,
   SHEET_HEADING_RE,
 } from '../document-parser.js';
-import type {
-  OpReport,
-  RowCondition,
-  TableOp,
-  WhereClause,
-} from './schema.js';
+import type { OpReport, RowCondition, TableOp, WhereClause } from './schema.js';
 
 // ==================== 常量 ====================
 
@@ -132,7 +127,9 @@ export function parseSheetData(text: string): SheetData[] {
 
   const sheets: SheetData[] = [];
   for (const block of blocks) {
-    const nonEmpty = block.lines.map((l) => l.trim()).filter((l) => l.length > 0);
+    const nonEmpty = block.lines
+      .map((l) => l.trim())
+      .filter((l) => l.length > 0);
     if (nonEmpty.length === 0) continue;
     // 结构指令：只认块首连续的非空行（位置约束，避免把数据行误当指令）；
     // HeaderRow / TotalRow 各至多消费一条，顺序不限
@@ -190,17 +187,31 @@ export function parseSheetData(text: string): SheetData[] {
       const seen = new Set<number>();
       for (const n of totalDirective) {
         const dataIdx = n - headerRowIndex - 1;
-        if (dataIdx >= 0 && dataIdx < content.length - headerRowIndex && !seen.has(dataIdx)) {
+        if (
+          dataIdx >= 0 &&
+          dataIdx < content.length - headerRowIndex &&
+          !seen.has(dataIdx)
+        ) {
           seen.add(dataIdx);
           totalRowIndexes.push(dataIdx);
         }
       }
       totalRowIndexes.sort((a, b) => a - b);
     }
-    const preambleRows = content.slice(0, headerRowIndex - 1).map((l) => parseCsvLine(l));
+    const preambleRows = content
+      .slice(0, headerRowIndex - 1)
+      .map((l) => parseCsvLine(l));
     const headers = parseCsvLine(content[headerRowIndex - 1]);
     const rows = content.slice(headerRowIndex).map((l) => parseCsvLine(l));
-    sheets.push({ name: block.name, headerRowIndex, totalRowIndexes, lookupFills, preambleRows, headers, rows });
+    sheets.push({
+      name: block.name,
+      headerRowIndex,
+      totalRowIndexes,
+      lookupFills,
+      preambleRows,
+      headers,
+      rows,
+    });
   }
   return sheets;
 }
@@ -219,9 +230,12 @@ function sheetToText(sheet: SheetData): string {
   const lines: string[] = [];
   // 结构指令紧跟 Sheet 标题行（与 parseSheetData 的解析位置约束对齐）：
   // HeaderRow 在前、TotalRow 在后；行号按内容行序数（rows 下标 → 内容行号）
-  if (sheet.headerRowIndex > 1) lines.push(`HeaderRow: ${sheet.headerRowIndex}`);
+  if (sheet.headerRowIndex > 1)
+    lines.push(`HeaderRow: ${sheet.headerRowIndex}`);
   if (sheet.totalRowIndexes.length > 0) {
-    const contentNums = sheet.totalRowIndexes.map((i) => sheet.headerRowIndex + i + 1);
+    const contentNums = sheet.totalRowIndexes.map(
+      (i) => sheet.headerRowIndex + i + 1,
+    );
     lines.push(`TotalRow: ${contentNums.join(',')}`);
   }
   // LookupFill 溯源指令回写：含竖线/空段的不落档（声明出错比不声明更糟）
@@ -301,7 +315,11 @@ function sanitizeSheetName(raw: string): string {
  * count 统计非空格数；其余方式过滤出可解析为数字的值参与计算，
  * 一个数字都没有 → 抛 TableOpsError（避免把空列静默算成 0 误导用户）。
  */
-function computeAggregate(values: string[], fn: AggregateFn, colName: string): number {
+function computeAggregate(
+  values: string[],
+  fn: AggregateFn,
+  colName: string,
+): number {
   const nonEmpty = values.map((v) => (v ?? '').trim()).filter((v) => v !== '');
   if (fn === 'count') return nonEmpty.length;
   const nums = nonEmpty
@@ -348,7 +366,10 @@ export function findColumn(sheet: SheetData, name: string): number {
 }
 
 /** 按 sheet 名取目标 sheet（精确匹配优先；单 sheet 时任意名都可命中，容忍 LLM 记错名） */
-export function findSheet(sheets: SheetData[], targetSheet: string | undefined): SheetData {
+export function findSheet(
+  sheets: SheetData[],
+  targetSheet: string | undefined,
+): SheetData {
   if (sheets.length === 0) {
     throw new TableOpsError('表格内容为空，无可执行的操作');
   }
@@ -363,7 +384,12 @@ export function findSheet(sheets: SheetData[], targetSheet: string | undefined):
 }
 
 /** 行条件比较（数字感知） */
-function matchCondition(row: string[], colIdx: number, op: string, value: string | undefined): boolean {
+function matchCondition(
+  row: string[],
+  colIdx: number,
+  op: string,
+  value: string | undefined,
+): boolean {
   const cell = (row[colIdx] ?? '').trim();
   switch (op) {
     case 'empty':
@@ -430,7 +456,8 @@ const CONDITION_OP_TEXT: Record<string, string> = {
 /** 单条件人可读描述（如"销售额 < 1000"） */
 function describeCondition(c: RowCondition): string {
   const opText = CONDITION_OP_TEXT[c.op] ?? c.op;
-  const valueText = c.op === 'empty' || c.op === 'notEmpty' ? '' : ` ${c.value}`;
+  const valueText =
+    c.op === 'empty' || c.op === 'notEmpty' ? '' : ` ${c.value}`;
   return `${c.column} ${opText}${valueText}`.trim();
 }
 
@@ -458,9 +485,16 @@ export function matchWhere(
     const results = where.conditions.map((c) =>
       matchCondition(row, resolveColumn(c.column), c.op, c.value),
     );
-    return where.mode === 'and' ? results.every(Boolean) : results.some(Boolean);
+    return where.mode === 'and'
+      ? results.every(Boolean)
+      : results.some(Boolean);
   }
-  return matchCondition(row, resolveColumn(where.column), where.op, where.value);
+  return matchCondition(
+    row,
+    resolveColumn(where.column),
+    where.op,
+    where.value,
+  );
 }
 
 /** 校验 where 子句引用的全部条件列存在（不存在抛 TableOpsError） */
@@ -505,7 +539,10 @@ type ExprNode =
   | { kind: 'neg'; operand: ExprNode };
 
 /** 词法单元 */
-type ExprToken = { t: 'num'; v: number } | { t: 'col'; v: string } | { t: 'op'; v: string };
+type ExprToken =
+  | { t: 'num'; v: number }
+  | { t: 'col'; v: string }
+  | { t: 'op'; v: string };
 
 /** 词法分析：非法字符一律抛 TableOpsError（注入内容进不了 AST） */
 function tokenizeExpression(expr: string): ExprToken[] {
@@ -525,7 +562,9 @@ function tokenizeExpression(expr: string): ExprToken[] {
       }
       const name = expr.slice(i + 1, close).trim();
       if (!name) {
-        throw new TableOpsError('表达式中的列引用不能为空，应写为 [列名]（如 [数量]）');
+        throw new TableOpsError(
+          '表达式中的列引用不能为空，应写为 [列名]（如 [数量]）',
+        );
       }
       tokens.push({ t: 'col', v: name });
       i = close + 1;
@@ -586,7 +625,9 @@ function parseExpressionTokens(tokens: ExprToken[]): ExprNode {
   const parseFactor = (): ExprNode => {
     const tok = tokens[pos];
     if (!tok) {
-      throw new TableOpsError('表达式不完整（意外结尾），请检查运算符两侧的操作数');
+      throw new TableOpsError(
+        '表达式不完整（意外结尾），请检查运算符两侧的操作数',
+      );
     }
     if (tok.t === 'num') {
       pos++;
@@ -693,7 +734,9 @@ function validateOp(op: TableOp, sheets: SheetData[]): void {
   // 分组建表不作用于已有工作表（读取来源表 → 新建结果表），走独立校验分支
   if (op.type === 'groupCreateSheet') {
     // 来源表/分组列/统计列必须存在；新表名允许与现有表重名（幂等重建语义）
-    const source = op.sourceSheet ? findSheet(sheets, op.sourceSheet) : sheets[0];
+    const source = op.sourceSheet
+      ? findSheet(sheets, op.sourceSheet)
+      : sheets[0];
     findColumn(source, op.groupBy);
     findColumn(source, op.valueColumn);
     if (op.where) validateWhereColumns(op.where, source);
@@ -755,7 +798,9 @@ function validateOp(op: TableOp, sheets: SheetData[]): void {
       }
       break;
     case 'aggregateAppendRow': {
-      const source = op.sourceSheet ? findSheet(sheets, op.sourceSheet) : target;
+      const source = op.sourceSheet
+        ? findSheet(sheets, op.sourceSheet)
+        : target;
       findColumn(source, op.column);
       if (op.where) validateWhereColumns(op.where, source);
       if (op.labelColumn) findColumn(target, op.labelColumn);
@@ -796,7 +841,10 @@ function validateOp(op: TableOp, sheets: SheetData[]): void {
       break;
     case 'renameColumn':
       findColumn(target, op.from);
-      if (op.from.trim() !== op.to.trim() && target.headers.some((h) => h.trim() === op.to.trim())) {
+      if (
+        op.from.trim() !== op.to.trim() &&
+        target.headers.some((h) => h.trim() === op.to.trim())
+      ) {
         throw new TableOpsError(`新列名「${op.to}」与现有列重名`);
       }
       break;
@@ -813,7 +861,9 @@ function validateOp(op: TableOp, sheets: SheetData[]): void {
     case 'lookupFill': {
       // 目标列必须已存在（不存在时应先 addColumn，避免静默建列）
       findColumn(target, op.targetColumn);
-      const source = op.sourceSheet ? findSheet(sheets, op.sourceSheet) : target;
+      const source = op.sourceSheet
+        ? findSheet(sheets, op.sourceSheet)
+        : target;
       findColumn(source, op.sourceValueColumn);
       // 关联键：复合键或单键必须给一个，且涉及的键列全部必须存在
       // 注意：sourceKeyColumn 只在单键分支校验——复合键场景该字段可省略，
@@ -827,7 +877,9 @@ function validateOp(op: TableOp, sheets: SheetData[]): void {
         if (op.targetKeyColumn) findColumn(target, op.targetKeyColumn);
         findColumn(source, op.sourceKeyColumn);
       } else {
-        throw new TableOpsError('缺少关联键：请指明目标表与来源表各按哪一列关联');
+        throw new TableOpsError(
+          '缺少关联键：请指明目标表与来源表各按哪一列关联',
+        );
       }
       break;
     }
@@ -855,7 +907,11 @@ function executeOp(op: TableOp, sheet: SheetData, sheets: SheetData[]): string {
     case 'setHeaderRow': {
       // 完整内容行序（说明行 + 表头 + 数据行）在第 N 行重新切分表头锚点。
       // 只重划边界不丢数据：原表头与上方行降级为说明行，下方行升为数据行
-      const contentCells = [...sheet.preambleRows, sheet.headers, ...sheet.rows];
+      const contentCells = [
+        ...sheet.preambleRows,
+        sheet.headers,
+        ...sheet.rows,
+      ];
       const n = op.headerRow;
       const next: SheetData = {
         ...sheet,
@@ -886,9 +942,9 @@ function executeOp(op: TableOp, sheet: SheetData, sheets: SheetData[]): string {
 
     case 'setTotalRows': {
       // 行号（内容行序数）→ rows 下标；校验已保证存在/非空/非表头
-      const dataIdxs = [...new Set(op.rows.map((n) => n - sheet.headerRowIndex - 1))].sort(
-        (a, b) => a - b,
-      );
+      const dataIdxs = [
+        ...new Set(op.rows.map((n) => n - sheet.headerRowIndex - 1)),
+      ].sort((a, b) => a - b);
       const sameSet =
         dataIdxs.length === sheet.totalRowIndexes.length &&
         dataIdxs.every((v, i) => v === sheet.totalRowIndexes[i]);
@@ -949,18 +1005,24 @@ function executeOp(op: TableOp, sheet: SheetData, sheets: SheetData[]): string {
       );
       const resolveTarget = makeColumnResolver(sheet);
       const labelColIdx = op.labelColumn ? resolveTarget(op.labelColumn) : 0;
-      const valueColIdx = op.valueColumn ? resolveTarget(op.valueColumn) : resolveTarget(op.column);
+      const valueColIdx = op.valueColumn
+        ? resolveTarget(op.valueColumn)
+        : resolveTarget(op.column);
       // 幂等守卫：目标表中已存在同标签行（精确匹配）→ 就地更新数值，不重复插入。
       // 否则用户重复执行同一条聚合指令会插出多行同名合计，且后续"重算总计"
       // 会把旧合计行也累计进去，数值静默翻倍
       const exactRows = sheet.rows.map((r) => padRow(r, sheet.headers.length));
-      const existIdx = exactRows.findIndex((r) => (r[labelColIdx] ?? '').trim() === op.label.trim());
+      const existIdx = exactRows.findIndex(
+        (r) => (r[labelColIdx] ?? '').trim() === op.label.trim(),
+      );
       if (existIdx !== -1) {
         sheet.rows[existIdx] = exactRows[existIdx];
         sheet.rows[existIdx][valueColIdx] = formatAggregate(result);
         // 就地更新的行也是聚合结果行：未声明时补标记（旧文档的合计行由此纳入契约）
         if (!sheet.totalRowIndexes.includes(existIdx)) {
-          sheet.totalRowIndexes = [...sheet.totalRowIndexes, existIdx].sort((a, b) => a - b);
+          sheet.totalRowIndexes = [...sheet.totalRowIndexes, existIdx].sort(
+            (a, b) => a - b,
+          );
         }
         return `已存在标签为「${op.label}」的行，就地更新其数值为 ${formatAggregate(result)}（${op.fn}，${matchedDesc}）`;
       }
@@ -971,11 +1033,20 @@ function executeOp(op: TableOp, sheet: SheetData, sheets: SheetData[]): string {
       let insertIdx = sheet.rows.length;
       if (op.beforeRow) {
         const lbl = op.beforeRow.trim();
-        const paddedRows = sheet.rows.map((r) => padRow(r, sheet.headers.length));
-        let bi = paddedRows.findIndex((r) => (r[labelColIdx] ?? '').trim() === lbl);
-        if (bi === -1) bi = paddedRows.findIndex((r) => (r[labelColIdx] ?? '').includes(lbl));
+        const paddedRows = sheet.rows.map((r) =>
+          padRow(r, sheet.headers.length),
+        );
+        let bi = paddedRows.findIndex(
+          (r) => (r[labelColIdx] ?? '').trim() === lbl,
+        );
+        if (bi === -1)
+          bi = paddedRows.findIndex((r) =>
+            (r[labelColIdx] ?? '').includes(lbl),
+          );
         if (bi === -1) {
-          throw new TableOpsError(`「${sheet.name}」中找不到标签为「${op.beforeRow}」的行`);
+          throw new TableOpsError(
+            `「${sheet.name}」中找不到标签为「${op.beforeRow}」的行`,
+          );
         }
         insertIdx = bi;
       }
@@ -989,15 +1060,24 @@ function executeOp(op: TableOp, sheet: SheetData, sheets: SheetData[]): string {
     }
 
     case 'aggregateUpdateCell': {
-      const labelColIdx = op.labelColumn ? findColumn(sheet, op.labelColumn) : 0;
+      const labelColIdx = op.labelColumn
+        ? findColumn(sheet, op.labelColumn)
+        : 0;
       const writeIdx = findColumn(sheet, op.column);
       const paddedRows = sheet.rows.map((r) => padRow(r, sheet.headers.length));
       const lbl = op.rowLabel.trim();
       // 行定位：先精确匹配，再包含匹配（容忍"总计"/"合计"类近似写法）
-      let rowIdx = paddedRows.findIndex((r) => (r[labelColIdx] ?? '').trim() === lbl);
-      if (rowIdx === -1) rowIdx = paddedRows.findIndex((r) => (r[labelColIdx] ?? '').includes(lbl));
+      let rowIdx = paddedRows.findIndex(
+        (r) => (r[labelColIdx] ?? '').trim() === lbl,
+      );
+      if (rowIdx === -1)
+        rowIdx = paddedRows.findIndex((r) =>
+          (r[labelColIdx] ?? '').includes(lbl),
+        );
       if (rowIdx === -1) {
-        throw new TableOpsError(`「${sheet.name}」中找不到标签含「${op.rowLabel}」的行`);
+        throw new TableOpsError(
+          `「${sheet.name}」中找不到标签含「${op.rowLabel}」的行`,
+        );
       }
       let result: number;
       let sourceDesc: string;
@@ -1016,9 +1096,15 @@ function executeOp(op: TableOp, sheet: SheetData, sheets: SheetData[]): string {
           pool = pool.filter((r) => matchWhere(r, where, resolveSource));
         }
         if (pool.length === 0) {
-          throw new TableOpsError(`来源「${source.name || '未命名'}」中没有满足条件的行`);
+          throw new TableOpsError(
+            `来源「${source.name || '未命名'}」中没有满足条件的行`,
+          );
         }
-        result = computeAggregate(pool.map((r) => r[srcColIdx] ?? ''), op.fn, srcColName);
+        result = computeAggregate(
+          pool.map((r) => r[srcColIdx] ?? ''),
+          op.fn,
+          srcColName,
+        );
         sourceDesc = `「${source.name || '未命名'}」列「${srcColName}」`;
       } else {
         // 重算语义：同列、目标行上方的**所有行**求和（标题/文本行被数字过滤自然跳过）。
@@ -1062,7 +1148,11 @@ function executeOp(op: TableOp, sheet: SheetData, sheets: SheetData[]): string {
       // 记录被删行的下标：汇总行标记随行删除同步收缩/前移（否则标记错位到别的行）
       const removedIdx: number[] = [];
       sheet.rows = sheet.rows.filter((row, idx) => {
-        const matched = matchWhere(padRow(row, sheet.headers.length), op.where, resolve);
+        const matched = matchWhere(
+          padRow(row, sheet.headers.length),
+          op.where,
+          resolve,
+        );
         if (matched) removedIdx.push(idx);
         return !matched;
       });
@@ -1108,7 +1198,8 @@ function executeOp(op: TableOp, sheet: SheetData, sheets: SheetData[]): string {
         sortable.length > 0 &&
         sortable.every(
           (s) =>
-            (s.row[colIdx] ?? '').trim() === '' || parseLooseNumber(s.row[colIdx]) !== null,
+            (s.row[colIdx] ?? '').trim() === '' ||
+            parseLooseNumber(s.row[colIdx]) !== null,
         );
       const dir = op.order === 'asc' ? 1 : -1;
       sortable.sort((a, b) => {
@@ -1118,7 +1209,9 @@ function executeOp(op: TableOp, sheet: SheetData, sheets: SheetData[]): string {
         if (av === '') return 1; // 空值沉底
         if (bv === '') return -1;
         if (allNumeric) {
-          return ((parseLooseNumber(av) ?? 0) - (parseLooseNumber(bv) ?? 0)) * dir;
+          return (
+            ((parseLooseNumber(av) ?? 0) - (parseLooseNumber(bv) ?? 0)) * dir
+          );
         }
         return av.localeCompare(bv, 'zh-CN') * dir;
       });
@@ -1126,7 +1219,9 @@ function executeOp(op: TableOp, sheet: SheetData, sheets: SheetData[]): string {
       const sortedRows = sortable.map((s) => s.row);
       sheet.rows = sheet.rows.map((_, slot) => {
         const sortableSlot = slot - totalSlots.filter((t) => t < slot).length;
-        return totalSlots.includes(slot) ? sheet.rows[slot] : sortedRows[sortableSlot];
+        return totalSlots.includes(slot)
+          ? sheet.rows[slot]
+          : sortedRows[sortableSlot];
       });
       return `已按列「${op.column}」${op.order === 'asc' ? '升序' : '降序'}排序（${allNumeric ? '数值' : '文本'}）${totalSlots.length > 0 ? `，${totalSlots.length} 个汇总行保持原位` : ''}`;
     }
@@ -1139,7 +1234,9 @@ function executeOp(op: TableOp, sheet: SheetData, sheets: SheetData[]): string {
 
     case 'groupCreateSheet': {
       // 本操作不作用于传入的 sheet，而是读取来源表 → 新建/重建结果表
-      const source = op.sourceSheet ? findSheet(sheets, op.sourceSheet) : sheets[0];
+      const source = op.sourceSheet
+        ? findSheet(sheets, op.sourceSheet)
+        : sheets[0];
       const resolveSource = makeColumnResolver(source);
       const groupIdx = resolveSource(op.groupBy);
       const valueIdx = resolveSource(op.valueColumn);
@@ -1171,7 +1268,10 @@ function executeOp(op: TableOp, sheet: SheetData, sheets: SheetData[]): string {
       const skippedGroups: string[] = [];
       for (const [key, values] of groups) {
         try {
-          resultRows.push([key, formatAggregate(computeAggregate(values, op.fn, op.valueColumn))]);
+          resultRows.push([
+            key,
+            formatAggregate(computeAggregate(values, op.fn, op.valueColumn)),
+          ]);
         } catch (err) {
           if (err instanceof TableOpsError) {
             skippedGroups.push(key);
@@ -1181,7 +1281,9 @@ function executeOp(op: TableOp, sheet: SheetData, sheets: SheetData[]): string {
         }
       }
       if (resultRows.length === 0) {
-        throw new TableOpsError(`列「${op.valueColumn}」没有可计算的数字，无法分组统计`);
+        throw new TableOpsError(
+          `列「${op.valueColumn}」没有可计算的数字，无法分组统计`,
+        );
       }
       // 总计行：对全池（过滤后）统计
       const total = computeAggregate(
@@ -1247,7 +1349,9 @@ function executeOp(op: TableOp, sheet: SheetData, sheets: SheetData[]): string {
         if (matched) {
           const value = evalExprNode(ast, (colName) => {
             const idx = refIdx.get(colName);
-            return idx === undefined ? null : parseLooseNumber(padded[idx] ?? '');
+            return idx === undefined
+              ? null
+              : parseLooseNumber(padded[idx] ?? '');
           });
           if (value === null) {
             // 无法计算的行：新列留空 / 已有列保留原值——不中断、不填错值
@@ -1262,14 +1366,18 @@ function executeOp(op: TableOp, sheet: SheetData, sheets: SheetData[]): string {
       }
       const condText = where ? `（条件：${describeWhere(where)}）` : '';
       const skipText =
-        skipped > 0 ? `，跳过 ${skipped} 行（引用列含非数字/空值或除零，已保留原值）` : '';
+        skipped > 0
+          ? `，跳过 ${skipped} 行（引用列含非数字/空值或除零，已保留原值）`
+          : '';
       return `${isNewColumn ? `已新增列「${op.targetColumn}」并` : ''}按表达式 ${op.expression} 计算写入 ${ok} 行${condText}${skipText}`;
     }
 
     case 'semanticFill': {
       // 正常流程到不了这里：executeTableOps 入口已整体拦截语义填充（服务层分流）。
       // 保留 case 是为了维持穷尽性检查——未来新增 op 类型时编译器会继续强制各 switch 处理
-      throw new TableOpsError('语义填充不能由表格执行器处理，请单独发起填充指令');
+      throw new TableOpsError(
+        '语义填充不能由表格执行器处理，请单独发起填充指令',
+      );
     }
     case 'lookupFill': {
       const targetIdx = findColumn(sheet, op.targetColumn);
@@ -1277,19 +1385,20 @@ function executeOp(op: TableOp, sheet: SheetData, sheets: SheetData[]): string {
       const srcValIdx = findColumn(source, op.sourceValueColumn);
       // 键映射：复合键优先，缺省单键（validateOp 已保证至少一种且列存在，
       // 空 mappings 分支运行期不可达，仅为类型完备）
-      const mappings = (op.keyMappings && op.keyMappings.length > 0
-        ? op.keyMappings.map((m) => ({
-            t: findColumn(sheet, m.targetKeyColumn),
-            s: findColumn(source, m.sourceKeyColumn),
-          }))
-        : op.sourceKeyColumn
-          ? [
-              {
-                t: findColumn(sheet, op.targetKeyColumn ?? op.targetColumn),
-                s: findColumn(source, op.sourceKeyColumn),
-              },
-            ]
-          : []);
+      const mappings =
+        op.keyMappings && op.keyMappings.length > 0
+          ? op.keyMappings.map((m) => ({
+              t: findColumn(sheet, m.targetKeyColumn),
+              s: findColumn(source, m.sourceKeyColumn),
+            }))
+          : op.sourceKeyColumn
+            ? [
+                {
+                  t: findColumn(sheet, op.targetKeyColumn ?? op.targetColumn),
+                  s: findColumn(source, op.sourceKeyColumn),
+                },
+              ]
+            : [];
       // 建键值映射：来源表跳过其已声明汇总行（总行不是明细数据，"总计→5800"入池
       // 会把聚合值当业务值传染）；键全空行跳过；重复键取首个并计数
       const srcTotalSet = new Set(source.totalRowIndexes);
@@ -1319,7 +1428,8 @@ function executeOp(op: TableOp, sheet: SheetData, sheets: SheetData[]): string {
         const value = map.get(key);
         if (value === undefined || value === '') {
           missCount += 1;
-          if (missSamples.length < 5 && key) missSamples.push(key.replaceAll('\u0001', '+'));
+          if (missSamples.length < 5 && key)
+            missSamples.push(key.replaceAll('\u0001', '+'));
           continue;
         }
         row[targetIdx] = value;
@@ -1337,7 +1447,9 @@ function executeOp(op: TableOp, sheet: SheetData, sheets: SheetData[]): string {
         ];
         if (parts.every((p) => p.trim().length > 0 && !p.includes('|'))) {
           sheet.lookupFills = [
-            ...sheet.lookupFills.filter((lf) => lf.targetColumn.trim() !== op.targetColumn.trim()),
+            ...sheet.lookupFills.filter(
+              (lf) => lf.targetColumn.trim() !== op.targetColumn.trim(),
+            ),
             {
               targetColumn: op.targetColumn.trim(),
               targetKeyColumn: op.targetKeyColumn.trim(),
@@ -1353,7 +1465,8 @@ function executeOp(op: TableOp, sheet: SheetData, sheets: SheetData[]): string {
         const samples = missSamples.join('、');
         message += `；${missCount} 个键未在来源表命中（保持留空）${samples ? `，如：${samples}` : ''}`;
       }
-      if (duplicateKeys > 0) message += `；来源表 ${duplicateKeys} 个重复键取首个值`;
+      if (duplicateKeys > 0)
+        message += `；来源表 ${duplicateKeys} 个重复键取首个值`;
       return message;
     }
     case 'fillConstant': {
@@ -1407,9 +1520,13 @@ function lookupWrittenColumns(op: TableOp): string[] {
 /** 删除指向指定列的 LookupFill 溯源声明（列值被改写后声明过期，防导出公式与实际值不符） */
 function invalidateLookupFills(sheet: SheetData, columns: string[]): void {
   if (sheet.lookupFills.length === 0) return;
-  const names = new Set(columns.map((c) => c.trim()).filter((c) => c.length > 0));
+  const names = new Set(
+    columns.map((c) => c.trim()).filter((c) => c.length > 0),
+  );
   if (names.size === 0) return;
-  sheet.lookupFills = sheet.lookupFills.filter((lf) => !names.has(lf.targetColumn.trim()));
+  sheet.lookupFills = sheet.lookupFills.filter(
+    (lf) => !names.has(lf.targetColumn.trim()),
+  );
 }
 
 // ==================== 入口 ====================
@@ -1437,7 +1554,9 @@ export function executeTableOps(text: string, ops: TableOp[]): ExecuteResult {
   }
   const totalRows = sheets.reduce((acc, s) => acc + s.rows.length, 0);
   if (totalRows > MAX_DATA_ROWS) {
-    throw new TableOpsError(`表格共 ${totalRows} 行，超过单次指令处理上限 ${MAX_DATA_ROWS} 行`);
+    throw new TableOpsError(
+      `表格共 ${totalRows} 行，超过单次指令处理上限 ${MAX_DATA_ROWS} 行`,
+    );
   }
 
   // 顺序校验 + 执行：op 之间允许依赖前序 op 的结果（如"删除备注列再新增备注列"），
@@ -1451,7 +1570,9 @@ export function executeTableOps(text: string, ops: TableOp[]): ExecuteResult {
       validateOp(op, sheets);
       // groupCreateSheet 不作用于已有工作表（产出为新表），报告以清洗后的新表名为目标
       const target =
-        op.type === 'groupCreateSheet' ? sheets[0] : findSheet(sheets, op.targetSheet);
+        op.type === 'groupCreateSheet'
+          ? sheets[0]
+          : findSheet(sheets, op.targetSheet);
       const message = executeOp(op, target, sheets);
       // 漏洞 7 防护：目标列被改写后其 LookupFill 溯源声明过期，自动失效删除；
       // lookupFill 自身写声明（替换旧声明），跳过避免刚写入就被误删
@@ -1462,7 +1583,9 @@ export function executeTableOps(text: string, ops: TableOp[]): ExecuteResult {
       report.push({
         type: op.type,
         targetSheet:
-          op.type === 'groupCreateSheet' ? sanitizeSheetName(op.newSheetName) : target.name,
+          op.type === 'groupCreateSheet'
+            ? sanitizeSheetName(op.newSheetName)
+            : target.name,
         message,
       });
     } catch (err) {
@@ -1554,20 +1677,28 @@ export function buildSheetOverview(text: string): string {
           .join('；');
         firstLine =
           `工作表「${name}」表头在第 ${sheet.headerRowIndex} 行` +
-          (preambleDesc ? `，上方为说明行：${preambleDesc}` : '，上方为说明行') +
+          (preambleDesc
+            ? `，上方为说明行：${preambleDesc}`
+            : '，上方为说明行') +
           `（说明行不是数据），数据共 ${sheet.rows.length} 行`;
       } else {
         firstLine = `工作表「${name}」共 ${sheet.rows.length} 行`;
       }
       const lines = [firstLine];
-      const colCount = Math.max(sheet.headers.length, ...sheet.rows.map((r) => r.length), 0);
+      const colCount = Math.max(
+        sheet.headers.length,
+        ...sheet.rows.map((r) => r.length),
+        0,
+      );
       const headers = Array.from({ length: colCount }, (_, c) => {
         const h = sheet.headers[c]?.trim();
         return h && h !== '' ? h : `第${c + 1}列`;
       });
-      const sampleRows = sheet.rows.slice(0, 2).map((r) =>
-        Array.from({ length: colCount }, (_, c) => (r[c] ?? '').trim()),
-      );
+      const sampleRows = sheet.rows
+        .slice(0, 2)
+        .map((r) =>
+          Array.from({ length: colCount }, (_, c) => (r[c] ?? '').trim()),
+        );
 
       // 列宽 = 表头与样本单元格显示宽度的最大值（截到上限）
       const widths = headers.map((h, c) => {
@@ -1604,8 +1735,10 @@ export function buildSheetOverview(text: string): string {
             // 只给格数时，说明行刻意留白与数据行真实缺失会混成一个数字，
             // LLM 无法区分"该填"与"不该填"（实测：总计行空值被误判为留白而 noop）
             const label =
-              r.find((cell) => (cell ?? '').trim())?.trim().slice(0, 20) ||
-              `第${ri + 1}行`;
+              r
+                .find((cell) => (cell ?? '').trim())
+                ?.trim()
+                .slice(0, 20) || `第${ri + 1}行`;
             emptyRowLabels.push(label);
             continue;
           }
@@ -1613,18 +1746,24 @@ export function buildSheetOverview(text: string): string {
           if (seen.includes(clipped)) continue;
           seen.push(clipped);
         }
-        if (seen.length > 0) distinctLines.push(`${headers[c]}={${seen.slice(0, 5).join('|')}}`);
+        if (seen.length > 0)
+          distinctLines.push(`${headers[c]}={${seen.slice(0, 5).join('|')}}`);
         if (emptyRowLabels.length > 0) {
           const shown = emptyRowLabels.slice(0, 5).join('、');
-          const more = emptyRowLabels.length > 5 ? ` 等${emptyRowLabels.length}行` : '';
-          emptyLines.push(`${headers[c]}=${emptyRowLabels.length}格（位于行：${shown}${more}）`);
+          const more =
+            emptyRowLabels.length > 5 ? ` 等${emptyRowLabels.length}行` : '';
+          emptyLines.push(
+            `${headers[c]}=${emptyRowLabels.length}格（位于行：${shown}${more}）`,
+          );
         }
       }
       // 已声明的汇总行：明确告知 LLM 这些行是聚合结果行（声明优于标签猜测）
       if (sheet.totalRowIndexes.length > 0) {
         const desc = sheet.totalRowIndexes
           .map((idx) => {
-            const first = sheet.rows[idx]?.find((c2) => (c2 ?? '').trim() !== '');
+            const first = sheet.rows[idx]?.find(
+              (c2) => (c2 ?? '').trim() !== '',
+            );
             return `第 ${sheet.headerRowIndex + idx + 1} 行${first ? `（${first.trim()}）` : ''}`;
           })
           .join('、');
@@ -1632,9 +1771,11 @@ export function buildSheetOverview(text: string): string {
           `  汇总行：${desc}——聚合结果行不是明细数据，填充/条件/规则自动跳过；补全其数值用 aggregateUpdateCell 重算`,
         );
       }
-      if (distinctLines.length > 0) lines.push(`  取值示例：${distinctLines.join(' ')}`);
+      if (distinctLines.length > 0)
+        lines.push(`  取值示例：${distinctLines.join(' ')}`);
       // 空缺统计（只列有空缺的列）：填充类意图的关键依据
-      if (emptyLines.length > 0) lines.push(`  空缺单元格：${emptyLines.join('、')}`);
+      if (emptyLines.length > 0)
+        lines.push(`  空缺单元格：${emptyLines.join('、')}`);
       return lines.join('\n');
     })
     .join('\n\n');

@@ -1,5 +1,5 @@
 /**
- * generate_document 工具 —— AI 生成 PDF / Word / HTML / Markdown 文档
+ * generate_document 工具 —— AI 生成 PDF / Word / HTML / Markdown / Excel 文档
  *
  * 设计目标：
  *   让 Agent 把 Markdown 内容转为 PDF / DOCX / HTML / MD 文件，
@@ -22,9 +22,13 @@ import {
   markdownToPdf,
   markdownToDocx,
   markdownToMd,
+  markdownToXlsx,
   getDocumentMimeType,
   ensureExtension,
 } from '../document-generator';
+
+/** generate_document 支持的输出格式（与 document-generator.DocumentFormat 保持一致） */
+type SupportedFormat = 'pdf' | 'docx' | 'html' | 'md' | 'xlsx';
 import { buildToolJsonSchema, safeParseToolParams } from './_helpers';
 
 // ==================== Service 注入 ====================
@@ -33,7 +37,7 @@ let documentStorageService: {
   save: (params: {
     buffer: Buffer;
     filename: string;
-    format: 'pdf' | 'docx' | 'html' | 'md';
+    format: SupportedFormat;
     mimeType: string;
     userId?: string;
     sessionId?: string;
@@ -106,9 +110,22 @@ export const generateDocumentParamsSchema = z.object({
       '文档正文内容，必须是 Markdown 格式。一般情况下不要传这个参数：请把文档正文直接写在你的回复正文里，系统会在本轮回复结束后自动取用正文生成文件。仅当需要生成的文档内容与你的回复正文不一致时，才在这里显式提供正文。注意：禁止把搜索等工具返回的原始 JSON 数据直接作为 content——必须先用你的语言把工具结果总结成 Markdown 正文（分节标题 + 要点段落）再传入。',
     ),
   format: z
-    .enum(['pdf', 'docx', 'html', 'md'])
+    .enum(['pdf', 'docx', 'html', 'md', 'xlsx'])
     .describe(
-      '输出格式：pdf（适合打印分发）、docx（Word，适合二次编辑）、html（适合网页查看）、md（Markdown 源文件，适合在 GitHub/VSCode/Typora 中查看或二次编辑）',
+      '输出格式：pdf（适合打印分发）、docx（Word，适合二次编辑）、html（适合网页查看）、md（Markdown 源文件，适合在 GitHub/VSCode/Typora 中查看或二次编辑）、xlsx（Excel 表格，适合数据报表/清单/统计汇总）',
+    ),
+  watermark: z
+    .string()
+    .max(40)
+    .optional()
+    .describe(
+      'PDF 专属：水印文字（如"机密""内部资料"），斜向显示在每一页中央。仅 format=pdf 时生效，用户要求加水印时使用',
+    ),
+  withToc: z
+    .boolean()
+    .optional()
+    .describe(
+      'Word 专属：是否在文档开头插入目录（TOC）。仅 format=docx 时生效，适合章节较多的长文档；用户要求"带目录"时使用',
     ),
 });
 
@@ -125,12 +142,16 @@ export type GenerateDocumentParams = z.infer<
  */
 export interface GenerateDocumentIntent {
   title: string;
-  format: 'pdf' | 'docx' | 'html' | 'md';
+  format: SupportedFormat;
+  /** PDF 水印文字（仅 format=pdf 时生效） */
+  watermark?: string;
+  /** Word 是否插入目录（仅 format=docx 时生效） */
+  withToc?: boolean;
 }
 
 export const generateDocumentSchema = buildToolJsonSchema(
   'generate_document',
-  '把 Markdown 内容生成为 PDF / Word(docx) / HTML / Markdown(md) 文件，返回 fileUrl 字段（内部协议引用）。当用户要求"生成 PDF/Word/HTML/Markdown 文档/报告/手册"等场景时使用。调用时只需要 title + format：请把文档正文完整写在你的回复正文里，系统会自动取用本轮回复正文生成文件并展示文件卡片。返回的 fileUrl 可直接填入 send_notification.attachments[].url 作为邮件附件发送。',
+  '把 Markdown 内容生成为 PDF / Word(docx) / HTML / Markdown(md) / Excel(xlsx) 文件，返回 fileUrl 字段（内部协议引用）。当用户要求"生成 PDF/Word/HTML/Markdown/Excel 表格/数据报表"等场景时使用。调用时只需要 title + format：请把文档正文完整写在你的回复正文里，系统会自动取用本轮回复正文生成文件并展示文件卡片。【Excel 专用】format 选 xlsx 时，正文必须按 sheet 结构化文本编写：每个工作表以"Sheet: 工作表名"标题行开头，随后每行一条 CSV 数据（第一行为表头），多个工作表之间用空行分隔，不要写普通叙述性 Markdown。返回的 fileUrl 可直接填入 send_notification.attachments[].url 作为邮件附件发送。',
   generateDocumentParamsSchema,
 );
 
@@ -185,11 +206,16 @@ interface ToolContext {
 export async function persistDocument(params: {
   title: string;
   content: string;
-  format: 'pdf' | 'docx' | 'html' | 'md';
+  format: SupportedFormat;
   userId?: string;
   sessionId?: string;
+  /** PDF 水印文字（仅 format=pdf 时生效） */
+  watermark?: string;
+  /** Word 是否插入目录（仅 format=docx 时生效） */
+  withToc?: boolean;
 }): Promise<GenerateDocumentResult> {
-  const { title, content, format, userId, sessionId } = params;
+  const { title, content, format, userId, sessionId, watermark, withToc } =
+    params;
 
   if (!documentStorageService) {
     return { success: false, message: '文档服务未初始化' };
@@ -199,9 +225,16 @@ export async function persistDocument(params: {
   try {
     let buffer: Buffer;
     if (format === 'pdf') {
-      buffer = await markdownToPdf(content, { title });
+      buffer = await markdownToPdf(content, { title, watermark });
     } else if (format === 'docx') {
-      buffer = await markdownToDocx(content, { title });
+      buffer = await markdownToDocx(content, { title, withToc });
+    } else if (format === 'xlsx') {
+      // Excel：正文按 sheet 结构化文本协议转换（styled 默认美化）。
+      // withFormulas 必须开启：LookupFill 指令与 = 开头的行内公式只有在此开关下
+      // 才会写成真实 Excel 公式——聊天生成的表格就是要给用户在 Excel 里改数
+      // 联动的（2026-11-29 测试 2.2：改明细数字汇总不动 = 公式从未写入）。
+      // 模型没按协议写时 markdownToXlsx 抛出的错误信息就是格式引导，会透传给模型自我纠正
+      buffer = await markdownToXlsx(content, { withFormulas: true });
     } else if (format === 'md') {
       buffer = markdownToMd(content, { title });
     } else {
@@ -309,7 +342,7 @@ export async function executeGenerateDocument(
     return { success: false, message: '文档服务未初始化' };
   }
 
-  // zod 校验：title 非空、format 限定 pdf|docx|html|md；content 可选
+  // zod 校验：title 非空、format 限定 pdf|docx|html|md|xlsx；content 可选
   const parsed = safeParseToolParams(generateDocumentParamsSchema, rawParams);
   if (!parsed.success) {
     logger.warn('FC工具 [generate_document] 参数校验失败', {
@@ -322,7 +355,7 @@ export async function executeGenerateDocument(
     };
   }
 
-  const { title, content, format } = parsed.data;
+  const { title, content, format, watermark, withToc } = parsed.data;
   const body = (content ?? '').trim();
 
   // 原始工具输出守卫：模型把搜索结果 JSON 原样绑进 content 时拒绝生成，
@@ -366,7 +399,7 @@ export async function executeGenerateDocument(
           '缺少文档正文：请把文档正文写入你的回复正文，或将 Markdown 正文放进 content 参数后再调用本工具',
       };
     }
-    context.docIntents.push({ title, format });
+    context.docIntents.push({ title, format, watermark, withToc });
     logger.info(
       'FC工具 [generate_document] 已登记文档导出意图（正文走回复正文通道）',
       {
@@ -392,5 +425,7 @@ export async function executeGenerateDocument(
     format,
     userId: context?.userId,
     sessionId: context?.sessionId,
+    watermark,
+    withToc,
   });
 }

@@ -51,6 +51,15 @@ export class ChatHistory {
   @Column({ type: 'longtext', nullable: true })
   citations: string | null;
 
+  /**
+   * 助手消息生成失败的文档记录（JSON 数组）
+   * generate_document 延迟落盘失败时后端经 document_failed SSE 事件推给前端，
+   * 前端随消息富化保存，历史加载后失败提示卡片可回看
+   * 仅 role=assistant 的消息会有此字段
+   */
+  @Column({ type: 'longtext', nullable: true })
+  documentFailures: string | null;
+
   @CreateDateColumn()
   createdAt: Date;
 

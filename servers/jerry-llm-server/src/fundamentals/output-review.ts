@@ -109,8 +109,9 @@ export function buildRewriteInstruction(reason: string): string {
   return [
     `你上一条回答未通过质量自检，问题：${reason || '存在硬伤'}。`,
     '请重新审视并输出一份完整修正后的回答正文（覆盖原回答的全部要点，直接输出正文内容）。',
-    '注意：原回答中的图表（```echarts）、思维导图（```mermaid）与图片等可视化内容已由系统单独恢复，你只需要输出文字正文，不要输出这些代码块或图片 Markdown。',
-    '注意：绝对不要输出任何工具调用/协议格式的文本（如 <｜｜DSML｜｜、<invoke、<tool_call> 等标记），只输出自然的回答正文。',
+    '注意：原回答中的图表（```echarts）、思维导图（```mermaid）与工具生成的图片等可视化内容已由系统单独恢复，你只需要输出文字正文，不要重复输出这些代码块或图片 Markdown（<!--doc-body--> 标记内属于文档正文的图片除外）。',
+    '注意：如果原回答包含 <!--doc-body--> 与 <!--/doc-body--> 标记，必须原样保留这两个标记，并完整保留标记之间的文档正文（不得改写、不得删除），否则用户要的文件会生成失败。',
+    '注意：绝对不要输出任何工具调用/协议格式的文本（如 <｜｜DSML｜｜、<invoke、<tool_call>、<tool_use> 等标记），只输出自然的回答正文。',
   ].join('\n');
 }
 
@@ -268,7 +269,10 @@ export function dedupeSalvagedAssetBlocks(
   for (const m of salvaged.matchAll(imageRe)) {
     const start = m.index ?? 0;
     const insideFence = entries.some(
-      (e) => e.text.startsWith('```') && start > e.start && start < e.start + e.text.length,
+      (e) =>
+        e.text.startsWith('```') &&
+        start > e.start &&
+        start < e.start + e.text.length,
     );
     if (!insideFence) entries.push({ start, text: m[0] });
   }
@@ -277,7 +281,9 @@ export function dedupeSalvagedAssetBlocks(
   const kept: string[] = [];
   for (const { text } of entries) {
     if (text.startsWith('```')) {
-      const bodyMatch = text.match(/^```(echarts|mermaid)\r?\n([\s\S]*?)(?:\r?\n)?```$/);
+      const bodyMatch = text.match(
+        /^```(echarts|mermaid)\r?\n([\s\S]*?)(?:\r?\n)?```$/,
+      );
       const lang = bodyMatch?.[1];
       const body = bodyMatch?.[2] ?? '';
       if (lang === 'echarts') {
@@ -339,7 +345,8 @@ export function createVisualFenceSuppressor(): VisualFenceSuppressor {
   // inVisual 模式下无闭合标记时的尾部保留长度（防 ``` 跨 chunk）
   const IN_VISUAL_TAIL = 16;
 
-  const isVisualLang = (s: string): boolean => /^(echarts|mermaid)(\s|$)/.test(s);
+  const isVisualLang = (s: string): boolean =>
+    /^(echarts|mermaid)(\s|$)/.test(s);
 
   return {
     push(text: string): string {

@@ -22,7 +22,12 @@ describe('executeTableOps - aggregateAppendRow', () => {
   it('sum：求和并追加为新行，数字带千分位逗号也能解析', () => {
     // 注：千分位 "2,500" 在 CSV 中会被解析为两列（parseExcelFile 产物不含千分位），
     // 宽松数字解析覆盖的是 "¥5000" / " 5000 " 这类前后缀噪音
-    const fixed = singleSheetText('销售员,销售额', '销售员1号,1000', '销售员3号,2500', '销售员3号,4000');
+    const fixed = singleSheetText(
+      '销售员,销售额',
+      '销售员1号,1000',
+      '销售员3号,2500',
+      '销售员3号,4000',
+    );
 
     const { sheetText, report } = executeTableOps(fixed, [
       {
@@ -77,7 +82,10 @@ describe('executeTableOps - 行级操作', () => {
 
   it('deleteRows：数值条件删行', () => {
     const { sheetText, report } = executeTableOps(text, [
-      { type: 'deleteRows', where: { column: '销售额', op: 'lte', value: '1000' } },
+      {
+        type: 'deleteRows',
+        where: { column: '销售额', op: 'lte', value: '1000' },
+      },
     ]);
     expect(report[0].message).toContain('删除 2 行');
     expect(sheetText).not.toContain('销售员1号,1000');
@@ -131,12 +139,16 @@ describe('executeTableOps - 列级操作', () => {
     expect(sheetText).toContain('名称,数量,备注,状态');
     expect(sheetText).toContain('a,1,note1,正常');
 
-    const { sheetText: s2 } = executeTableOps(text, [{ type: 'addColumn', header: '空列' }]);
+    const { sheetText: s2 } = executeTableOps(text, [
+      { type: 'addColumn', header: '空列' },
+    ]);
     expect(s2).toContain('a,1,note1,');
   });
 
   it('deleteColumn：删列后行同步收缩', () => {
-    const { sheetText } = executeTableOps(text, [{ type: 'deleteColumn', column: '备注' }]);
+    const { sheetText } = executeTableOps(text, [
+      { type: 'deleteColumn', column: '备注' },
+    ]);
     expect(sheetText).toContain('名称,数量');
     expect(sheetText).toContain('a,1');
     expect(sheetText).not.toContain('note1');
@@ -215,7 +227,10 @@ describe('executeTableOps - 先校验后执行（整体性）', () => {
 
 describe('executeTableOps - 护栏与边界', () => {
   it('超行数上限 → 拒绝执行', () => {
-    const rows = Array.from({ length: MAX_DATA_ROWS + 1 }, (_, i) => `r${i},${i}`);
+    const rows = Array.from(
+      { length: MAX_DATA_ROWS + 1 },
+      (_, i) => `r${i},${i}`,
+    );
     const text = `Sheet: 大表\n名称,数量\n${rows.join('\n')}`;
     expect(() =>
       executeTableOps(text, [{ type: 'deleteColumn', column: '数量' }]),
@@ -247,7 +262,10 @@ describe('executeTableOps - 护栏与边界', () => {
       '销售员3号,4000',
     );
     const { sheetText, report } = executeTableOps(text, [
-      { type: 'deleteRows', where: { column: '销售员', op: 'ne', value: '销售员3号' } },
+      {
+        type: 'deleteRows',
+        where: { column: '销售员', op: 'ne', value: '销售员3号' },
+      },
       {
         type: 'aggregateAppendRow',
         column: '销售额',
@@ -362,7 +380,11 @@ describe('executeTableOps - 跨表聚合与重算（真实用户场景）', () =
   it('appendRow 兼容合并单元格标题表（列名在数据行中，不丢值）', () => {
     // 回归：旧实现执行时按表头取值，"产品类别"只在数据行里 → 追加全空行静默丢数据
     const { sheetText } = executeTableOps(multi, [
-      { type: 'appendRow', targetSheet: '汇总', cells: { 产品类别: '测试类别', 金额小计: '123' } },
+      {
+        type: 'appendRow',
+        targetSheet: '汇总',
+        cells: { 产品类别: '测试类别', 金额小计: '123' },
+      },
     ]);
     expect(sheetText).toContain('测试类别,123');
   });
@@ -457,7 +479,13 @@ describe('executeTableOps - groupCreateSheet（功能 1：分组建表）', () =
 
   it('resultLabel 省略时用统计列原名作为结果表数值列名', () => {
     const { sheetText } = executeTableOps(text, [
-      { type: 'groupCreateSheet', groupBy: '销售员', valueColumn: '销售额', fn: 'count', newSheetName: '统计' },
+      {
+        type: 'groupCreateSheet',
+        groupBy: '销售员',
+        valueColumn: '销售额',
+        fn: 'count',
+        newSheetName: '统计',
+      },
     ]);
     expect(sheetText).toContain('销售员,销售额');
     // count 统计非空格数：甲 2、乙 2，丙组全空 0 → count 不需要数字，丙=0
@@ -469,7 +497,13 @@ describe('executeTableOps - groupCreateSheet（功能 1：分组建表）', () =
   it('分组键为空的行归入"(空)"组', () => {
     const withEmptyKey = singleSheetText('区域,销售额', ',100', '华南,200');
     const { sheetText } = executeTableOps(withEmptyKey, [
-      { type: 'groupCreateSheet', groupBy: '区域', valueColumn: '销售额', fn: 'sum', newSheetName: '分区统计' },
+      {
+        type: 'groupCreateSheet',
+        groupBy: '区域',
+        valueColumn: '销售额',
+        fn: 'sum',
+        newSheetName: '分区统计',
+      },
     ]);
     expect(sheetText).toContain('(空),100');
     expect(sheetText).toContain('华南,200');
@@ -490,7 +524,9 @@ describe('executeTableOps - groupCreateSheet（功能 1：分组建表）', () =
     expect(second.report[0].message).toContain('已重建工作表');
     // 只有一张同名表（不重复追加）
     expect(
-      second.sheetText.split('\n').filter((l) => l.startsWith('Sheet: 按销售员统计')),
+      second.sheetText
+        .split('\n')
+        .filter((l) => l.startsWith('Sheet: 按销售员统计')),
     ).toHaveLength(1);
     // 重建后内容一致（不叠加）
     expect(second.sheetText).toBe(first.sheetText);
@@ -498,7 +534,13 @@ describe('executeTableOps - groupCreateSheet（功能 1：分组建表）', () =
 
   it('新表名含 Excel 非法字符 → 清洗为下划线', () => {
     const { sheetText } = executeTableOps(text, [
-      { type: 'groupCreateSheet', groupBy: '销售员', valueColumn: '销售额', fn: 'sum', newSheetName: '统计/汇总:2026' },
+      {
+        type: 'groupCreateSheet',
+        groupBy: '销售员',
+        valueColumn: '销售额',
+        fn: 'sum',
+        newSheetName: '统计/汇总:2026',
+      },
     ]);
     expect(sheetText).toContain('Sheet: 统计_汇总_2026');
   });
@@ -538,12 +580,24 @@ describe('executeTableOps - groupCreateSheet（功能 1：分组建表）', () =
   it('分组列/统计列不存在 → 报错', () => {
     expect(() =>
       executeTableOps(text, [
-        { type: 'groupCreateSheet', groupBy: '不存在的列', valueColumn: '销售额', fn: 'sum', newSheetName: 'x' },
+        {
+          type: 'groupCreateSheet',
+          groupBy: '不存在的列',
+          valueColumn: '销售额',
+          fn: 'sum',
+          newSheetName: 'x',
+        },
       ]),
     ).toThrow(/找不到列/);
     expect(() =>
       executeTableOps(text, [
-        { type: 'groupCreateSheet', groupBy: '销售员', valueColumn: '不存在列', fn: 'sum', newSheetName: 'x' },
+        {
+          type: 'groupCreateSheet',
+          groupBy: '销售员',
+          valueColumn: '不存在列',
+          fn: 'sum',
+          newSheetName: 'x',
+        },
       ]),
     ).toThrow(/找不到列/);
   });
@@ -552,7 +606,13 @@ describe('executeTableOps - groupCreateSheet（功能 1：分组建表）', () =
     const allEmpty = singleSheetText('销售员,销售额', '甲,', '乙,');
     expect(() =>
       executeTableOps(allEmpty, [
-        { type: 'groupCreateSheet', groupBy: '销售员', valueColumn: '销售额', fn: 'sum', newSheetName: 'x' },
+        {
+          type: 'groupCreateSheet',
+          groupBy: '销售员',
+          valueColumn: '销售额',
+          fn: 'sum',
+          newSheetName: 'x',
+        },
       ]),
     ).toThrow(/没有可计算的数字/);
   });
@@ -603,7 +663,11 @@ describe('executeTableOps - deriveColumn（功能 2：公式补数）', () => {
   it('目标列不存在 → 新增该列并全量计算', () => {
     const base = singleSheetText('名称,数量,单价', 'a,2,10', 'b,3,5');
     const { sheetText, report } = executeTableOps(base, [
-      { type: 'deriveColumn', targetColumn: '金额', expression: '[数量]*[单价]' },
+      {
+        type: 'deriveColumn',
+        targetColumn: '金额',
+        expression: '[数量]*[单价]',
+      },
     ]);
     expect(report[0].message).toContain('已新增列「金额」');
     expect(sheetText).toContain('名称,数量,单价,金额');
@@ -612,9 +676,18 @@ describe('executeTableOps - deriveColumn（功能 2：公式补数）', () => {
   });
 
   it('除零 → 该行跳过保留原值（不中断整体）', () => {
-    const withZero = singleSheetText('名称,数量,除数,结果', 'a,10,2,', 'b,10,0,', 'c,10,5,99');
+    const withZero = singleSheetText(
+      '名称,数量,除数,结果',
+      'a,10,2,',
+      'b,10,0,',
+      'c,10,5,99',
+    );
     const { sheetText, report } = executeTableOps(withZero, [
-      { type: 'deriveColumn', targetColumn: '结果', expression: '[数量]/[除数]' },
+      {
+        type: 'deriveColumn',
+        targetColumn: '结果',
+        expression: '[数量]/[除数]',
+      },
     ]);
     expect(report[0].message).toContain('计算写入 2 行');
     expect(report[0].message).toContain('跳过 1 行');
@@ -626,7 +699,11 @@ describe('executeTableOps - deriveColumn（功能 2：公式补数）', () => {
   it('表达式支持括号/加减/一元负号：[数量]*([单价]-2)+5', () => {
     const base = singleSheetText('名称,数量,单价', 'a,3,10', 'b,2,0');
     const { sheetText } = executeTableOps(base, [
-      { type: 'deriveColumn', targetColumn: '运费', expression: '[数量]*([单价]-2)+5' },
+      {
+        type: 'deriveColumn',
+        targetColumn: '运费',
+        expression: '[数量]*([单价]-2)+5',
+      },
     ]);
     // a: 3*(10-2)+5=29；b: 2*(0-2)+5=1
     expect(sheetText).toContain('a,3,10,29');
@@ -636,21 +713,33 @@ describe('executeTableOps - deriveColumn（功能 2：公式补数）', () => {
   it('语法错误 → 报错（表达式不完整/非法字符/多余内容）', () => {
     const base = singleSheetText('名称,数量', 'a,1');
     expect(() =>
-      executeTableOps(base, [{ type: 'deriveColumn', targetColumn: 'x', expression: '[数量]*' }]),
+      executeTableOps(base, [
+        { type: 'deriveColumn', targetColumn: 'x', expression: '[数量]*' },
+      ]),
     ).toThrow(/表达式不完整/);
     expect(() =>
-      executeTableOps(base, [{ type: 'deriveColumn', targetColumn: 'x', expression: '[数量]abs' }]),
+      executeTableOps(base, [
+        { type: 'deriveColumn', targetColumn: 'x', expression: '[数量]abs' },
+      ]),
     ).toThrow(/不支持的内容/);
     expect(() =>
-      executeTableOps(base, [{ type: 'deriveColumn', targetColumn: 'x', expression: '1 2' }]),
+      executeTableOps(base, [
+        { type: 'deriveColumn', targetColumn: 'x', expression: '1 2' },
+      ]),
     ).toThrow(/多余内容/);
     expect(() =>
-      executeTableOps(base, [{ type: 'deriveColumn', targetColumn: 'x', expression: '[数量' }]),
+      executeTableOps(base, [
+        { type: 'deriveColumn', targetColumn: 'x', expression: '[数量' },
+      ]),
     ).toThrow(/\[缺少对应的 \]/);
     // 绝不 eval：system 命令注入在词法阶段被拒
     expect(() =>
       executeTableOps(base, [
-        { type: 'deriveColumn', targetColumn: 'x', expression: 'process.exit(1)' },
+        {
+          type: 'deriveColumn',
+          targetColumn: 'x',
+          expression: 'process.exit(1)',
+        },
       ]),
     ).toThrow(/不支持的内容/);
   });
@@ -757,7 +846,10 @@ describe('executeTableOps - 多条件 where（功能 3：AND/OR）', () => {
 
   it('单条件写法向后兼容（回归：既有 deleteRows/updateCells 行为不变）', () => {
     const { sheetText } = executeTableOps(text, [
-      { type: 'deleteRows', where: { column: '销售额', op: 'gte', value: '200' } },
+      {
+        type: 'deleteRows',
+        where: { column: '销售额', op: 'gte', value: '200' },
+      },
     ]);
     expect(sheetText).not.toContain('华北,乙,200');
     expect(sheetText).not.toContain('华南,丙,3000');
@@ -829,7 +921,9 @@ describe('buildSheetOverview', () => {
     ].join('\n');
     const overview = buildSheetOverview(text);
     // 日期标签超 20 字符截断（与其他概览字段同一上限），仍足以区分两处空缺的行身份
-    expect(overview).toMatch(/空缺单元格：第2列=2格（位于行：2026-10-01 ~ 2026-10、总计）/);
+    expect(overview).toMatch(
+      /空缺单元格：第2列=2格（位于行：2026-10-01 ~ 2026-10、总计）/,
+    );
   });
 
   it('空缺超过 5 行时截断展示并注明总数', () => {
@@ -846,12 +940,15 @@ describe('buildSheetOverview', () => {
   });
 
   it('没有任何空缺时不输出空缺统计行', () => {
-    const overview = buildSheetOverview(singleSheetText('名称,数量', 'a,1', 'b,2'));
+    const overview = buildSheetOverview(
+      singleSheetText('名称,数量', 'a,1', 'b,2'),
+    );
     expect(overview).not.toContain('空缺单元格');
   });
 
   it('超宽单元格截断加省略号，不撑破框线', () => {
-    const longValue = '这是一个特别特别特别长的单元格内容超过二十个显示宽度需要截断处理';
+    const longValue =
+      '这是一个特别特别特别长的单元格内容超过二十个显示宽度需要截断处理';
     const text = singleSheetText('名称,备注', 'a,x', `b,${longValue}`);
     const overview = buildSheetOverview(text);
     expect(overview).toContain('…');
@@ -865,7 +962,11 @@ describe('executeTableOps - noop', () => {
   it('不修改表格任何内容，报告返回原因', () => {
     const text = singleSheetText('名称,金额', 'a,1', 'b,2');
     const result = executeTableOps(text, [
-      { type: 'noop', targetSheet: '测试', reason: '唯一的空缺是日期范围行旁的刻意留白（报表式布局），无需填充' },
+      {
+        type: 'noop',
+        targetSheet: '测试',
+        reason: '唯一的空缺是日期范围行旁的刻意留白（报表式布局），无需填充',
+      },
     ]);
     expect(result.sheetText).toBe(text);
     expect(result.report).toHaveLength(1);
@@ -877,10 +978,14 @@ describe('executeTableOps - noop', () => {
   it('targetSheet 不存在时报错（与其他操作同一口径；双 sheet 文档规避单表容错）', () => {
     const text = 'Sheet: 测试\n名称,金额\na,1\nSheet: 明细\n名称,数量\nb,2';
     expect(() =>
-      executeTableOps(text, [{ type: 'noop', targetSheet: '不存在的表', reason: '无需执行' }]),
+      executeTableOps(text, [
+        { type: 'noop', targetSheet: '不存在的表', reason: '无需执行' },
+      ]),
     ).toThrow(TableOpsError);
     expect(() =>
-      executeTableOps(text, [{ type: 'noop', targetSheet: '不存在的表', reason: '无需执行' }]),
+      executeTableOps(text, [
+        { type: 'noop', targetSheet: '不存在的表', reason: '无需执行' },
+      ]),
     ).toThrow('找不到工作表');
   });
 });
@@ -912,7 +1017,10 @@ describe('parseSheetData / serializeSheetData - HeaderRow 指令', () => {
   it('指令锚定：说明行归 preambleRows，表头取第 N 行，其余为数据行', () => {
     const [sheet] = parseSheetData(ANCHORED_REPORT_TEXT);
     expect(sheet.headerRowIndex).toBe(3);
-    expect(sheet.preambleRows).toEqual([['销售汇总报告', ''], ['2026-10-01 ~ 2026-10-11', '']]);
+    expect(sheet.preambleRows).toEqual([
+      ['销售汇总报告', ''],
+      ['2026-10-01 ~ 2026-10-11', ''],
+    ]);
     expect(sheet.headers).toEqual(['产品类别', '金额小计']);
     expect(sheet.rows).toEqual([
       ['冰箱', '24393'],
@@ -921,16 +1029,18 @@ describe('parseSheetData / serializeSheetData - HeaderRow 指令', () => {
   });
 
   it('round-trip：含指令文本解析后序列化原样', () => {
-    expect(serializeSheetData(parseSheetData(ANCHORED_REPORT_TEXT))).toBe(ANCHORED_REPORT_TEXT);
+    expect(serializeSheetData(parseSheetData(ANCHORED_REPORT_TEXT))).toBe(
+      ANCHORED_REPORT_TEXT,
+    );
   });
 
   it('无指令的旧格式：headerRowIndex=1、说明行为空（完全兼容）', () => {
     const [sheet] = parseSheetData(singleSheetText('名称,金额', 'a,1'));
     expect(sheet.headerRowIndex).toBe(1);
     expect(sheet.preambleRows).toEqual([]);
-    expect(serializeSheetData(parseSheetData(singleSheetText('名称,金额', 'a,1')))).toBe(
-      singleSheetText('名称,金额', 'a,1'),
-    );
+    expect(
+      serializeSheetData(parseSheetData(singleSheetText('名称,金额', 'a,1'))),
+    ).toBe(singleSheetText('名称,金额', 'a,1'));
   });
 
   it('指令超界收敛到内容行数（防脏数据，绝不丢行）', () => {
@@ -942,7 +1052,8 @@ describe('parseSheetData / serializeSheetData - HeaderRow 指令', () => {
   });
 
   it('含引号逗号的说明行与表头 round-trip 不丢内容', () => {
-    const text = 'Sheet: 表\nHeaderRow: 2\n"标题,含逗号",\n"列,一",列二\n"a","b"';
+    const text =
+      'Sheet: 表\nHeaderRow: 2\n"标题,含逗号",\n"列,一",列二\n"a","b"';
     const [sheet] = parseSheetData(text);
     expect(sheet.preambleRows).toEqual([['标题,含逗号', '']]);
     expect(sheet.headers).toEqual(['列,一', '列二']);
@@ -1010,10 +1121,14 @@ describe('executeTableOps - setHeaderRow', () => {
   it('空行不能设为表头；越界行报错', () => {
     const text = 'Sheet: 表\n标题,\n名称,数量\na,1\n,';
     expect(() =>
-      executeTableOps(text, [{ type: 'setHeaderRow', targetSheet: '表', headerRow: 4 }]),
+      executeTableOps(text, [
+        { type: 'setHeaderRow', targetSheet: '表', headerRow: 4 },
+      ]),
     ).toThrow('空行，不能设为表头');
     expect(() =>
-      executeTableOps(text, [{ type: 'setHeaderRow', targetSheet: '表', headerRow: 99 }]),
+      executeTableOps(text, [
+        { type: 'setHeaderRow', targetSheet: '表', headerRow: 99 },
+      ]),
     ).toThrow('第 99 行不存在');
   });
 });
@@ -1058,7 +1173,13 @@ describe('executeTableOps - 未锚定报表表的总计空缺重算（概览"位
 
   it('aggregateUpdateCell 按行标签定位总计行，对上方数据行求和回填', () => {
     const { sheetText, report: ops } = executeTableOps(report, [
-      { type: 'aggregateUpdateCell', targetSheet: '汇总', rowLabel: '总计', column: '金额小计', fn: 'sum' },
+      {
+        type: 'aggregateUpdateCell',
+        targetSheet: '汇总',
+        rowLabel: '总计',
+        column: '金额小计',
+        fn: 'sum',
+      },
     ]);
     // 24393 + 79215 + 9792 = 113400（"金额小计"文本行被数字过滤自然跳过）
     expect(sheetText).toContain('总计,113400');
@@ -1123,14 +1244,20 @@ describe('parseSheetData / serializeSheetData - TotalRow 指令', () => {
   it('指令锚定：内容行号换算为 rows 下标，说明行/表头/数据行解析不受影响', () => {
     const [sheet] = parseSheetData(TOTAL_TEXT);
     expect(sheet.totalRowIndexes).toEqual([3]);
-    expect(sheet.preambleRows).toEqual([['销售汇总报告', ''], ['2026-10-01 ~ 2026-10-11', '']]);
+    expect(sheet.preambleRows).toEqual([
+      ['销售汇总报告', ''],
+      ['2026-10-01 ~ 2026-10-11', ''],
+    ]);
     expect(sheet.headers).toEqual(['产品', '数量', '销售额']);
     expect(sheet.rows).toHaveLength(4);
     expect(sheet.rows[3]).toEqual(['总计', '6', '5800']);
   });
 
   it('与 HeaderRow 顺序不限：TotalRow 在前同样解析', () => {
-    const reversed = TOTAL_TEXT.replace('HeaderRow: 3\nTotalRow: 7', 'TotalRow: 7\nHeaderRow: 3');
+    const reversed = TOTAL_TEXT.replace(
+      'HeaderRow: 3\nTotalRow: 7',
+      'TotalRow: 7\nHeaderRow: 3',
+    );
     const [sheet] = parseSheetData(reversed);
     expect(sheet.headerRowIndex).toBe(3);
     expect(sheet.totalRowIndexes).toEqual([3]);
@@ -1156,7 +1283,9 @@ describe('parseSheetData / serializeSheetData - TotalRow 指令', () => {
   });
 
   it('未声明（旧格式）totalRowIndexes 为空数组，行为完全兼容', () => {
-    const [sheet] = parseSheetData(singleSheetText('名称,金额', 'a,1', '总计,2'));
+    const [sheet] = parseSheetData(
+      singleSheetText('名称,金额', 'a,1', '总计,2'),
+    );
     expect(sheet.totalRowIndexes).toEqual([]);
   });
 });
@@ -1209,18 +1338,26 @@ describe('executeTableOps - setTotalRows', () => {
 
   it('校验：越界/表头行/说明行/空行四种非法标记全部拒绝', () => {
     expect(() =>
-      executeTableOps(bare, [{ type: 'setTotalRows', targetSheet: '汇总', rows: [99] }]),
+      executeTableOps(bare, [
+        { type: 'setTotalRows', targetSheet: '汇总', rows: [99] },
+      ]),
     ).toThrow('第 99 行不存在');
     expect(() =>
-      executeTableOps(bare, [{ type: 'setTotalRows', targetSheet: '汇总', rows: [3] }]),
+      executeTableOps(bare, [
+        { type: 'setTotalRows', targetSheet: '汇总', rows: [3] },
+      ]),
     ).toThrow('是表头行，不能标记为汇总行');
     expect(() =>
-      executeTableOps(bare, [{ type: 'setTotalRows', targetSheet: '汇总', rows: [1] }]),
+      executeTableOps(bare, [
+        { type: 'setTotalRows', targetSheet: '汇总', rows: [1] },
+      ]),
     ).toThrow('是说明行，不能标记为汇总行');
     // 逗号行（整行无有效单元格）不能标记
     const withBlank = 'Sheet: 表\n标题,\n,\n名称,金额\na,1\n总计,2';
     expect(() =>
-      executeTableOps(withBlank, [{ type: 'setTotalRows', targetSheet: '表', rows: [2] }]),
+      executeTableOps(withBlank, [
+        { type: 'setTotalRows', targetSheet: '表', rows: [2] },
+      ]),
     ).toThrow('是空行，不能标记为汇总行');
   });
 });
@@ -1285,7 +1422,13 @@ describe('executeTableOps - 聚合类操作与汇总行契约', () => {
       '总计,,',
     ].join('\n');
     const { sheetText, report } = executeTableOps(withSubtotal, [
-      { type: 'aggregateUpdateCell', targetSheet: '汇总', rowLabel: '总计', column: '销售额', fn: 'sum' },
+      {
+        type: 'aggregateUpdateCell',
+        targetSheet: '汇总',
+        rowLabel: '总计',
+        column: '销售额',
+        fn: 'sum',
+      },
     ]);
     // 明细 1400+800+3600=5800 + 小计行 5800 = 11600（"上方全部行求和"的机械语义）
     expect(report[0].message).toContain('11600');
@@ -1354,12 +1497,18 @@ describe('executeTableOps - 聚合类操作与汇总行契约', () => {
 
   it('deleteRows：删明细行后汇总行标记前移；显式条件命中总行也照样删且标记移除', () => {
     const shrunk = executeTableOps(TOTAL_TEXT, [
-      { type: 'deleteRows', where: { column: '产品', op: 'eq', value: '办公椅' } },
+      {
+        type: 'deleteRows',
+        where: { column: '产品', op: 'eq', value: '办公椅' },
+      },
     ]);
     expect(shrunk.sheetText).toContain('TotalRow: 6');
     // 条件匹配对总行保持可用（用户明确说删"总计"就该删）
     const removed = executeTableOps(TOTAL_TEXT, [
-      { type: 'deleteRows', where: { column: '产品', op: 'eq', value: '总计' } },
+      {
+        type: 'deleteRows',
+        where: { column: '产品', op: 'eq', value: '总计' },
+      },
     ]);
     expect(removed.sheetText).not.toContain('总计,6,5800');
     expect(removed.sheetText).not.toContain('TotalRow');
@@ -1367,7 +1516,12 @@ describe('executeTableOps - 聚合类操作与汇总行契约', () => {
 
   it('sortRows：汇总行保持原位不参与排序', () => {
     const { sheetText, report } = executeTableOps(TOTAL_TEXT, [
-      { type: 'sortRows', targetSheet: '汇总', column: '销售额', order: 'desc' },
+      {
+        type: 'sortRows',
+        targetSheet: '汇总',
+        column: '销售额',
+        order: 'desc',
+      },
     ]);
     expect(report[0].message).toContain('1 个汇总行保持原位');
     const lines = sheetText.split('\n');
@@ -1389,7 +1543,11 @@ describe('executeTableOps - 聚合类操作与汇总行契约', () => {
       '总计,5,15,80',
     ].join('\n');
     const { sheetText, report } = executeTableOps(text, [
-      { type: 'deriveColumn', targetColumn: '金额', expression: '[数量]*[单价]' },
+      {
+        type: 'deriveColumn',
+        targetColumn: '金额',
+        expression: '[数量]*[单价]',
+      },
     ]);
     // 明细行 a=20、b=15；总行若不跳过会被算成 75 覆盖 80
     expect(report[0].message).toContain('计算写入 2 行');
@@ -1399,9 +1557,20 @@ describe('executeTableOps - 聚合类操作与汇总行契约', () => {
   });
 
   it('旧文档无指令：aggregateAppendRow 就地更新合计行时自动补标记（旧数据纳入契约）', () => {
-    const legacy = singleSheetText('销售员,销售额', '销售员1号,1000', '销售员3号,2500', '合计,3500');
+    const legacy = singleSheetText(
+      '销售员,销售额',
+      '销售员1号,1000',
+      '销售员3号,2500',
+      '合计,3500',
+    );
     const { sheetText, report } = executeTableOps(legacy, [
-      { type: 'aggregateAppendRow', column: '销售额', fn: 'sum', label: '合计', labelColumn: '销售员' },
+      {
+        type: 'aggregateAppendRow',
+        column: '销售额',
+        fn: 'sum',
+        label: '合计',
+        labelColumn: '销售员',
+      },
     ]);
     expect(report[0].message).toContain('就地更新');
     expect(sheetText).toContain('TotalRow: 4');
@@ -1557,7 +1726,11 @@ describe('executeTableOps - lookupFill（跨表关联填充）', () => {
     ]);
     expect(sorted.sheetText).toContain('LookupFill:');
     const deleted = executeTableOps(first.sheetText, [
-      { type: 'deleteRows', targetSheet: '表二', where: { column: '名称', op: 'eq', value: '桌子' } },
+      {
+        type: 'deleteRows',
+        targetSheet: '表二',
+        where: { column: '名称', op: 'eq', value: '桌子' },
+      },
     ]);
     expect(deleted.sheetText).toContain('LookupFill:');
   });

@@ -9,6 +9,9 @@
 //        - 裸 XML：DSML 特殊标记被链路丢弃、或 Anthropic 风格，只剩 <tool_calls> / <invoke> / <parameter>
 //        - 单数标签：tool_call / function_call 的单数形式（Qwen 等）
 //        - 缩写包裹标签：DSML 装饰 + calls / call（tool_calls 的缩写，真实泄漏案例中出现过）
+//        - tool_use JSON 方言：<tool_use>{"name":"x","arguments":{...}}</tool_use>，
+//          块体是 JSON 而非 XML 参数标签（deepseek-v4-flash 实际泄漏，
+//          2026-11-29 生产案例：Excel 文件静默丢失，审核抓到残留但工具从未执行）
 // 设计原则（P0 出口契约）：**不按精确字面量做白名单**，而按"控制标签名"识别，容忍
 //   1) 装饰前缀（竖线 + DSML + 竖线）有无皆可
 //   2) antml: 前缀（Anthropic 风格）
@@ -35,6 +38,9 @@ const CONTROL_TAG_NAMES: readonly string[] = [
   // 否则包裹标签会被当作普通文本透出（历史泄漏案例：<｜DSML｜calls> … </｜DSML｜calls>）
   'calls',
   'call',
+  // tool_use JSON 方言（deepseek-v4-flash 实际泄漏）：块体是 JSON 而非 XML 参数标签，
+  // 不识别会导致主流抑制器放行协议文本、对应工具从未执行（功能静默丢失）
+  'tool_use',
 ];
 
 /** 竖线字符（全角 ｜ 与 ASCII | 都接受） */
@@ -48,7 +54,7 @@ const DECORATION_SOURCE = '(?:[|｜]+\\s*DSML\\s*[|｜]+\\s*)?';
 const ANTLM_SOURCE = '(?:antml\\s*:\\s*)?';
 /** 控制标签名源码：长名在前，避免 tool_call 抢先匹配 tool_calls、call 抢先匹配 calls */
 const TAG_NAME_SOURCE =
-  '(?:tool_calls|tool_call|function_calls|function_call|invoke|parameter|calls|call)';
+  '(?:tool_calls|tool_call|tool_use|function_calls|function_call|invoke|parameter|calls|call)';
 
 /** 检测用正则（不带 /g，避免 .test() 的 lastIndex 副作用） */
 const RAW_TOOL_CALL_DETECT_RE = new RegExp(
@@ -83,6 +89,118 @@ export function filterRawToolCalls(text: string): string {
 export function isPossibleRawToolCallStart(text: string): boolean {
   // 检查是否以 < 开头且可能是工具调用标签的起始
   return /^[<｜]/.test(text) || text.includes('<|') || text.includes('<｜');
+}
+
+// ==================== <tool_use> JSON 方言解析 ====================
+//
+// 线上泄漏案例（2026-11-29，deepseek-v4-flash 生成 Excel）：
+//   <tool_use>{"name":"generate_document","arguments":{"title":"销售报表","format":"xlsx"}}</tool_use>
+// 该方言不在 invoke/parameter 的 XML 体系内，块体是 JSON。解析规则：
+//   1. 块体中逐个提取顶层平衡 JSON 对象（容忍 markdown 围栏与前后杂文本）；
+//   2. 工具名来源优先级：对象内 name/tool/tool_name/function.name → 标签属性 name；
+//   3. 参数来源优先级：arguments/parameters/args/input/function.arguments；
+//      都没有且标签属性带 name 时，整个对象视为裸参数体（剥离 name 类元数据键）；
+//   4. 工具名同样必须命中可用列表（防模型幻觉），与 invoke 通道同一口径。
+
+/**
+ * 从块体中按顺序提取全部顶层平衡 JSON 对象文本（内部辅助）。
+ * 手写扫描而非正则：JSON 内的字符串可能含被切散的 `{`/`}`，必须按引号/转义状态配对深度。
+ */
+function extractTopLevelJsonObjects(body: string): string[] {
+  const out: string[] = [];
+  let start = body.indexOf('{');
+  while (start !== -1) {
+    let depth = 0;
+    let inString = false;
+    let escaped = false;
+    let end = -1;
+    for (let i = start; i < body.length; i++) {
+      const ch = body.charAt(i);
+      if (escaped) {
+        escaped = false;
+        continue;
+      }
+      if (inString) {
+        if (ch === '\\') escaped = true;
+        else if (ch === '"') inString = false;
+        continue;
+      }
+      if (ch === '"') {
+        inString = true;
+      } else if (ch === '{') {
+        depth++;
+      } else if (ch === '}') {
+        depth--;
+        if (depth === 0) {
+          end = i;
+          break;
+        }
+      }
+    }
+    if (end === -1) break; // JSON 未闭合（残缺输出）：不再继续扫描
+    out.push(body.slice(start, end + 1));
+    start = body.indexOf('{', end + 1);
+  }
+  return out;
+}
+
+/** 从单个 JSON 对象中解析出工具名（找不到返回 null，内部辅助） */
+function resolveToolUseName(
+  record: Record<string, unknown>,
+  nameAttr: string,
+): string | null {
+  const fn = record['function'];
+  const fnRecord =
+    fn && typeof fn === 'object' && !Array.isArray(fn)
+      ? (fn as Record<string, unknown>)
+      : undefined;
+  const raw =
+    record['name'] ??
+    record['tool'] ??
+    record['tool_name'] ??
+    fnRecord?.['name'] ??
+    nameAttr;
+  return typeof raw === 'string' && raw ? raw : null;
+}
+
+/** 从单个 JSON 对象中解析出工具参数（内部辅助） */
+function resolveToolUseArgs(
+  record: Record<string, unknown>,
+): Record<string, unknown> {
+  const fn = record['function'];
+  const fnRecord =
+    fn && typeof fn === 'object' && !Array.isArray(fn)
+      ? (fn as Record<string, unknown>)
+      : undefined;
+  const raw =
+    record['arguments'] ??
+    record['parameters'] ??
+    record['args'] ??
+    record['input'] ??
+    fnRecord?.['arguments'];
+  if (typeof raw === 'string') {
+    // 部分模型把 arguments 序列化成 JSON 字符串
+    try {
+      const parsed: unknown = JSON.parse(raw);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        return parsed as Record<string, unknown>;
+      }
+    } catch {
+      /* 解析失败按纯文本入参兜底 */
+    }
+    return { input: raw };
+  }
+  if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+    return raw as Record<string, unknown>;
+  }
+  // 裸参数体：<tool_use name="x">{"title":...}</tool_use>——对象本身就是参数，
+  // 剥离 name 类元数据键避免污染工具入参
+  const args = { ...record };
+  delete args['name'];
+  delete args['tool'];
+  delete args['tool_name'];
+  delete args['function'];
+  return args;
 }
 
 // ==================== 文本协议工具调用解析 ====================
@@ -150,6 +268,46 @@ export function parseDSMLToolCalls(
     }
 
     results.push({ name: toolName, args });
+  }
+
+  // ---------- <tool_use> JSON 方言 ----------
+  // 与 invoke 通道并存：invoke 只认 XML 参数标签，tool_use 的块体是 JSON。
+  // tool_use 块内若嵌套 <invoke> XML，上方 invoke 循环已解析，此处 JSON 扫描
+  // 找不到平衡对象自然跳过，不会重复登记。
+  const toolUseBlockPattern = new RegExp(
+    `<\\s*${DECORATION_SOURCE}${ANTLM_SOURCE}tool_use(?:\\s+name\\s*=\\s*"([^"]*)")?[^>]*>([\\s\\S]*?)` +
+      `<\\s*/\\s*${DECORATION_SOURCE}${ANTLM_SOURCE}tool_use\\s*>`,
+    'gi',
+  );
+  let useMatch: RegExpExecArray | null;
+  while ((useMatch = toolUseBlockPattern.exec(text)) !== null) {
+    const nameAttr = useMatch[1] ?? '';
+    const blockBody = useMatch[2] ?? '';
+    for (const jsonText of extractTopLevelJsonObjects(blockBody)) {
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(jsonText);
+      } catch {
+        continue; // 非法 JSON：抑制已由流式层完成，这里只负责执行，跳过即可
+      }
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        continue;
+      }
+      const record = parsed as Record<string, unknown>;
+      const toolName = resolveToolUseName(record, nameAttr);
+      if (!toolName) continue;
+      if (
+        availableToolNames.length > 0 &&
+        !availableToolNames.includes(toolName)
+      ) {
+        logger.warn('DSML 解析：跳过不可用的工具名', {
+          module: 'DsmlToolCall',
+          toolName,
+        });
+        continue;
+      }
+      results.push({ name: toolName, args: resolveToolUseArgs(record) });
+    }
   }
 
   return results;
