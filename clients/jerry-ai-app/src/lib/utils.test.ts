@@ -8,7 +8,13 @@
  */
 
 import { describe, it, expect } from 'vitest';
-import { generateId, generateSessionId, formatTime, formatDate, sanitizeMessageContent } from './utils';
+import {
+  generateId,
+  generateSessionId,
+  formatTime,
+  formatDate,
+  sanitizeMessageContent,
+} from './utils';
 
 describe('lib/utils', () => {
   /* ====================================================================
@@ -130,12 +136,15 @@ describe('lib/utils', () => {
     });
 
     it('无控制标签的普通文本应保持不变', () => {
-      const text = '普通回答，含 <div> 容器、1 < 2 比较、<code>inline</code> 代码。';
+      const text =
+        '普通回答，含 <div> 容器、1 < 2 比较、<code>inline</code> 代码。';
       expect(sanitizeMessageContent(text)).toBe(text);
     });
 
     it('应移除 think 思考块', () => {
-      expect(sanitizeMessageContent('<think>推理过程</think>最终答案')).toBe('最终答案');
+      expect(sanitizeMessageContent('<think>推理过程</think>最终答案')).toBe(
+        '最终答案',
+      );
     });
 
     it('应整块移除 DSML 控制块（含参数正文，历史泄漏案例）', () => {
@@ -167,21 +176,56 @@ describe('lib/utils', () => {
       const openParam = '<para' + 'meter name="query" string="true">';
       const closeParam = '</' + 'parameter>';
       const text =
-        '答案<antml:invoke name="search_web">' + openParam + '关键词' + closeParam + '</antml:invoke>结尾';
+        '答案<antml:invoke name="search_web">' +
+        openParam +
+        '关键词' +
+        closeParam +
+        '</antml:invoke>结尾';
       expect(sanitizeMessageContent(text)).toBe('答案结尾');
     });
 
     it('未闭合开标签应截断其后全部内容', () => {
-      const text = '回答开头 <｜DSML｜invoke name="search_web"> <｜DSML｜parameter name="query">abc';
+      const text =
+        '回答开头 <｜DSML｜invoke name="search_web"> <｜DSML｜parameter name="query">abc';
       expect(sanitizeMessageContent(text)).toBe('回答开头 ');
     });
 
     it('孤立闭标签应仅删除标签本身', () => {
-      expect(sanitizeMessageContent('回答结尾 </｜DSML｜calls>')).toBe('回答结尾 ');
+      expect(sanitizeMessageContent('回答结尾 </｜DSML｜calls>')).toBe(
+        '回答结尾 ',
+      );
     });
 
     it('控制标签匹配应大小写不敏感', () => {
-      expect(sanitizeMessageContent('a<｜DSML｜INVOKE name="x">body</｜DSML｜INVOKE>b')).toBe('ab');
+      expect(
+        sanitizeMessageContent(
+          'a<｜DSML｜INVOKE name="x">body</｜DSML｜INVOKE>b',
+        ),
+      ).toBe('ab');
+    });
+
+    it('应移除文档正文边界标记行，保留标记之间的正文', () => {
+      const text = [
+        '<!--doc-body-->',
+        '# 产品介绍',
+        '',
+        '| 功能 | 说明 |',
+        '<!--/doc-body-->',
+        '文件已生成。',
+      ].join('\n');
+      // 只删标记行本身：留下的空行在 Markdown 渲染中无影响
+      expect(sanitizeMessageContent(text)).toBe(
+        '\n# 产品介绍\n\n| 功能 | 说明 |\n\n文件已生成。',
+      );
+    });
+
+    it('文档标记容忍前后空白，但不匹配行内出现的标记', () => {
+      expect(sanitizeMessageContent('  <!--doc-body-->  \n正文')).toBe(
+        '\n正文',
+      );
+      expect(sanitizeMessageContent('说明 <!--doc-body--> 文字')).toBe(
+        '说明 <!--doc-body--> 文字',
+      );
     });
   });
 });

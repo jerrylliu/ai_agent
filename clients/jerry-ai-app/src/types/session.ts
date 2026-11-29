@@ -24,6 +24,17 @@ export interface MessageAttachment {
 }
 
 /**
+ * 文档生成失败记录：generate_document 延迟落盘失败时后端经
+ * document_failed SSE 事件推送，随消息持久化以便回看
+ */
+export interface DocumentFailure {
+  filename: string;
+  format: string;
+  /** 失败原因（面向用户的简短描述） */
+  reason: string;
+}
+
+/**
  * 工作流进度卡片：由后端 workflow_* SSE 事件流实时归并而成
  * 生成过程中在输入气泡展示实时进度（useChat.workflowStatus），
  * 完成后随助手消息持久化（Message.workflowCards），可回看
@@ -55,6 +66,8 @@ export interface Message {
   contextCount?: number;
   /** AI 消息携带的文件附件（generate_document 等工具产物） */
   attachments?: MessageAttachment[];
+  /** AI 消息生成失败的文档（document_failed SSE 事件归集） */
+  documentFailures?: DocumentFailure[];
   /**
    * 用户消息携带的文档卡片（聊天里上传文档时附加）
    * UI 渲染时把它们展示成卡片，不在 message.content 里堆全文

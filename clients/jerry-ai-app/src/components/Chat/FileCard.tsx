@@ -34,6 +34,9 @@ function getFormatStyle(format: string): { color: string; bg: string; label: str
     case 'docx':
     case 'doc':
       return { color: 'text-blue-600 dark:text-blue-400', bg: 'bg-blue-50 dark:bg-blue-950/40', label: 'Word' };
+    case 'xlsx':
+    case 'xls':
+      return { color: 'text-green-600 dark:text-green-400', bg: 'bg-green-50 dark:bg-green-950/40', label: 'Excel' };
     case 'html':
     case 'htm':
       return { color: 'text-orange-600 dark:text-orange-400', bg: 'bg-orange-50 dark:bg-orange-950/40', label: 'HTML' };

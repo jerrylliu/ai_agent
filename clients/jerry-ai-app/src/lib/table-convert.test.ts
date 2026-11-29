@@ -69,7 +69,7 @@ describe('sheetTextToTableDoc', () => {
     // 单元格结构：cell → paragraph → text（四层）
     expect(firstTable.content![0].content![0].type).toBe('tableHeader');
     expect(
-      (firstTable.content![0].content![0].content![0].content![0] as JSONContent).text,
+      (firstTable.content![0].content![0].content![0].content![0]).text,
     ).toBe('日期');
     expect(firstTable.content![1].content![0].type).toBe('tableCell');
   });
@@ -80,7 +80,7 @@ describe('sheetTextToTableDoc', () => {
     const table = firstTableOf(doc)!;
     expect(table).toBeDefined();
     const cellText = (row: number, col: number): string =>
-      (table.content![row].content![col].content![0].content![0] as JSONContent).text ?? '';
+      (table.content![row].content![col].content![0].content![0]).text ?? '';
     expect(cellText(0, 0)).toBe('值,含逗号');
     expect(cellText(1, 0)).toBe('他说"你好"');
   });
@@ -319,7 +319,7 @@ describe('flattenDocText', () => {
     // 粘连时末单元格会是 "4398Sheet: 汇总"——逐格断言确保数据干净
     const firstTable = tables[0];
     const lastCell =
-      (firstTable.content![1].content![1].content![0].content![0] as JSONContent).text;
+      (firstTable.content![1].content![1].content![0].content![0]).text;
     expect(lastCell).toBe('4398');
   });
 
@@ -368,7 +368,7 @@ describe('表头行锚定 - sheetTextToTableDoc', () => {
     expect(rows[2].content![0].type).toBe('tableHeader'); // 真表头
     expect(rows[3].content![0].type).toBe('tableCell');
     expect(
-      (rows[2].content![0].content![0].content![0] as JSONContent).text,
+      (rows[2].content![0].content![0].content![0]).text,
     ).toBe('产品类别');
   });
 
@@ -457,7 +457,7 @@ const TOTAL_TEXT = [
 
 /** 取某行某格的 text 节点（cell → paragraph → text 四层） */
 const textNodeOf = (table: JSONContent, row: number, col: number): JSONContent =>
-  table.content![row].content![col].content![0].content![0] as JSONContent;
+  table.content![row].content![col].content![0].content![0];
 
 /** 断言某行所有 text 节点是否带 bold */
 const rowHasBold = (table: JSONContent, row: number): boolean =>
@@ -556,7 +556,7 @@ describe('LookupFill 指令 - 载体与 round-trip', () => {
     expect(degraded).toBe(false);
     // heading(表二) → paragraph(指令载体) → table → paragraph(表格后光标锚点空段落)
     expect(doc.content!.map((n) => n.type)).toEqual(['heading', 'paragraph', 'table', 'paragraph']);
-    expect((doc.content![1].content![0] as JSONContent).text).toBe(
+    expect((doc.content![1].content![0]).text).toBe(
       'LookupFill: 数量a|名称|表1|名称|数量',
     );
     // 指令行未进表格：表二表格 = 表头 + 2 数据行
