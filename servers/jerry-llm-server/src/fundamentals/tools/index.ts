@@ -586,8 +586,10 @@ const TOOL_COMPACT_DESCRIPTIONS: Record<string, string> = {
   delete_document: '删除文档含全部版本，不可恢复，删除前需确认',
   list_document_versions: '列出文档历史版本，查看版本或准备恢复时使用',
   restore_document_version: '恢复文档到历史版本生成新版本，回退内容时使用',
-  list_knowledge_sources: '列出知识源爬取源清单含同步状态，管理爬取源或找ID时使用',
-  add_knowledge_source: '添加Web爬取知识源并入库，用户要订阅网站内容时使用，飞书源不支持',
+  list_knowledge_sources:
+    '列出知识源爬取源清单含同步状态，管理爬取源或找ID时使用',
+  add_knowledge_source:
+    '添加Web爬取知识源并入库，用户要订阅网站内容时使用，飞书源不支持',
   delete_knowledge_source: '删除知识源含已爬页面与向量数据，不可恢复',
   sync_knowledge_source: '触发知识源同步爬取入库，长任务启动后查状态',
   get_knowledge_status: '查看知识库统计向量库状态与索引重建进度',

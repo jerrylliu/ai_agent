@@ -8,7 +8,10 @@
  *   - logger：mock 掉避免测试输出噪音
  */
 
-import { executeDeliveryPlan, executeDeliveryPlans } from './delivery-executor.js';
+import {
+  executeDeliveryPlan,
+  executeDeliveryPlans,
+} from './delivery-executor.js';
 import type { DeliveryWorkspace } from './delivery-executor.js';
 import type { DeliveryPlan } from './delivery-plan.js';
 import { buildDedupeKey } from './delivery-plan.js';
@@ -65,7 +68,10 @@ function makeWorkspace(): DeliveryWorkspace & { calls: string[] } {
     resolveAsset: (ref: string) => {
       calls.push(ref);
       if (ref.startsWith('fc://image/')) {
-        return { url: `https://cdn.example.com/${ref.slice('fc://image/'.length)}.png`, filename: 'spring.png' };
+        return {
+          url: `https://cdn.example.com/${ref.slice('fc://image/'.length)}.png`,
+          filename: 'spring.png',
+        };
       }
       return null;
     },
@@ -137,7 +143,9 @@ describe('executeDeliveryPlan', () => {
       delivered: 1,
       refIds: ['first'],
     });
-    const plan = makePlan({ attachments: [{ filename: 'a.png', url: 'https://x/a.png' }] });
+    const plan = makePlan({
+      attachments: [{ filename: 'a.png', url: 'https://x/a.png' }],
+    });
 
     const first = await executeDeliveryPlan(plan, makeWorkspace());
     expect(first.success).toBe(true);
@@ -145,7 +153,11 @@ describe('executeDeliveryPlan', () => {
 
     // 第二次调用（模型"补发"场景）：不同参数也拿到同一键
     const second = await executeDeliveryPlan(
-      { ...plan, title: '补发标题', attachments: [{ filename: 'b.png', url: 'https://x/b.png' }] },
+      {
+        ...plan,
+        title: '补发标题',
+        attachments: [{ filename: 'b.png', url: 'https://x/b.png' }],
+      },
       makeWorkspace(),
     );
 
@@ -157,7 +169,9 @@ describe('executeDeliveryPlan', () => {
   it('发送层抛异常 → 返回结构化失败回执（不向上抛）', async () => {
     mockedSend.mockRejectedValue(new Error('SMTP connection timeout'));
     const receipt = await executeDeliveryPlan(
-      makePlan({ attachments: [{ filename: 'a.png', url: 'https://x/a.png' }] }),
+      makePlan({
+        attachments: [{ filename: 'a.png', url: 'https://x/a.png' }],
+      }),
       makeWorkspace(),
     );
 
@@ -173,15 +187,25 @@ describe('executeDeliveryPlan', () => {
       delivered: 0,
       errors: ['recipients 不能为空'],
     });
-    const receipt = await executeDeliveryPlan(makePlan({ recipients: [] }), makeWorkspace());
+    const receipt = await executeDeliveryPlan(
+      makePlan({ recipients: [] }),
+      makeWorkspace(),
+    );
 
     expect(receipt.success).toBe(false);
     expect(receipt.errors).toEqual(['recipients 不能为空']);
   });
 
   it('无附件计划直接发送（纯文本通知不受校验影响）', async () => {
-    mockedSend.mockResolvedValue({ success: true, channel: 'email', delivered: 1 });
-    const receipt = await executeDeliveryPlan(makePlan({ attachments: undefined }), makeWorkspace());
+    mockedSend.mockResolvedValue({
+      success: true,
+      channel: 'email',
+      delivered: 1,
+    });
+    const receipt = await executeDeliveryPlan(
+      makePlan({ attachments: undefined }),
+      makeWorkspace(),
+    );
 
     expect(receipt.success).toBe(true);
     expect(mockedSend).toHaveBeenCalledWith(
@@ -197,8 +221,18 @@ describe('executeDeliveryPlans', () => {
 
   it('多计划串行执行，回执顺序与计划一一对应', async () => {
     mockedSend
-      .mockResolvedValueOnce({ success: true, channel: 'email', delivered: 1, refIds: ['m1'] })
-      .mockResolvedValueOnce({ success: false, channel: 'email', delivered: 0, errors: ['x'] });
+      .mockResolvedValueOnce({
+        success: true,
+        channel: 'email',
+        delivered: 1,
+        refIds: ['m1'],
+      })
+      .mockResolvedValueOnce({
+        success: false,
+        channel: 'email',
+        delivered: 0,
+        errors: ['x'],
+      });
 
     const plans = [
       makePlan({ dedupeKey: buildDedupeKey('s', 1, 0) }),
@@ -214,10 +248,18 @@ describe('executeDeliveryPlans', () => {
   });
 
   it('两个相同 dedupeKey 的计划 → 第二个命中幂等（结构上防重发）', async () => {
-    mockedSend.mockResolvedValue({ success: true, channel: 'email', delivered: 1, refIds: ['once'] });
+    mockedSend.mockResolvedValue({
+      success: true,
+      channel: 'email',
+      delivered: 1,
+      refIds: ['once'],
+    });
     const sameKey = buildDedupeKey('s', 1, 0);
     const receipts = await executeDeliveryPlans(
-      [makePlan({ dedupeKey: sameKey }), makePlan({ dedupeKey: sameKey, title: '另一封' })],
+      [
+        makePlan({ dedupeKey: sameKey }),
+        makePlan({ dedupeKey: sameKey, title: '另一封' }),
+      ],
       makeWorkspace(),
     );
 

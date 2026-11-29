@@ -366,7 +366,7 @@ export function DocumentManager({ onClose, onRefreshKnowledgeBase }: DocumentMan
       const fileName = `v${versionId}.${format}`;
 
       // Tauri 环境：用系统保存对话框
-      if (!!(window as any).__TAURI_INTERNALS__) {
+      if ((window as any).__TAURI_INTERNALS__) {
         const { save } = await import('@tauri-apps/plugin-dialog');
         const { writeFile } = await import('@tauri-apps/plugin-fs');
         const filePath = await save({

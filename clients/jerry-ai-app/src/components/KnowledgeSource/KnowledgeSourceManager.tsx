@@ -476,30 +476,33 @@ function SourceDetail({
   onAcknowledgeUpdate: (id: number) => void;
 }) {
   const source = sources.find(s => s.id === sourceId);
-  if (!source) return null;
 
-  const typeConf = TYPE_CONFIG[source.type] || TYPE_CONFIG.web;
-  const TypeIcon = typeConf.icon;
-  const isSyncing = source.lastSyncStatus === 'syncing';
-
+  // Hooks 必须无条件调用（不得放在 early return 之后），否则 source 在
+  // "存在 ↔ 不存在"之间切换时 Hook 数量变化，触发 React Hook 顺序错乱
   const [editing, setEditing] = useState(false);
-  const [editSyncInterval, setEditSyncInterval] = useState(source.syncInterval);
-  const [editMaxPages, setEditMaxPages] = useState(source.maxPages);
-  const [editMaxDepth, setEditMaxDepth] = useState(source.maxDepth);
-  const [editPreferMarkdown, setEditPreferMarkdown] = useState(source.preferMarkdown ?? true);
-  const [editEnableJsRendering, setEditEnableJsRendering] = useState(source.enableJsRendering ?? false);
+  const [editSyncInterval, setEditSyncInterval] = useState(source?.syncInterval ?? 0);
+  const [editMaxPages, setEditMaxPages] = useState(source?.maxPages ?? 0);
+  const [editMaxDepth, setEditMaxDepth] = useState(source?.maxDepth ?? 0);
+  const [editPreferMarkdown, setEditPreferMarkdown] = useState(source?.preferMarkdown ?? true);
+  const [editEnableJsRendering, setEditEnableJsRendering] = useState(source?.enableJsRendering ?? false);
   const [saving, setSaving] = useState(false);
   const [editError, setEditError] = useState('');
 
   useEffect(() => {
-    if (!editing) {
+    if (!editing && source) {
       setEditSyncInterval(source.syncInterval);
       setEditMaxPages(source.maxPages);
       setEditMaxDepth(source.maxDepth);
       setEditPreferMarkdown(source.preferMarkdown ?? true);
       setEditEnableJsRendering(source.enableJsRendering ?? false);
     }
-  }, [source.syncInterval, source.maxPages, source.maxDepth, source.preferMarkdown, source.enableJsRendering, editing]);
+  }, [source, editing]);
+
+  if (!source) return null;
+
+  const typeConf = TYPE_CONFIG[source.type] || TYPE_CONFIG.web;
+  const TypeIcon = typeConf.icon;
+  const isSyncing = source.lastSyncStatus === 'syncing';
 
   const handleSaveEdit = async () => {
     setEditError('');
@@ -897,7 +900,7 @@ function CreateSourceDialog({
     setError('');
     if (!name.trim()) { setError('请输入名称'); return; }
 
-    let finalConfig = { ...config };
+    const finalConfig = { ...config };
 
     if (type === 'web') {
       if (!finalConfig.startUrl && !finalConfig.url) { setError('请输入起始 URL'); return; }

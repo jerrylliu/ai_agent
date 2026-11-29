@@ -7,6 +7,9 @@ import type { ThemeMode } from '../../hooks/useTheme';
 
 import type { AppSettings } from '../../stores/settings-store';
 import { useSettingsStore } from '../../stores/settings-store';
+import {
+  useDataPersonStore,
+} from '../../stores/data-person-store';
 import type { UseUpdateCheckResult } from '../../hooks/useUpdateCheck';
 import {
   getCacheConfig,
@@ -79,6 +82,250 @@ const openBeianSite = async (): Promise<void> => {
     window.open(url, '_blank', 'noopener,noreferrer');
   }
 };
+
+// ==================== 背景动画（数据人方块面板） ====================
+
+/** 滑杆配置：key / 标签 / 说明 / 取值区间 / 步长 / 值显示格式 */
+const DATA_PERSON_SLIDERS: {
+  key: 'waveSpeedBase' | 'bobAmp' | 'depthAmp' | 'crossAmp';
+  label: string;
+  desc: string;
+  min: number;
+  max: number;
+  step: number;
+  format: (v: number) => string;
+}[] = [
+  {
+    key: 'waveSpeedBase',
+    label: '浮动频率',
+    desc: '每个块上下浮动的快慢（0.1 ≈ 63 秒一个来回，5 ≈ 1.3 秒）',
+    min: 0.1,
+    max: 5,
+    step: 0.1,
+    format: (v) => `${v.toFixed(1)} rad/s`,
+  },
+  {
+    key: 'bobAmp',
+    label: '上下幅度',
+    desc: '块整体垂直升降的距离——肉眼可见的主体运动（0 = 上下静止）',
+    min: 0,
+    max: 2,
+    step: 0.05,
+    format: (v) => (v === 0 ? '静止' : `±${v.toFixed(2)}`),
+  },
+  {
+    key: 'depthAmp',
+    label: '深度幅度',
+    desc: '矩形块前后伸缩（屏幕上变化细微的次级动效，0 = 静止）',
+    min: 0,
+    max: 2,
+    step: 0.05,
+    format: (v) => (v === 0 ? '静止' : `${v.toFixed(2)}×`),
+  },
+  {
+    key: 'crossAmp',
+    label: '缩放幅度',
+    desc: '矩形块变大变小的次级动效（0 = 截面不变）',
+    min: 0,
+    max: 1.3,
+    step: 0.05,
+    format: (v) => (v === 0 ? '不变' : `${v.toFixed(2)}×`),
+  },
+];
+
+/** 故障效果滑杆配置（glitchEnabled 开关单独渲染） */
+const GLITCH_SLIDERS: {
+  key: 'glitchMinInterval' | 'glitchMaxInterval' | 'glitchRatio' | 'glitchShift';
+  label: string;
+  desc: string;
+  min: number;
+  max: number;
+  step: number;
+  format: (v: number) => string;
+}[] = [
+  {
+    key: 'glitchMinInterval',
+    label: '触发间隔下限',
+    desc: '两次故障之间的最小间隔（秒）',
+    min: 0.2,
+    max: 30,
+    step: 0.1,
+    format: (v) => `${v.toFixed(1)} 秒`,
+  },
+  {
+    key: 'glitchMaxInterval',
+    label: '触发间隔上限',
+    desc: '两次故障之间的最大间隔（秒，需 ≥ 下限）',
+    min: 0.5,
+    max: 60,
+    step: 0.1,
+    format: (v) => `${v.toFixed(1)} 秒`,
+  },
+  {
+    key: 'glitchRatio',
+    label: '参与比例',
+    desc: '每次故障抽动多少比例的块（0.05 = 5%）',
+    min: 0.01,
+    max: 0.5,
+    step: 0.01,
+    format: (v) => `${Math.round(v * 100)}%`,
+  },
+  {
+    key: 'glitchShift',
+    label: '跳动幅度',
+    desc: '被选中块瞬间横向跳开的距离',
+    min: 0.05,
+    max: 1,
+    step: 0.01,
+    format: (v) => v.toFixed(2),
+  },
+];
+
+/** 背景动画调节区块：滑杆拖动即时生效（渲染循环每帧读取 store） */
+function DataPersonAnimSection() {
+  const anim = useDataPersonStore();
+
+  return (
+    <div className="space-y-4">
+      <div className="flex items-center justify-between">
+        <div className="flex items-center gap-2">
+          <Gauge className="h-4 w-4 text-muted-foreground" />
+          <div>
+            <h3 className="text-sm font-medium text-foreground cyberpunk-ms-text">3D 方块背景</h3>
+            <p className="text-xs text-muted-foreground cyberpunk-ms-subtext">
+              关闭后恢复普通深色背景（设置自动保存）
+            </p>
+          </div>
+        </div>
+        <Switch
+          checked={anim.backgroundEnabled}
+          onCheckedChange={(v) => useDataPersonStore.getState().updateAnim('backgroundEnabled', v)}
+        />
+      </div>
+
+      {anim.backgroundEnabled && (
+        <>
+          <div className="flex items-center justify-end">
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => useDataPersonStore.getState().resetAnim()}
+            >
+              <RefreshCw className="h-3.5 w-3.5 mr-1" />
+              重置参数
+            </Button>
+          </div>
+
+          {DATA_PERSON_SLIDERS.map(({ key, label, desc, min, max, step, format }) => (
+            <div key={key} className="space-y-1.5">
+              <div className="flex items-center justify-between">
+                <p className="text-sm text-foreground cyberpunk-ms-text">{label}</p>
+                <span className="text-xs tabular-nums text-muted-foreground cyberpunk-ms-subtext">
+                  {format(anim[key])}
+                </span>
+              </div>
+              <input
+                type="range"
+                min={min}
+                max={max}
+                step={step}
+                value={anim[key]}
+                onChange={(e) =>
+                  useDataPersonStore.getState().updateAnim(key, Number(e.target.value))
+                }
+                className="w-full h-1.5 cursor-pointer appearance-none rounded-full bg-muted accent-primary"
+                aria-label={label}
+              />
+              <p className="text-xs text-muted-foreground cyberpunk-ms-subtext">{desc}</p>
+            </div>
+          ))}
+
+          {/* 思考强光：大模型思考时面板发光的颜色/强度（用户自调） */}
+          <div className="flex items-center justify-between pt-2">
+            <div>
+              <p className="text-sm text-foreground cyberpunk-ms-text">思考强光颜色</p>
+              <p className="text-xs text-muted-foreground cyberpunk-ms-subtext">
+                智能体思考时面板发出的光色（默认 #ff5247）
+              </p>
+            </div>
+            <input
+              type="color"
+              value={anim.thinkGlowColor}
+              onChange={(e) =>
+                useDataPersonStore.getState().updateAnim('thinkGlowColor', e.target.value)
+              }
+              className="h-7 w-10 cursor-pointer rounded border border-border bg-transparent p-0.5"
+              aria-label="思考强光颜色"
+            />
+          </div>
+
+          <div className="space-y-1.5">
+            <div className="flex items-center justify-between">
+              <p className="text-sm text-foreground cyberpunk-ms-text">思考强光强度</p>
+              <span className="text-xs tabular-nums text-muted-foreground cyberpunk-ms-subtext">
+                {anim.thinkGlowStrength === 0 ? '关闭' : `${anim.thinkGlowStrength.toFixed(2)}×`}
+              </span>
+            </div>
+            <input
+              type="range"
+              min={0}
+              max={3}
+              step={0.05}
+              value={anim.thinkGlowStrength}
+              onChange={(e) =>
+                useDataPersonStore.getState().updateAnim('thinkGlowStrength', Number(e.target.value))
+              }
+              className="w-full h-1.5 cursor-pointer appearance-none rounded-full bg-muted accent-primary"
+              aria-label="思考强光强度"
+            />
+            <p className="text-xs text-muted-foreground cyberpunk-ms-subtext">
+              思考时面板发光的亮度倍率（0 = 不额外发光，1 = 默认）
+            </p>
+          </div>
+
+          {/* 故障效果（glitch）：开关 + 参数滑杆 */}
+          <div className="flex items-center justify-between pt-2">
+            <div>
+              <p className="text-sm text-foreground cyberpunk-ms-text">故障效果</p>
+              <p className="text-xs text-muted-foreground cyberpunk-ms-subtext">
+                随机块瞬间跳位变青蓝的赛博故障点缀
+              </p>
+            </div>
+            <Switch
+              checked={anim.glitchEnabled}
+              onCheckedChange={(v) => useDataPersonStore.getState().updateAnim('glitchEnabled', v)}
+            />
+          </div>
+
+          {anim.glitchEnabled &&
+            GLITCH_SLIDERS.map(({ key, label, desc, min, max, step, format }) => (
+              <div key={key} className="space-y-1.5">
+                <div className="flex items-center justify-between">
+                  <p className="text-sm text-foreground cyberpunk-ms-text">{label}</p>
+                  <span className="text-xs tabular-nums text-muted-foreground cyberpunk-ms-subtext">
+                    {format(anim[key])}
+                  </span>
+                </div>
+                <input
+                  type="range"
+                  min={min}
+                  max={max}
+                  step={step}
+                  value={anim[key]}
+                  onChange={(e) =>
+                    useDataPersonStore.getState().updateAnim(key, Number(e.target.value))
+                  }
+                  className="w-full h-1.5 cursor-pointer appearance-none rounded-full bg-muted accent-primary"
+                  aria-label={label}
+                />
+                <p className="text-xs text-muted-foreground cyberpunk-ms-subtext">{desc}</p>
+              </div>
+            ))}
+        </>
+      )}
+    </div>
+  );
+}
 
 // ==================== 聊天直传解析上限（功能 6） ====================
 
@@ -871,6 +1118,12 @@ const SettingsDialog: React.FC<SettingsDialogProps> = ({
               />
             </div>
           </div>
+
+          {/* 分隔线 */}
+          <div className="border-t border-border" />
+
+          {/* 背景动画（数据人方块面板：幅度与频率实时调节） */}
+          <DataPersonAnimSection />
 
           {/* 分隔线 */}
           <div className="border-t border-border" />

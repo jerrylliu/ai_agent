@@ -32,7 +32,9 @@ interface ChartThemeInput {
  * 生成深色科技风基础 option（title/tooltip/toolbox/legend/grid/color）。
  * 只含"框架层"样式；series 专属样式（渐变面积等）由 applyThemeToSeries 处理
  */
-export function buildThemeBaseOption(input: ChartThemeInput): Record<string, any> {
+export function buildThemeBaseOption(
+  input: ChartThemeInput,
+): Record<string, any> {
   const { title, chartType } = input;
   const option: Record<string, any> = {
     backgroundColor: '#0b1020',
@@ -138,7 +140,9 @@ function hasColorOpinion(o: Record<string, any>): boolean {
  * 缺失字段；模型写过任何颜色则整体放手（防止"模型按白底配深灰文字 + 我们
  * 注入深色背景"组合出不可读图表）。注入时浅合并，不破坏模型已有的同名字段
  */
-export function applyThemeDefaults(option: Record<string, any>): Record<string, any> {
+export function applyThemeDefaults(
+  option: Record<string, any>,
+): Record<string, any> {
   if (hasColorOpinion(option)) {
     return option;
   }

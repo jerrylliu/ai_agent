@@ -600,17 +600,20 @@ export async function executeGetWeather(
     let result: GetWeatherResult;
 
     switch (queryType) {
-      case 'daily':
+      case 'daily': {
         const dailyData = await fetchWeatherDaily(cityId, city);
         result = { type: 'daily', data: dailyData };
         break;
-      case 'hourly':
+      }
+      case 'hourly': {
         const hourlyData = await fetchWeatherHourly(cityId, city);
         result = { type: 'hourly', data: hourlyData };
         break;
-      default:
+      }
+      default: {
         const nowData = await fetchWeatherNow(cityId, city);
         result = { type: 'now', data: nowData };
+      }
     }
 
     const duration = Date.now() - startTime;

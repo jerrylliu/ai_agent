@@ -33,7 +33,9 @@ const TWO_SHEETS = [
 ].join('\n');
 
 /** clarify 闸门断言的类型收窄辅助 */
-function expectClarify(result: GateResult): Extract<GateResult, { action: 'clarify' }> {
+function expectClarify(
+  result: GateResult,
+): Extract<GateResult, { action: 'clarify' }> {
   expect(result).not.toBeNull();
   expect((result as { action: string }).action).toBe('clarify');
   return result as Extract<GateResult, { action: 'clarify' }>;
@@ -44,7 +46,9 @@ function expectClarify(result: GateResult): Extract<GateResult, { action: 'clari
 describe('checkOpsCompleteness - 闸门', () => {
   it('semanticFill 一律转 fill-source 反问（决策 3：推断型填充永不静默执行）', () => {
     const gate = expectClarify(
-      checkOpsCompleteness(TWO_SHEETS, [{ type: 'semanticFill', targetColumn: '数量a' }]),
+      checkOpsCompleteness(TWO_SHEETS, [
+        { type: 'semanticFill', targetColumn: '数量a' },
+      ]),
     );
     expect(gate.kind).toBe('fill-source');
     expect(gate.opIndex).toBe(0);
@@ -103,7 +107,12 @@ describe('checkOpsCompleteness - 闸门', () => {
   it('updateCells 无条件且目标列存在 → 转 condition 反问', () => {
     const gate = expectClarify(
       checkOpsCompleteness(TWO_SHEETS, [
-        { type: 'updateCells', targetSheet: '表二', targetColumn: '数量a', newValue: '1' },
+        {
+          type: 'updateCells',
+          targetSheet: '表二',
+          targetColumn: '数量a',
+          newValue: '1',
+        },
       ]),
     );
     expect(gate.kind).toBe('condition');
@@ -112,7 +121,12 @@ describe('checkOpsCompleteness - 闸门', () => {
   it('updateCells 无条件但目标列不存在 → 放行（validateOp 报可读错误，不掩盖真实问题）', () => {
     expect(
       checkOpsCompleteness(TWO_SHEETS, [
-        { type: 'updateCells', targetSheet: '表二', targetColumn: '不存在列', newValue: '1' },
+        {
+          type: 'updateCells',
+          targetSheet: '表二',
+          targetColumn: '不存在列',
+          newValue: '1',
+        },
       ]),
     ).toBeNull();
   });
@@ -144,7 +158,11 @@ describe('checkOpsCompleteness - 闸门', () => {
 
   it('deleteRows 条件命中少 → 放行；命中超过 max(20, 30%) → 转 destructive-preview', () => {
     const small = checkOpsCompleteness(TWO_SHEETS, [
-      { type: 'deleteRows', targetSheet: '表二', where: { column: '名称', op: 'eq', value: '椅子' } },
+      {
+        type: 'deleteRows',
+        targetSheet: '表二',
+        where: { column: '名称', op: 'eq', value: '椅子' },
+      },
     ]);
     expect(small).toBeNull();
 
@@ -153,7 +171,11 @@ describe('checkOpsCompleteness - 闸门', () => {
     const bigText = `Sheet: 大表\n类别,数量\n${bigRows.join('\n')}`;
     const gate = expectClarify(
       checkOpsCompleteness(bigText, [
-        { type: 'deleteRows', targetSheet: '大表', where: { column: '类别', op: 'eq', value: 'A' } },
+        {
+          type: 'deleteRows',
+          targetSheet: '大表',
+          where: { column: '类别', op: 'eq', value: 'A' },
+        },
       ]),
     );
     expect(gate.kind).toBe('destructive-preview');
@@ -175,7 +197,12 @@ describe('checkOpsCompleteness - 闸门', () => {
 
     expect(
       checkOpsCompleteness(TWO_SHEETS, [
-        { type: 'deriveColumn', targetSheet: '表1', targetColumn: '翻倍', expression: '[数量]*2' },
+        {
+          type: 'deriveColumn',
+          targetSheet: '表1',
+          targetColumn: '翻倍',
+          expression: '[数量]*2',
+        },
       ]),
     ).toBeNull();
   });
@@ -198,7 +225,13 @@ describe('checkOpsCompleteness - 闸门', () => {
     // 同表（无 sourceSheet）重算走"上方全部行求和"契约，闸门不拦
     expect(
       checkOpsCompleteness(TWO_SHEETS, [
-        { type: 'aggregateUpdateCell', targetSheet: '表二', rowLabel: '灯', column: '数量a', fn: 'sum' },
+        {
+          type: 'aggregateUpdateCell',
+          targetSheet: '表二',
+          rowLabel: '灯',
+          column: '数量a',
+          fn: 'sum',
+        },
       ]),
     ).toBeNull();
   });
@@ -208,7 +241,12 @@ describe('checkOpsCompleteness - 闸门', () => {
       checkOpsCompleteness(TWO_SHEETS, [
         { type: 'addColumn', targetSheet: '表二', header: '新列' },
         { type: 'semanticFill', targetSheet: '表二', targetColumn: '新列' },
-        { type: 'updateCells', targetSheet: '表二', targetColumn: '名称', newValue: 'x' },
+        {
+          type: 'updateCells',
+          targetSheet: '表二',
+          targetColumn: '名称',
+          newValue: 'x',
+        },
       ]),
     );
     expect(gate.opIndex).toBe(1);
@@ -216,7 +254,9 @@ describe('checkOpsCompleteness - 闸门', () => {
 
   it('解析失败/空表 → null（交给执行器报可读错误）', () => {
     // 同上：无条件 deleteRows 经 cast 构造，验证空文本短路逻辑
-    expect(checkOpsCompleteness('', [{ type: 'deleteRows' } as TableOp])).toBeNull();
+    expect(
+      checkOpsCompleteness('', [{ type: 'deleteRows' } as TableOp]),
+    ).toBeNull();
   });
 });
 
@@ -302,14 +342,9 @@ describe('buildClarifyPayload - 分析器', () => {
   });
 
   it('condition：值分布降序 + 逐值/空格/全列选项', () => {
-    const text = [
-      'Sheet: 表',
-      '类别,数值',
-      'A,1',
-      'A,2',
-      'B,3',
-      ',4',
-    ].join('\n');
+    const text = ['Sheet: 表', '类别,数值', 'A,1', 'A,2', 'B,3', ',4'].join(
+      '\n',
+    );
     const payload = buildClarifyPayload(
       text,
       { action: 'clarify', kind: 'condition', opIndex: 0, reason: 'r' },
@@ -325,7 +360,10 @@ describe('buildClarifyPayload - 分析器', () => {
     // 全列兜底 = 原样 op（无条件）
     const all = payload.options![3];
     expect(all.strategy.type).toBe('condition-op');
-    if (all.strategy.type === 'condition-op' && all.strategy.op.type === 'updateCells') {
+    if (
+      all.strategy.type === 'condition-op' &&
+      all.strategy.op.type === 'updateCells'
+    ) {
       expect(all.strategy.op.where).toBeUndefined();
     }
   });
@@ -340,7 +378,12 @@ describe('buildClarifyPayload - 分析器', () => {
     };
     const payload = buildClarifyPayload(
       text,
-      { action: 'clarify', kind: 'destructive-preview', opIndex: 0, reason: 'r' },
+      {
+        action: 'clarify',
+        kind: 'destructive-preview',
+        opIndex: 0,
+        reason: 'r',
+      },
       [op],
     );
     expect(payload.kind).toBe('destructive-preview');
@@ -376,11 +419,19 @@ describe('buildClarifyPayload - 分析器', () => {
       ['桌子', '5', '10'],
     ]);
     const ids = payload.options!.map((o) => o.id);
-    expect(ids).toEqual(['formula:confirm', 'formula:only-empty', 'formula:cancel']);
+    expect(ids).toEqual([
+      'formula:confirm',
+      'formula:only-empty',
+      'formula:cancel',
+    ]);
   });
 
   it('baseOps/pendingOps 切分：确认后拼回完整计划（legacy 多 op 场景）', () => {
-    const base: TableOp = { type: 'addColumn', targetSheet: '表二', header: '备注' };
+    const base: TableOp = {
+      type: 'addColumn',
+      targetSheet: '表二',
+      header: '备注',
+    };
     const pending: TableOp = {
       type: 'updateCells',
       targetSheet: '表二',
@@ -390,7 +441,11 @@ describe('buildClarifyPayload - 分析器', () => {
     const payload = buildClarifyPayload(
       TWO_SHEETS,
       { action: 'clarify', kind: 'fill-source', opIndex: 1, reason: 'r' },
-      [base, { type: 'semanticFill', targetSheet: '表二', targetColumn: '数量a' }, pending],
+      [
+        base,
+        { type: 'semanticFill', targetSheet: '表二', targetColumn: '数量a' },
+        pending,
+      ],
     );
     expect(payload.baseOps).toEqual([base]);
     expect(payload.pendingOps).toEqual([pending]);
@@ -437,18 +492,38 @@ describe('compileStrategies - 编译器（确认后无 LLM）', () => {
       [],
     );
     expect(ops.map((o) => o.type)).toEqual(['addColumn', 'lookupFill']);
-    expect(ops[0]).toMatchObject({ type: 'addColumn', targetSheet: '表二', header: 'a1' });
+    expect(ops[0]).toMatchObject({
+      type: 'addColumn',
+      targetSheet: '表二',
+      header: 'a1',
+    });
   });
 
   it('fill-constant → fillConstant；keep-empty → 空', () => {
     expect(
       compileStrategies(
         TWO_SHEETS,
-        [{ type: 'fill-constant', targetSheet: '表二', targetColumn: '数量a', value: '0' }],
+        [
+          {
+            type: 'fill-constant',
+            targetSheet: '表二',
+            targetColumn: '数量a',
+            value: '0',
+          },
+        ],
         [],
       ),
-    ).toEqual([{ type: 'fillConstant', targetSheet: '表二', targetColumn: '数量a', value: '0' }]);
-    expect(compileStrategies(TWO_SHEETS, [{ type: 'keep-empty' }], [])).toEqual([]);
+    ).toEqual([
+      {
+        type: 'fillConstant',
+        targetSheet: '表二',
+        targetColumn: '数量a',
+        value: '0',
+      },
+    ]);
+    expect(compileStrategies(TWO_SHEETS, [{ type: 'keep-empty' }], [])).toEqual(
+      [],
+    );
   });
 
   it('condition-op / aggregate-op / formula-confirm 原样透传内嵌 op', () => {
@@ -459,7 +534,9 @@ describe('compileStrategies - 编译器（确认后无 LLM）', () => {
       where: { column: '名称', op: 'eq', value: '椅子' },
       newValue: '1',
     };
-    expect(compileStrategies(TWO_SHEETS, [{ type: 'condition-op', op }], [])).toEqual([op]);
+    expect(
+      compileStrategies(TWO_SHEETS, [{ type: 'condition-op', op }], []),
+    ).toEqual([op]);
   });
 
   it('confirm-pending：先执行内嵌原 op，再拼接 pendingOps（删除确认场景）', () => {
@@ -468,7 +545,11 @@ describe('compileStrategies - 编译器（确认后无 LLM）', () => {
       targetSheet: '表二',
       where: { column: '名称', op: 'eq', value: '灯' },
     };
-    const pending: TableOp = { type: 'addColumn', targetSheet: '表二', header: '新列' };
+    const pending: TableOp = {
+      type: 'addColumn',
+      targetSheet: '表二',
+      header: '新列',
+    };
     const ops = compileStrategies(
       TWO_SHEETS,
       [{ type: 'confirm-pending', op: delOp }],
@@ -481,7 +562,14 @@ describe('compileStrategies - 编译器（确认后无 LLM）', () => {
     expect(
       compileStrategies(
         TWO_SHEETS,
-        [{ type: 'ai-mapping-preview', targetSheet: '表二', targetColumn: '数量a', basisColumns: [] }],
+        [
+          {
+            type: 'ai-mapping-preview',
+            targetSheet: '表二',
+            targetColumn: '数量a',
+            basisColumns: [],
+          },
+        ],
         [],
       ),
     ).toEqual([]);

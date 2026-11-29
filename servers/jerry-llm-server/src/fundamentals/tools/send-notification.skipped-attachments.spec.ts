@@ -44,6 +44,11 @@ jest.mock('nodemailer', () => ({
   default: { createTransport: jest.fn() },
 }));
 
+// 阻断 webhook 通道的 SSRF 校验（避免测试发起真实 DNS 查询）
+jest.mock('../url-guard', () => ({
+  assertPublicHttpUrlResolvable: jest.fn().mockResolvedValue({ ok: true }),
+}));
+
 jest.mock('./multimodal-output', () => ({
   isChartImageUrl: jest.fn().mockReturnValue(false),
   parseChartImageUrl: jest.fn(),
@@ -54,9 +59,9 @@ jest.mock('./multimodal-output', () => ({
 }));
 
 jest.mock('./generate-document', () => ({
-  isDocumentUrl: jest.fn().mockImplementation((url: string) =>
-    url.startsWith('fc://document/'),
-  ),
+  isDocumentUrl: jest
+    .fn()
+    .mockImplementation((url: string) => url.startsWith('fc://document/')),
   getCachedDocument: jest.fn().mockResolvedValue(null),
 }));
 
@@ -72,7 +77,10 @@ jest.mock('../feishu-notify.service', () => ({
 }));
 
 import nodemailer from 'nodemailer';
-import { executeSendNotification, validateSendNotificationConfig } from './send-notification';
+import {
+  executeSendNotification,
+  validateSendNotificationConfig,
+} from './send-notification';
 import {
   uploadImage as feishuUploadImage,
   sendCardMessage,
@@ -119,7 +127,10 @@ describe('send_notification 附件失败不静默（skippedAttachments）', () =
       content: '报告见附件',
       recipients: ['user@example.com'],
       attachments: [
-        { filename: '2026年中秋月饼销量盘点.pdf', url: 'fc://document/2026月饼销量盘点' },
+        {
+          filename: '2026年中秋月饼销量盘点.pdf',
+          url: 'fc://document/2026月饼销量盘点',
+        },
       ],
     });
 
@@ -149,7 +160,10 @@ describe('send_notification 附件失败不静默（skippedAttachments）', () =
       content: '报告见附件',
       recipients: ['oc_chat123'],
       attachments: [
-        { filename: '2026年中秋月饼销量盘点.pdf', url: 'fc://document/2026月饼销量盘点' },
+        {
+          filename: '2026年中秋月饼销量盘点.pdf',
+          url: 'fc://document/2026月饼销量盘点',
+        },
       ],
     });
 
@@ -206,9 +220,7 @@ describe('send_notification 附件失败不静默（skippedAttachments）', () =
       headers: { get: () => 'application/pdf' },
     }) as unknown as typeof fetch;
 
-    const { uploadFile } = jest.requireMock('../feishu-notify.service') as {
-      uploadFile: jest.Mock;
-    };
+    const { uploadFile } = jest.requireMock('../feishu-notify.service');
     uploadFile.mockResolvedValue({ success: false, error: 'quota exceeded' });
 
     const result = await executeSendNotification({
@@ -240,9 +252,9 @@ describe('send_notification 附件失败不静默（skippedAttachments）', () =
 
     expect(result.success).toBe(true);
     expect(result.skippedAttachments).toHaveLength(2);
-    expect(result.skippedAttachments?.every((s) =>
-      s.reason.includes('仅支持文本'),
-    )).toBe(true);
+    expect(
+      result.skippedAttachments?.every((s) => s.reason.includes('仅支持文本')),
+    ).toBe(true);
     expect(result.suggestion?.hint).toContain('feishu');
   });
 

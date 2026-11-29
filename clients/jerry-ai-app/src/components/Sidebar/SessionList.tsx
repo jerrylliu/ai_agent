@@ -17,11 +17,12 @@
 
 import React from "react";
 import { createPortal } from "react-dom";
-import { History, ChevronUp, ChevronDown, Trash2, X, Copy, Download, MoreVertical, Pencil, Pin, PinOff, Check, FileText, FileJson, FileType } from "lucide-react";
+import { History, ChevronUp, ChevronDown, ChevronRight, Trash2, X, Copy, Download, MoreVertical, Pencil, Pin, PinOff, Check, FileText, FileJson, FileType, FolderPlus, FolderPen, FolderMinus, Folder, Layers } from "lucide-react";
 import { Button } from "../ui/button";
 import { formatTime, formatDate } from "../../lib/utils";
 import { ConfirmDialog } from "../ui/confirm-dialog";
 import { Session, HistoryItem } from "../../types/session";
+import { useSessionGroupStore } from "../../stores/session-group-store";
 
 // ==================== Props 接口定义 ====================
 
@@ -133,21 +134,49 @@ const SessionList: React.FC<SessionListProps> = ({
   // 导出子菜单展开状态
   const [showExportSubmenu, setShowExportSubmenu] = React.useState(false);
 
+  // "移入分组"子菜单展开状态（与会话菜单联动）
+  const [showMoveSubmenu, setShowMoveSubmenu] = React.useState(false);
+
+  // 会话分组 store（前端本地持久化，纯显示层聚合）
+  const groups = useSessionGroupStore((s) => s.groups);
+  const sessionGroupMap = useSessionGroupStore((s) => s.sessionGroupMap);
+  const createGroup = useSessionGroupStore((s) => s.createGroup);
+  const renameGroup = useSessionGroupStore((s) => s.renameGroup);
+  const deleteGroup = useSessionGroupStore((s) => s.deleteGroup);
+  const moveSessionToGroup = useSessionGroupStore((s) => s.moveSessionToGroup);
+  const removeSessionFromGroup = useSessionGroupStore((s) => s.removeSessionFromGroup);
+
+  // 分组聚合/胶囊分段器等新模板交互仅桌面端（精确指针设备）启用；
+  // 移动端保持改造前原样（扁平列表 + 下划线 Tab）
+  const [isDesktopPointer] = React.useState(() =>
+    typeof window !== "undefined" &&
+    window.matchMedia("(pointer: fine)").matches,
+  );
+
+  // 收起/展开的分组 id 集合（本地 UI 态，不持久化）
+  const [collapsedGroups, setCollapsedGroups] = React.useState<Set<string>>(new Set());
+
+  // 组头操作菜单：值为分组 id 时在该组头旁显示菜单
+  const [groupMenuId, setGroupMenuId] = React.useState<string | null>(null);
+  const [groupMenuPosition, setGroupMenuPosition] = React.useState<{ bottom: number; left: number } | null>(null);
+
   // Toast 提示状态
   const [toast, setToast] = React.useState<{ show: boolean; message: string; success: boolean }>({
     show: false, message: '', success: true,
   });
 
-  // 点击外部区域关闭菜单
+  // 点击外部区域关闭菜单（会话菜单 + 组头菜单）
   React.useEffect(() => {
-    if (!menuSessionId) return;
+    if (!menuSessionId && !groupMenuId) return;
     const handleClickOutside = () => {
       setMenuSessionId(null);
       setShowExportSubmenu(false);
+      setShowMoveSubmenu(false);
+      setGroupMenuId(null);
     };
     document.addEventListener('click', handleClickOutside);
     return () => document.removeEventListener('click', handleClickOutside);
-  }, [menuSessionId]);
+  }, [menuSessionId, groupMenuId]);
 
   // Toast 自动消失
   React.useEffect(() => {
@@ -187,7 +216,10 @@ const SessionList: React.FC<SessionListProps> = ({
   const closeMenu = () => {
     setMenuSessionId(null);
     setShowExportSubmenu(false);
+    setShowMoveSubmenu(false);
     setMenuPosition(null);
+    setGroupMenuId(null);
+    setGroupMenuPosition(null);
   };
 
   // 打开菜单：在省略号右侧弹出，底部与会话卡片底部对齐
@@ -214,6 +246,62 @@ const SessionList: React.FC<SessionListProps> = ({
       const errMsg = err?.message || '未知错误';
       console.error('[导出] SessionList catch:', errMsg, err);
       setToast({ show: true, message: `导出失败: ${errMsg}`, success: false });
+    }
+    closeMenu();
+  };
+
+  // 会话卡片（分组聚合与搜索扁平列表共用；圆角 + 悬停/选中态）
+  const renderSessionCard = (session: Session) => (
+    <div
+      key={session.sessionId}
+      className={`p-3 rounded-xl cursor-pointer transition-all duration-200 relative cyberpunk-history ${
+        session.sessionId === currentSessionId
+          ? "bg-primary/10 dark:bg-primary/20 border border-primary/30 shadow-sm"
+          : "border border-transparent hover:bg-gray-100 dark:hover:bg-slate-700/60"
+      }`}
+      onClick={() => onSwitchSession(session.sessionId)}
+    >
+      <div className="flex justify-between items-center min-w-0">
+        {/* 会话标题 */}
+        <div className="flex-1 min-w-0">
+          <p className="text-sm font-medium text-gray-900 dark:text-white mb-1 truncate cyberpunk-history">
+            {session.title}
+          </p>
+        </div>
+
+        {/* 省略号菜单按钮 */}
+        <Button
+          variant="ghost"
+          size="icon"
+          className="h-6 w-6 text-gray-400 hover:text-gray-600 dark:hover:text-gray-200 shrink-0"
+          onClick={(e) => {
+            e.stopPropagation();
+            setShowExportSubmenu(false);
+            setShowMoveSubmenu(false);
+            if (menuSessionId === session.sessionId) {
+              closeMenu();
+            } else {
+              openMenu(session.sessionId, e.currentTarget);
+            }
+          }}
+          title="更多操作"
+        >
+          <MoreVertical className="h-3.5 w-3.5" />
+        </Button>
+      </div>
+
+      {/* 会话更新时间 */}
+      <p className="text-xs text-gray-500 dark:text-gray-300 cyberpunk-history">
+        {formatDate(new Date(session.updatedAt))}
+      </p>
+    </div>
+  );
+
+  // 新建分组（prompt 输入组名 → 建组）
+  const handleCreateGroup = () => {
+    const name = prompt("请输入分组名称:", "");
+    if (name && name.trim()) {
+      createGroup(name.trim());
     }
     closeMenu();
   };
@@ -247,13 +335,18 @@ const SessionList: React.FC<SessionListProps> = ({
       </div>
 
       {/* ==================== 可展开/收起的列表容器 ==================== */}
+      {/* grid-rows 0fr→1fr 折叠动画：高度随内容自适应（不再写死 500px），
+          滚动统一交给外层面板级容器（本组件根节点 overflow-y-auto），
+          滚动条按面板实际高度呈现——此前内层 500px + overflow 是嵌套滚动，
+          会话多时滑轮被内层裁断、划不到底 */}
       <div
-        className="overflow-hidden transition-all duration-300 ease-in-out"
+        className="grid transition-all duration-300 ease-in-out"
         style={{
-          maxHeight: showHistoryList ? "500px" : "0",
+          gridTemplateRows: showHistoryList ? "1fr" : "0fr",
           opacity: showHistoryList ? 1 : 0,
         }}
       >
+        <div className="min-h-0 overflow-hidden">
         {/* ==================== 最近问题区域 ==================== */}
         {history.length > 0 && (
           <div className="mb-6">
@@ -276,12 +369,13 @@ const SessionList: React.FC<SessionListProps> = ({
             </div>
 
             <div
-              className="overflow-hidden transition-all duration-300 ease-in-out"
+              className="grid transition-all duration-300 ease-in-out"
               style={{
-                maxHeight: showRecentQuestions ? "300px" : "0",
+                gridTemplateRows: showRecentQuestions ? "1fr" : "0fr",
                 opacity: showRecentQuestions ? 1 : 0,
               }}
             >
+              <div className="min-h-0 overflow-hidden">
               <div className="space-y-2">
                 {history.map((item) => (
                   <div
@@ -306,64 +400,107 @@ const SessionList: React.FC<SessionListProps> = ({
                   </div>
                 ))}
               </div>
+              </div>
             </div>
           </div>
         )}
 
-        {/* ==================== 会话列表渲染 ==================== */}
+        {/* ==================== 会话列表渲染 ====================
+            桌面端（精确指针）：按分组聚合（置顶 → 自定义组 → 未分组）；
+            移动端 / 搜索态：扁平列表（改造前原样） */}
         {isLoading ? (
           <div className="flex justify-center items-center py-8">
             <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-primary"></div>
           </div>
         ) : filteredSessions.length > 0 ? (
-          <div className="space-y-2">
-            {filteredSessions.map((session) => (
-              <div
-                key={session.sessionId}
-                className={`p-3 rounded-lg cursor-pointer transition-all duration-200 relative cyberpunk-history ${
-                  session.sessionId === currentSessionId
-                    ? "bg-primary/10 dark:bg-primary/20 border border-primary/30 shadow-sm"
-                    : "hover:bg-gray-100 dark:hover:bg-slate-700"
-                }`}
-                onClick={() => onSwitchSession(session.sessionId)}
-              >
-                <div className="flex justify-between items-center min-w-0">
-                  {/* 会话标题 */}
-                  <div className="flex-1 min-w-0">
-                    <p className="text-sm font-medium text-gray-900 dark:text-white mb-1 truncate cyberpunk-history">
-                      {session.title}
-                    </p>
-                  </div>
-
-                  {/* ==================== 省略号菜单按钮 ==================== */}
-                  <div className="relative">
-                    <Button
-                      variant="ghost"
-                      size="icon"
-                      className="h-6 w-6 text-gray-400 hover:text-gray-600 dark:hover:text-gray-200"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        setShowExportSubmenu(false);
-                        if (menuSessionId === session.sessionId) {
-                          closeMenu();
-                        } else {
-                          openMenu(session.sessionId, e.currentTarget);
-                        }
-                      }}
-                      title="更多操作"
-                    >
-                      <MoreVertical className="h-3.5 w-3.5" />
-                    </Button>
-                  </div>
+          searchKeyword || !isDesktopPointer ? (
+            // 移动端 / 搜索态：扁平列表
+            <div className="space-y-2">
+              {filteredSessions.map((session) => renderSessionCard(session))}
+            </div>
+          ) : (
+            // 常态：分组聚合 —— 置顶区 → 各自定义组 → 未分组
+            <div className="space-y-4">
+              {/* 置顶会话（不受分组影响，永远置顶展示） */}
+              {filteredSessions.some((s) => s.isPinned) && (
+                <div className="space-y-2">
+                  <p className="text-xs text-gray-400 dark:text-gray-500 flex items-center px-1">
+                    <Pin className="h-3 w-3 mr-1" />置顶
+                  </p>
+                  {filteredSessions
+                    .filter((s) => s.isPinned)
+                    .map((session) => renderSessionCard(session))}
                 </div>
+              )}
 
-                {/* 会话更新时间 */}
-                <p className="text-xs text-gray-500 dark:text-gray-300 cyberpunk-history">
-                  {formatDate(new Date(session.updatedAt))}
-                </p>
-              </div>
-            ))}
-          </div>
+              {/* 各自定义组（可展开/收起，组头带操作菜单） */}
+              {groups.map((group) => {
+                const groupSessions = filteredSessions.filter(
+                  (s) => !s.isPinned && sessionGroupMap[s.sessionId] === group.id,
+                );
+                const collapsed = collapsedGroups.has(group.id);
+                return (
+                  <div key={group.id} className="space-y-2">
+                    <button
+                      type="button"
+                      className="w-full flex items-center justify-between px-1 py-1 rounded-md hover:bg-gray-100 dark:hover:bg-slate-700/60 transition-colors group"
+                      onClick={() =>
+                        setCollapsedGroups((prev) => {
+                          const next = new Set(prev);
+                          if (next.has(group.id)) next.delete(group.id);
+                          else next.add(group.id);
+                          return next;
+                        })
+                      }
+                    >
+                      <span className="flex items-center text-xs font-medium text-gray-500 dark:text-gray-400 min-w-0">
+                        {collapsed ? (
+                          <ChevronRight className="h-3 w-3 mr-1 shrink-0" />
+                        ) : (
+                          <ChevronDown className="h-3 w-3 mr-1 shrink-0" />
+                        )}
+                        <span className="truncate">{group.name}</span>
+                        <span className="ml-1 text-gray-400 shrink-0">({groupSessions.length})</span>
+                      </span>
+                      <MoreVertical
+                        className="h-3.5 w-3.5 text-gray-400 opacity-0 group-hover:opacity-100 shrink-0"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          const btn = e.currentTarget as unknown as HTMLElement;
+                          const rect = btn.getBoundingClientRect();
+                          setGroupMenuPosition({
+                            bottom: window.innerHeight - rect.bottom,
+                            left: rect.right + 4,
+                          });
+                          setGroupMenuId(group.id);
+                        }}
+                      />
+                    </button>
+                    {!collapsed &&
+                      (groupSessions.length > 0 ? (
+                        groupSessions.map((session) => renderSessionCard(session))
+                      ) : (
+                        <p className="text-xs text-gray-400 dark:text-gray-500 px-2 py-1">空分组</p>
+                      ))}
+                  </div>
+                );
+              })}
+
+              {/* 未分组会话 */}
+              {filteredSessions.some(
+                (s) => !s.isPinned && !sessionGroupMap[s.sessionId],
+              ) && (
+                <div className="space-y-2">
+                  <p className="text-xs text-gray-400 dark:text-gray-500 flex items-center px-1">
+                    <Layers className="h-3 w-3 mr-1" />对话历史
+                  </p>
+                  {filteredSessions
+                    .filter((s) => !s.isPinned && !sessionGroupMap[s.sessionId])
+                    .map((session) => renderSessionCard(session))}
+                </div>
+              )}
+            </div>
+          )
         ) : (
           /* 空状态提示 */
           <div className="text-center py-12 text-gray-500 dark:text-gray-300 cyberpunk-history">
@@ -390,6 +527,7 @@ const SessionList: React.FC<SessionListProps> = ({
             )}
           </div>
         )}
+        </div>
       </div>
 
       {/* ==================== Portal 下拉菜单（渲染到 body，避免被父容器 overflow 裁切） ==================== */}
@@ -497,6 +635,66 @@ const SessionList: React.FC<SessionListProps> = ({
                   )}
                 </button>
 
+                {/* 移入分组（内嵌展开子菜单：各分组 + 移出分组；仅桌面端——移动端列表不分组） */}
+                {isDesktopPointer && (
+                  <>
+                    <button
+                      className="w-full text-left px-3 py-2 text-sm text-gray-700 dark:text-gray-300 hover:bg-primary/10 dark:hover:bg-primary/20 flex items-center justify-between gap-2.5 transition-colors duration-150"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setShowMoveSubmenu(!showMoveSubmenu);
+                      }}
+                    >
+                      <span className="flex items-center gap-2.5">
+                        <Folder className="h-3.5 w-3.5 flex-shrink-0" />
+                        移入分组
+                      </span>
+                      <ChevronDown className={`h-3 w-3 text-gray-400 transition-transform duration-150 ${showMoveSubmenu ? 'rotate-180' : ''}`} />
+                    </button>
+                    {showMoveSubmenu && (
+                      <div className="bg-gray-50 dark:bg-slate-800/50 py-1 max-h-48 overflow-y-auto">
+                        {groups.length === 0 && (
+                          <p className="px-3 pl-8 py-1.5 text-xs text-gray-400">暂无分组，请先新建</p>
+                        )}
+                        {groups
+                          .filter((g) => sessionGroupMap[session.sessionId] !== g.id)
+                          .map((group) => (
+                            <button
+                              key={group.id}
+                              className="w-full text-left px-3 pl-8 py-1.5 text-sm text-gray-600 dark:text-gray-300 hover:bg-primary/10 dark:hover:bg-primary/20 flex items-center gap-2.5 transition-colors duration-150"
+                              onClick={() => {
+                                moveSessionToGroup(session.sessionId, group.id);
+                                closeMenu();
+                              }}
+                            >
+                              <Folder className="h-3 w-3 flex-shrink-0 text-gray-400" />
+                              {group.name}
+                            </button>
+                          ))}
+                        {sessionGroupMap[session.sessionId] && (
+                          <button
+                            className="w-full text-left px-3 pl-8 py-1.5 text-sm text-gray-600 dark:text-gray-300 hover:bg-primary/10 dark:hover:bg-primary/20 flex items-center gap-2.5 transition-colors duration-150"
+                            onClick={() => {
+                              removeSessionFromGroup(session.sessionId);
+                              closeMenu();
+                            }}
+                          >
+                            <FolderMinus className="h-3 w-3 flex-shrink-0 text-gray-400" />
+                            移出当前分组
+                          </button>
+                        )}
+                        <button
+                          className="w-full text-left px-3 pl-8 py-1.5 text-sm text-primary hover:bg-primary/10 dark:hover:bg-primary/20 flex items-center gap-2.5 transition-colors duration-150"
+                          onClick={handleCreateGroup}
+                        >
+                          <FolderPlus className="h-3 w-3 flex-shrink-0" />
+                          新建分组并移入
+                        </button>
+                      </div>
+                    )}
+                  </>
+                )}
+
                 {/* 删除 */}
                 <div className="border-t border-gray-100 dark:border-slate-600 my-1" />
                 <button
@@ -508,6 +706,48 @@ const SessionList: React.FC<SessionListProps> = ({
                 >
                   <Trash2 className="h-3.5 w-3.5 flex-shrink-0" />
                   删除会话
+                </button>
+              </>
+            );
+          })()}
+        </div>,
+        document.body,
+      )}
+
+      {/* ==================== 组头操作菜单 Portal ==================== */}
+      {groupMenuId && groupMenuPosition && createPortal(
+        <div
+          className="fixed z-[90] bg-white dark:bg-slate-700 border border-gray-200 dark:border-slate-600 rounded-lg shadow-xl py-1 min-w-[140px]"
+          style={{ bottom: groupMenuPosition.bottom, left: groupMenuPosition.left }}
+          onClick={(e) => e.stopPropagation()}
+        >
+          {(() => {
+            const group = groups.find((g) => g.id === groupMenuId);
+            if (!group) return null;
+            return (
+              <>
+                <button
+                  className="w-full text-left px-3 py-2 text-sm text-gray-700 dark:text-gray-300 hover:bg-primary/10 dark:hover:bg-primary/20 flex items-center gap-2.5 transition-colors duration-150"
+                  onClick={() => {
+                    const newName = prompt("请输入新的分组名称:", group.name);
+                    if (newName && newName.trim()) renameGroup(group.id, newName.trim());
+                    closeMenu();
+                  }}
+                >
+                  <FolderPen className="h-3.5 w-3.5 flex-shrink-0" />
+                  重命名分组
+                </button>
+                <button
+                  className="w-full text-left px-3 py-2 text-sm text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-900/20 flex items-center gap-2.5 transition-colors duration-150"
+                  onClick={() => {
+                    if (confirm(`删除分组「${group.name}」？组内会话将回到未分组。`)) {
+                      deleteGroup(group.id);
+                    }
+                    closeMenu();
+                  }}
+                >
+                  <Trash2 className="h-3.5 w-3.5 flex-shrink-0" />
+                  删除分组
                 </button>
               </>
             );

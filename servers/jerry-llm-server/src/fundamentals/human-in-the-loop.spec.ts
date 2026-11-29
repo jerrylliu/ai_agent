@@ -286,11 +286,7 @@ describe('HumanInTheLoop', () => {
     });
 
     it('超时的请求不应出现在回放列表中', () => {
-      mod.requestConfirmation(
-        'query_database',
-        { sql: 'SELECT 1' },
-        'user-a',
-      );
+      mod.requestConfirmation('query_database', { sql: 'SELECT 1' }, 'user-a');
       // 快进超过超时阈值（触发超时清理定时器）
       jest.advanceTimersByTime(10 * 60 * 1000 + 1);
 

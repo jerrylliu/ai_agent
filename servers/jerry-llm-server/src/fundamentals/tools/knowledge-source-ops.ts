@@ -69,7 +69,12 @@ export interface ListKnowledgeSourcesResult {
 
 export async function executeListKnowledgeSources(): Promise<ListKnowledgeSourcesResult> {
   if (!knowledgeSourceService) {
-    return { success: false, total: 0, sources: [], message: '知识源服务未初始化' };
+    return {
+      success: false,
+      total: 0,
+      sources: [],
+      message: '知识源服务未初始化',
+    };
   }
   try {
     const sources: any[] = await knowledgeSourceService.findAll();
@@ -79,7 +84,9 @@ export async function executeListKnowledgeSources(): Promise<ListKnowledgeSource
       type: String(s.type),
       enabled: !!s.enabled,
       lastSyncStatus: String(s.lastSyncStatus),
-      lastSyncAt: s.lastSyncAt ? new Date(s.lastSyncAt).toISOString() : undefined,
+      lastSyncAt: s.lastSyncAt
+        ? new Date(s.lastSyncAt).toISOString()
+        : undefined,
       lastSyncError: s.lastSyncError || undefined,
       hasContentUpdate: !!s.hasContentUpdate,
     }));
@@ -92,9 +99,7 @@ export async function executeListKnowledgeSources(): Promise<ListKnowledgeSource
       total: items.length,
       sources: items,
       message:
-        items.length > 0
-          ? `共 ${items.length} 个知识源`
-          : '当前没有任何知识源',
+        items.length > 0 ? `共 ${items.length} 个知识源` : '当前没有任何知识源',
     };
   } catch (error: any) {
     logger.error('FC工具 [list_knowledge_sources] 查询失败', {
@@ -396,9 +401,13 @@ export async function executeSyncKnowledgeSource(
   const parts: string[] = [];
   if (started.length > 0) parts.push(`已开始同步 ${started.length} 个源`);
   if (skipped.length > 0)
-    parts.push(`跳过 ${skipped.length} 个（${skipped.map((s) => s.reason).join('；')}）`);
+    parts.push(
+      `跳过 ${skipped.length} 个（${skipped.map((s) => s.reason).join('；')}）`,
+    );
   if (failed.length > 0)
-    parts.push(`失败 ${failed.length} 个（${failed.map((f) => f.reason).join('；')}）`);
+    parts.push(
+      `失败 ${failed.length} 个（${failed.map((f) => f.reason).join('；')}）`,
+    );
 
   return {
     success: started.length > 0,
@@ -504,9 +513,7 @@ export async function executeGetKnowledgeStatus(): Promise<KnowledgeStatusResult
 export const rebuildKnowledgeIndexParamsSchema = z.object({
   confirm: z
     .boolean()
-    .describe(
-      '确认执行全量重建。必须显式传 true，防止模型凭空调用重活',
-    ),
+    .describe('确认执行全量重建。必须显式传 true，防止模型凭空调用重活'),
 });
 
 export const rebuildKnowledgeIndexSchema = buildToolJsonSchema(
@@ -549,7 +556,8 @@ export async function executeRebuildKnowledgeIndex(
     });
     return {
       success: true,
-      message: '全量索引重建已在后台启动。耗时较长（取决于文档量），进度可用 get_knowledge_status 查看',
+      message:
+        '全量索引重建已在后台启动。耗时较长（取决于文档量），进度可用 get_knowledge_status 查看',
     };
   } catch (error: any) {
     logger.error('FC工具 [rebuild_knowledge_index] 启动失败', {

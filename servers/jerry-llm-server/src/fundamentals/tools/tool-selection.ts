@@ -74,8 +74,7 @@ export const TOOL_SEMANTIC_DESCRIPTIONS: Record<string, string> = {
     '!!评估统计 !!回答质量 质量 评估 点赞 点踩 满意度 编造 判分 忠实率 相关率',
   list_favorite_documents:
     '!!收藏夹 !!看收藏 收藏 清单 列表 生成文档 收藏的文档',
-  toggle_document_favorite:
-    '!!收藏 !!取消收藏 收藏 取消收藏 收藏夹 生成文档',
+  toggle_document_favorite: '!!收藏 !!取消收藏 收藏 取消收藏 收藏夹 生成文档',
   generate_chart:
     '!!画图 !!生成图表 !!可视化 图表 折线图 柱状图 饼图 数据可视化 绘图',
   generate_image: '!!画图 !!生成图片 !!文生图 图片 画图 生成图 图像 绘画',

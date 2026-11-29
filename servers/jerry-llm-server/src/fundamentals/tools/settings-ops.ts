@@ -112,7 +112,16 @@ export async function executeGetSystemStatus(): Promise<SystemStatusResult> {
     });
     return {
       success: false,
-      status: { availableModels: [], apiKeyConfigured: { deepseek: false, zhipu: false }, featureDefaults: { memoryEnabled: false, summaryEnabled: false, injectMemoryOnNewSession: false }, redisConnected: false },
+      status: {
+        availableModels: [],
+        apiKeyConfigured: { deepseek: false, zhipu: false },
+        featureDefaults: {
+          memoryEnabled: false,
+          summaryEnabled: false,
+          injectMemoryOnNewSession: false,
+        },
+        redisConnected: false,
+      },
       message: `查询系统状态失败: ${error.message}`,
     };
   }
@@ -186,7 +195,12 @@ export async function executeSwitchModel(
 
 export const toggleFeatureParamsSchema = z.object({
   feature: z
-    .enum(['memoryEnabled', 'summaryEnabled', 'injectMemoryOnNewSession', 'mineruEnabled'])
+    .enum([
+      'memoryEnabled',
+      'summaryEnabled',
+      'injectMemoryOnNewSession',
+      'mineruEnabled',
+    ])
     .describe(
       '功能开关：memoryEnabled=用户记忆提取；summaryEnabled=会话摘要；injectMemoryOnNewSession=新会话注入历史记忆；mineruEnabled=PDF 智能解析（MinerU）',
     ),

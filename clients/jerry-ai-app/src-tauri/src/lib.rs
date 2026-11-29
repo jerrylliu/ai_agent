@@ -34,6 +34,7 @@ pub fn run() {
             commands::chat,
             commands::test,
             commands::open_editor_window,
+            commands::get_system_stats,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

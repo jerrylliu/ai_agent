@@ -61,6 +61,8 @@ const ApiKeyDialog: React.FC<ApiKeyDialogProps> = ({
             onClick={async () => {
               const trimmedKey = apiKeyInput.trim();
               // 检查 API Key 是否包含非 ASCII 字符（会导致 ByteString 错误）
+              // \x00 是 ASCII 范围的一部分，属有意使用，非误写控制字符
+              // eslint-disable-next-line no-control-regex
               const nonAsciiMatch = trimmedKey.match(/[^\x00-\x7F]/g);
               if (nonAsciiMatch) {
                 onAlert(`API Key 包含非 ASCII 字符（可能复制时带入了中文引号或空格），请检查后重新输入`);

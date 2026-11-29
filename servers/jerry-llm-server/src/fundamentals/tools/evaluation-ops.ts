@@ -87,7 +87,11 @@ export async function executeQueryEvaluationStats(
     rawParams,
   );
   if (!parsed.success) {
-    return { success: false, days: 0, message: `参数校验失败: ${parsed.error}` };
+    return {
+      success: false,
+      days: 0,
+      message: `参数校验失败: ${parsed.error}`,
+    };
   }
   const params = parsed.data;
   const days = params.days ?? 7;

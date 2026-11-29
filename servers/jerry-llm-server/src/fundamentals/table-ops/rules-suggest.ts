@@ -13,7 +13,11 @@
  */
 
 import { z } from 'zod';
-import { SystemMessage, HumanMessage, type BaseMessage } from '@langchain/core/messages';
+import {
+  SystemMessage,
+  HumanMessage,
+  type BaseMessage,
+} from '@langchain/core/messages';
 import {
   buildModelConfig,
   createRateLimitedLLM,
@@ -112,24 +116,32 @@ export async function suggestRulesFromStats(
     });
   } else {
     try {
-      const structured = llm.withStructuredOutput(SuggestPlanSchema, { method: 'functionCalling' });
+      const structured = llm.withStructuredOutput(SuggestPlanSchema, {
+        method: 'functionCalling',
+      });
       const plan = await structured.invoke(messages);
       return plan.rules;
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       if (/response_format|tool_choice|Thinking mode/i.test(msg)) {
         structuredOutputUnavailableModelId = modelId;
-        logger.warn('当前模型不支持强制结构化输出，规则提议后续直接走提示词抽取路径', {
-          module: 'TableRulesSuggest',
-          modelId,
-          error: msg,
-        });
+        logger.warn(
+          '当前模型不支持强制结构化输出，规则提议后续直接走提示词抽取路径',
+          {
+            module: 'TableRulesSuggest',
+            modelId,
+            error: msg,
+          },
+        );
       } else {
-        logger.warn('规则提议 withStructuredOutput 失败，降级为提示词抽取路径', {
-          module: 'TableRulesSuggest',
-          modelId,
-          error: msg,
-        });
+        logger.warn(
+          '规则提议 withStructuredOutput 失败，降级为提示词抽取路径',
+          {
+            module: 'TableRulesSuggest',
+            modelId,
+            error: msg,
+          },
+        );
       }
     }
   }
@@ -137,7 +149,9 @@ export async function suggestRulesFromStats(
   // 兜底路径：普通调用 + extractJsonText + zod safeParse
   const fallbackMessages: BaseMessage[] = [
     ...messages,
-    new HumanMessage('请严格只输出一个 JSON 对象，不要任何解释、markdown 围栏或多余文字。'),
+    new HumanMessage(
+      '请严格只输出一个 JSON 对象，不要任何解释、markdown 围栏或多余文字。',
+    ),
   ];
   const raw = await llm.invoke(fallbackMessages);
   const rawContent: unknown = raw.content;
@@ -190,13 +204,17 @@ export async function suggestRulesFromStats(
     throw new Error('AI 返回的提议格式异常，请重试');
   }
 
-  const result = SuggestPlanSchema.safeParse({ rules: normalizeSuggestedRules(rulesRaw) });
+  const result = SuggestPlanSchema.safeParse({
+    rules: normalizeSuggestedRules(rulesRaw),
+  });
   if (!result.success) {
     logger.warn('规则提议兜底路径 zod 校验失败', {
       module: 'TableRulesSuggest',
-      issues: result.error.issues.slice(0, 5).map((i) => `${i.path.join('.')}: ${i.message}`),
+      issues: result.error.issues
+        .slice(0, 5)
+        .map((i) => `${i.path.join('.')}: ${i.message}`),
     });
     throw new Error('AI 提议的规则不合法，请重试');
   }
-  return result.data.rules as TableRuleInput[];
+  return result.data.rules;
 }

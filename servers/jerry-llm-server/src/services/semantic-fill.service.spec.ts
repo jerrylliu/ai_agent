@@ -27,7 +27,10 @@ jest.mock('../fundamentals/table-ops/semantic-fill-llm.js', () => ({
 import { SemanticFillService } from './semantic-fill.service';
 import type { SemanticFillTaskStatus } from './semantic-fill.service';
 import { TableRuleService } from './table-rule.service';
-import { inferFillMapping, inferBatchFill } from '../fundamentals/table-ops/semantic-fill-llm.js';
+import {
+  inferFillMapping,
+  inferBatchFill,
+} from '../fundamentals/table-ops/semantic-fill-llm.js';
 import { TableOpsError } from '../fundamentals/table-ops/executor.js';
 import type { TableRuleRuntime } from '../fundamentals/table-ops/rules.js';
 import type {
@@ -42,9 +45,14 @@ const mockInferBatchFill = inferBatchFill as jest.Mock;
 // ==================== 测试工具 ====================
 
 /** 两列小表：负责人列 3 个空缺，依据列"区域"去重 2 种（映射路径典型场景） */
-const MAPPING_SHEET = ['Sheet: 销售表', '地区,区域,负责人', '北京,华北,', '上海,华东,', '广州,华南,老王', '杭州,华东,'].join(
-  '\n',
-);
+const MAPPING_SHEET = [
+  'Sheet: 销售表',
+  '地区,区域,负责人',
+  '北京,华北,',
+  '上海,华东,',
+  '广州,华南,老王',
+  '杭州,华东,',
+].join('\n');
 
 /** 守规矩 LLM 对 MAPPING_SHEET 的完整映射输出 */
 const FULL_MAPPING: FillMappingOutput = {
@@ -102,7 +110,8 @@ async function waitForTerminal(
   for (;;) {
     const status = service.getTaskStatus(taskId);
     if (status && status.status !== 'running') return status;
-    if (Date.now() > deadline) throw new Error(`任务 ${taskId} 未在 ${maxMs}ms 内到终态`);
+    if (Date.now() > deadline)
+      throw new Error(`任务 ${taskId} 未在 ${maxMs}ms 内到终态`);
     await new Promise((resolve) => setTimeout(resolve, 10));
   }
 }
@@ -122,9 +131,16 @@ describe('SemanticFillService', () => {
 
   describe('preview 路径决策', () => {
     it('目标列没有空缺时抛业务错误', async () => {
-      const text = ['Sheet: t', '地区,负责人', '北京,老王', '上海,老李'].join('\n');
+      const text = ['Sheet: t', '地区,负责人', '北京,老王', '上海,老李'].join(
+        '\n',
+      );
       const err = await service
-        .preview({ instruction: '', sheetText: text, targetColumn: '负责人', hintColumns: ['地区'] })
+        .preview({
+          instruction: '',
+          sheetText: text,
+          targetColumn: '负责人',
+          hintColumns: ['地区'],
+        })
         .catch((e: unknown) => e);
       expect(err).toBeInstanceOf(TableOpsError);
       expect((err as Error).message).toContain('没有空缺单元格');
@@ -150,15 +166,29 @@ describe('SemanticFillService', () => {
         mapping: FULL_MAPPING.mapping,
       });
       expect(mockInferFillMapping).toHaveBeenCalledTimes(1);
-      const [stats, instruction] = mockInferFillMapping.mock.calls[0] as [unknown, unknown];
-      expect(stats).toMatchObject({ targetColumn: '负责人', hintColumns: ['区域'], distinctCount: 2 });
+      const [stats, instruction] = mockInferFillMapping.mock.calls[0] as [
+        unknown,
+        unknown,
+      ];
+      expect(stats).toMatchObject({
+        targetColumn: '负责人',
+        hintColumns: ['区域'],
+        distinctCount: 2,
+      });
       expect(instruction).toBe('按区域补负责人');
     });
 
     it('LLM 漏掉去重值 → 逐值校验整体拒绝', async () => {
-      mockInferFillMapping.mockResolvedValueOnce({ mapping: [{ from: '华北', to: '老张' }] });
+      mockInferFillMapping.mockResolvedValueOnce({
+        mapping: [{ from: '华北', to: '老张' }],
+      });
       const err = await service
-        .preview({ instruction: '', sheetText: MAPPING_SHEET, targetColumn: '负责人', hintColumns: ['区域'] })
+        .preview({
+          instruction: '',
+          sheetText: MAPPING_SHEET,
+          targetColumn: '负责人',
+          hintColumns: ['区域'],
+        })
         .catch((e: unknown) => e);
       expect(err).toBeInstanceOf(TableOpsError);
       expect((err as Error).message).toContain('已整体拒绝');
@@ -171,7 +201,10 @@ describe('SemanticFillService', () => {
         column: '区域',
         values: ['华北', '华东'],
       };
-      mockInferFillMapping.mockResolvedValueOnce({ ...FULL_MAPPING, suggestRule });
+      mockInferFillMapping.mockResolvedValueOnce({
+        ...FULL_MAPPING,
+        suggestRule,
+      });
       const result = await service.preview({
         instruction: '',
         sheetText: MAPPING_SHEET,
@@ -229,7 +262,6 @@ describe('SemanticFillService', () => {
         }),
       ).toThrow(TableOpsError);
     });
-
   });
 
   // ==================== 规则门禁（功能 5） ====================
@@ -257,12 +289,21 @@ describe('SemanticFillService', () => {
       if (result.ok !== false) throw new Error('应当被门禁拒绝');
       expect(result.message).toContain('违反表格规则');
       expect(result.ruleViolations.violations.length).toBeGreaterThan(0);
-      expect(result.ruleViolations.violations[0]).toMatchObject({ column: '负责人' });
+      expect(result.ruleViolations.violations[0]).toMatchObject({
+        column: '负责人',
+      });
     });
 
     it('映射结果满足规则 → 正常通过', async () => {
       const svc = new SemanticFillService(
-        makeRuleService([{ id: 1, name: '负责人必填', type: 'notEmpty', params: { column: '负责人' } }]),
+        makeRuleService([
+          {
+            id: 1,
+            name: '负责人必填',
+            type: 'notEmpty',
+            params: { column: '负责人' },
+          },
+        ]),
       );
       mockInferFillMapping.mockResolvedValueOnce(FULL_MAPPING);
       const result = await svc.preview({
@@ -271,7 +312,11 @@ describe('SemanticFillService', () => {
         targetColumn: '负责人',
         hintColumns: ['区域'],
       });
-      expect(result).toMatchObject({ path: 'mapping', ok: true, appliedRows: 3 });
+      expect(result).toMatchObject({
+        path: 'mapping',
+        ok: true,
+        appliedRows: 3,
+      });
     });
 
     it('文档既有违规不拦截无关填充（门禁只拒绝新增违规）', async () => {
@@ -295,7 +340,11 @@ describe('SemanticFillService', () => {
         hintColumns: ['区域'],
         documentId: 42,
       });
-      expect(result).toMatchObject({ path: 'mapping', ok: true, appliedRows: 3 });
+      expect(result).toMatchObject({
+        path: 'mapping',
+        ok: true,
+        appliedRows: 3,
+      });
     });
 
     it('既有违规之外又新增违规 → 拒绝，文案区分新增明细与既有数量', async () => {
@@ -328,7 +377,9 @@ describe('SemanticFillService', () => {
       expect(result.message).toContain('既有违规');
       // 拒绝清单只含本次填充引入的违规（负责人列），不含区域列的既有违规
       expect(result.ruleViolations.violations.length).toBeGreaterThan(0);
-      expect(result.ruleViolations.violations.every((v) => v.column === '负责人')).toBe(true);
+      expect(
+        result.ruleViolations.violations.every((v) => v.column === '负责人'),
+      ).toBe(true);
     });
 
     it('目标列命中取值白名单规则 → 约束注入填充提示词（事前遵守）', async () => {
@@ -350,14 +401,18 @@ describe('SemanticFillService', () => {
         hintColumns: ['区域'],
         documentId: 42,
       });
-      const constraints = mockInferFillMapping.mock.calls[0][2] as string | undefined;
+      const constraints = mockInferFillMapping.mock.calls[0][2] as
+        | string
+        | undefined;
       expect(constraints).toBeDefined();
       expect(constraints).toContain('只能填');
       expect(constraints).toContain('张三');
     });
 
     it('规则加载失败 → 记日志放行（规则器不拖垮填充主链路）', async () => {
-      const svc = new SemanticFillService(makeRuleService(new Error('db down')));
+      const svc = new SemanticFillService(
+        makeRuleService(new Error('db down')),
+      );
       mockInferFillMapping.mockResolvedValueOnce(FULL_MAPPING);
       const result = await svc.preview({
         instruction: '',
@@ -365,7 +420,11 @@ describe('SemanticFillService', () => {
         targetColumn: '负责人',
         hintColumns: ['区域'],
       });
-      expect(result).toMatchObject({ path: 'mapping', ok: true, filledText: MAPPING_FILLED_TEXT });
+      expect(result).toMatchObject({
+        path: 'mapping',
+        ok: true,
+        filledText: MAPPING_FILLED_TEXT,
+      });
     });
 
     it('分批任务终态门禁拒绝 → failed、无 filledText（违规数据不进编辑器）', async () => {
@@ -379,7 +438,9 @@ describe('SemanticFillService', () => {
           },
         ]),
       );
-      mockInferBatchFill.mockResolvedValueOnce({ fills: [{ row: 1, value: '违规值' }] });
+      mockInferBatchFill.mockResolvedValueOnce({
+        fills: [{ row: 1, value: '违规值' }],
+      });
       const res = svc.startBatchTask({
         instruction: '',
         sheetText: SMALL_SHEET,
@@ -419,11 +480,15 @@ describe('SemanticFillService', () => {
       expect(status.appliedRows).toBe(2);
       expect(status.completedBatches).toBe(1);
       expect(status.progress).toBe(1);
-      expect(status.filledText).toBe(['Sheet: t', '负责人,地区', '老张,北京', '老李,上海'].join('\n'));
+      expect(status.filledText).toBe(
+        ['Sheet: t', '负责人,地区', '老张,北京', '老李,上海'].join('\n'),
+      );
     });
 
     it('250 行 → 3 批逐批执行，进度与结果完整', async () => {
-      mockInferBatchFill.mockImplementation(async (rowsText: string) => fillsForRowsText(rowsText));
+      mockInferBatchFill.mockImplementation(async (rowsText: string) =>
+        fillsForRowsText(rowsText),
+      );
       const res = service.startBatchTask({
         instruction: '',
         sheetText: makeWideSheet(250),
@@ -441,7 +506,9 @@ describe('SemanticFillService', () => {
 
     it('批内缺行 → 该批判失败，已完成批次的结果保留可应用', async () => {
       mockInferBatchFill
-        .mockImplementationOnce(async (rowsText: string) => fillsForRowsText(rowsText)) // 批 1 成功
+        .mockImplementationOnce(async (rowsText: string) =>
+          fillsForRowsText(rowsText),
+        ) // 批 1 成功
         .mockResolvedValueOnce({ fills: [{ row: 101, value: 'x' }] }); // 批 2 缺 99 行
       const res = service.startBatchTask({
         instruction: '',
@@ -489,7 +556,8 @@ describe('SemanticFillService', () => {
     it('并发上限：已有 3 个 running 任务时拒绝新任务', async () => {
       const deferreds: Array<(v: BatchFillOutput) => void> = [];
       mockInferBatchFill.mockImplementation(
-        () => new Promise<BatchFillOutput>((resolve) => deferreds.push(resolve)),
+        () =>
+          new Promise<BatchFillOutput>((resolve) => deferreds.push(resolve)),
       );
       const ids: string[] = [];
       for (let i = 0; i < 3; i++) {
@@ -516,12 +584,14 @@ describe('SemanticFillService', () => {
       const waitUntil = async (cond: () => boolean): Promise<void> => {
         const deadline = Date.now() + 2000;
         while (!cond()) {
-          if (Date.now() > deadline) throw new Error('等待批次 LLM 调用发起超时');
+          if (Date.now() > deadline)
+            throw new Error('等待批次 LLM 调用发起超时');
           await new Promise((r) => setTimeout(r, 5));
         }
       };
       await waitUntil(() => deferreds.length === 3);
-      for (const resolve of deferreds) resolve({ fills: [{ row: 1, value: 'x' }] });
+      for (const resolve of deferreds)
+        resolve({ fills: [{ row: 1, value: 'x' }] });
       for (const id of ids) {
         const status = await waitForTerminal(service, id);
         expect(status.status).toBe('done');
@@ -532,7 +602,9 @@ describe('SemanticFillService', () => {
       expect(service.getTaskStatus('nonexistent')).toBeNull();
       expect(service.cancelTask('nonexistent').cancelled).toBe(false);
 
-      mockInferBatchFill.mockResolvedValueOnce({ fills: [{ row: 1, value: 'x' }] });
+      mockInferBatchFill.mockResolvedValueOnce({
+        fills: [{ row: 1, value: 'x' }],
+      });
       const res = service.startBatchTask({
         instruction: '',
         sheetText: SMALL_SHEET,
@@ -575,7 +647,9 @@ describe('SemanticFillService', () => {
         targetSheet: '销售汇总',
         referenceSheet: '销售明细',
       });
-      const crossReference = mockInferFillMapping.mock.calls[0][3] as string | undefined;
+      const crossReference = mockInferFillMapping.mock.calls[0][3] as
+        | string
+        | undefined;
       expect(crossReference).toBeDefined();
       expect(crossReference).toContain('产品=冰箱 → 类型=家电，单价=1200');
       expect(crossReference).toContain('产品=洗衣机 → 类型=家电，单价=800');

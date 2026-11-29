@@ -126,7 +126,9 @@ export class UploadController {
       // maxParagraphs = 0（不限）时不再截段；该上限只影响编辑器预览，
       // AI 实际读到的是 safeText 全文（受 maxChars 控制）
       const paragraphs =
-        maxParagraphs > 0 ? allParagraphs.slice(0, maxParagraphs) : allParagraphs;
+        maxParagraphs > 0
+          ? allParagraphs.slice(0, maxParagraphs)
+          : allParagraphs;
 
       // 模型窗口物理天花板（功能 6）：上下文窗口 token 数按 ≈4 字符/token 估算，
       // 前端据此在发送前判断文档是否超出模型可读范围（真"无限"不存在）

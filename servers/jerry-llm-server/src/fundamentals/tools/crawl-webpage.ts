@@ -10,6 +10,7 @@
 import { z } from 'zod';
 import { crawlWebsite, type CrawlResult } from '../web-crawler';
 import { logger } from '../logger';
+import { assertPublicHttpUrlResolvable } from '../url-guard';
 import { buildToolJsonSchema, safeParseToolParams } from './_helpers';
 
 // ==================== Zod Schema ====================
@@ -68,6 +69,27 @@ export async function executeCrawlWebpage(
   }
 
   const params = parsed.data;
+
+  // SSRF 防护：URL 可能来自 LLM 生成内容或用户输入，属不可信输入。
+  // 格式/协议/hostname 私网检测 + DNS 解析后逐 IP 复查（拦截 0x7f.0.0.1
+  // 这类 hostname 级检测拦不住的变体写法）。残留风险见 url-guard.ts 头注释。
+  const guard = await assertPublicHttpUrlResolvable(params.url, {
+    label: 'crawl_webpage',
+  });
+  if (!guard.ok) {
+    logger.warn('FC工具 [crawl_webpage] URL 未通过安全校验，已拒绝抓取', {
+      module: 'Tool:CrawlWebpage',
+      url: params.url,
+      reason: guard.reason,
+    });
+    return {
+      url: params.url,
+      title: '',
+      content: '',
+      contentLength: 0,
+      error: `URL 不允许访问: ${guard.reason}`,
+    };
+  }
 
   logger.info('FC工具 [crawl_webpage] 开始执行', {
     module: 'Tool:CrawlWebpage',

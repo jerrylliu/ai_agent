@@ -34,10 +34,7 @@ import {
   parseSheetData,
   type SheetData,
 } from './executor.js';
-import {
-  evaluateSheetExpression,
-  formatExpressionNumber,
-} from './executor.js';
+import { evaluateSheetExpression, formatExpressionNumber } from './executor.js';
 
 /** clarify 场景类型枚举（定义在 schema.ts，此处转出口供 react 决策等处共用） */
 export { ClarifyKindSchema, type ClarifyKind };
@@ -66,13 +63,21 @@ export const StrategySchema = z.discriminatedUnion('type', [
     sourceSheet: z.string().describe('来源工作表名'),
     sourceKeyColumn: z.string().describe('来源表关联键列'),
     sourceValueColumn: z.string().describe('来源表取值列'),
-    keyMappings: z.array(KeyMappingSchema).max(5).optional().describe('复合键（给出时覆盖单键）'),
+    keyMappings: z
+      .array(KeyMappingSchema)
+      .max(5)
+      .optional()
+      .describe('复合键（给出时覆盖单键）'),
   }),
   z.object({
     type: z.literal('ai-mapping-preview'),
     targetSheet: z.string().optional(),
     targetColumn: z.string().describe('要填充的目标列'),
-    basisColumns: z.array(z.string()).max(10).default([]).describe('推断依据列（空 = 自动选取）'),
+    basisColumns: z
+      .array(z.string())
+      .max(10)
+      .default([])
+      .describe('推断依据列（空 = 自动选取）'),
   }),
   z.object({
     type: z.literal('fill-constant'),
@@ -85,7 +90,10 @@ export const StrategySchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('aggregate-op'), op: TableOpSchema }),
   z.object({ type: z.literal('formula-confirm'), op: TableOpSchema }),
   /** 删除类预览确认：内嵌被确认的原 op（confirm 时原样编译执行） */
-  z.object({ type: z.literal('confirm-pending'), op: TableOpSchema.optional() }),
+  z.object({
+    type: z.literal('confirm-pending'),
+    op: TableOpSchema.optional(),
+  }),
 ]);
 export type Strategy = z.infer<typeof StrategySchema>;
 
@@ -105,7 +113,9 @@ export type StrategyOption = z.infer<typeof StrategyOptionSchema>;
  */
 export const ClarifyPayloadSchema = z.object({
   kind: ClarifyKindSchema,
-  question: z.string().describe('反问文案（LLM 措辞，闸门触发时用确定性默认文案）'),
+  question: z
+    .string()
+    .describe('反问文案（LLM 措辞，闸门触发时用确定性默认文案）'),
   /** fill-source：按列分组的候选（每列独立选策略，多列空缺场景） */
   columns: z
     .array(
@@ -156,8 +166,15 @@ export type ClarifyPayload = z.infer<typeof ClarifyPayloadSchema>;
 
 /** confirm 请求体（服务层二次校验，防前端篡改注入任意 op） */
 export const ConfirmRequestSchema = z.object({
-  sheetText: z.string().min(1).describe('执行基底文本（无前缀 op = 编辑器实时文本；有前缀 op = baseSheetText）'),
-  sheetTextHash: z.string().describe('clarify 响应携带的文本 sha1（TOCTOU 校验）'),
+  sheetText: z
+    .string()
+    .min(1)
+    .describe(
+      '执行基底文本（无前缀 op = 编辑器实时文本；有前缀 op = baseSheetText）',
+    ),
+  sheetTextHash: z
+    .string()
+    .describe('clarify 响应携带的文本 sha1（TOCTOU 校验）'),
   /**
    * confirm 时编辑器的实时序列化文本（可选）：clarify 载荷带 originSheetTextHash
    * 时（ReAct 中途 clarify）必须提供，服务端据此校验原文未变。
@@ -251,7 +268,8 @@ function countMatches(sheet: SheetData, where: WhereClause): number {
     const resolve = makeResolver(sheet);
     let count = 0;
     for (const row of sheet.rows) {
-      if (matchWhere(padRow(row, sheet.headers.length), where, resolve)) count += 1;
+      if (matchWhere(padRow(row, sheet.headers.length), where, resolve))
+        count += 1;
     }
     return count;
   } catch {
@@ -260,7 +278,10 @@ function countMatches(sheet: SheetData, where: WhereClause): number {
 }
 
 /** deriveColumn 试算将覆盖的非空格数（空格不算覆盖；列不存在=新增列，无覆盖） */
-function countDeriveOverwrites(sheet: SheetData, op: Extract<TableOp, { type: 'deriveColumn' }>): number {
+function countDeriveOverwrites(
+  sheet: SheetData,
+  op: Extract<TableOp, { type: 'deriveColumn' }>,
+): number {
   let targetIdx: number;
   try {
     targetIdx = findColumn(sheet, op.targetColumn);
@@ -361,7 +382,9 @@ export function checkOpsCompleteness(text: string, ops: TableOp[]): GateResult {
         };
       case 'lookupFill': {
         const target = resolveTarget(sheets, op.targetSheet);
-        const source = op.sourceSheet ? resolveTarget(sheets, op.sourceSheet) : target;
+        const source = op.sourceSheet
+          ? resolveTarget(sheets, op.sourceSheet)
+          : target;
         const mappings =
           op.keyMappings && op.keyMappings.length > 0
             ? op.keyMappings
@@ -387,7 +410,12 @@ export function checkOpsCompleteness(text: string, ops: TableOp[]): GateResult {
           for (const m of mappings) {
             minRate = Math.min(
               minRate,
-              keyOverlapRate(target, m.targetKeyColumn, source, m.sourceKeyColumn),
+              keyOverlapRate(
+                target,
+                m.targetKeyColumn,
+                source,
+                m.sourceKeyColumn,
+              ),
             );
           }
         } catch {
@@ -424,14 +452,19 @@ export function checkOpsCompleteness(text: string, ops: TableOp[]): GateResult {
         if (!op.where) {
           return {
             action: 'reject',
-            reason: '删除操作必须指明条件（哪一列满足什么值的行要删除），不能整表删除',
+            reason:
+              '删除操作必须指明条件（哪一列满足什么值的行要删除），不能整表删除',
           };
         }
         const target = resolveTarget(sheets, op.targetSheet);
         const count = countMatches(target, op.where);
         if (
           count > 0 &&
-          count > Math.max(DESTRUCTIVE_MIN_ROWS, Math.ceil(target.rows.length * DESTRUCTIVE_RATE))
+          count >
+            Math.max(
+              DESTRUCTIVE_MIN_ROWS,
+              Math.ceil(target.rows.length * DESTRUCTIVE_RATE),
+            )
         ) {
           return {
             action: 'clarify',
@@ -459,7 +492,9 @@ export function checkOpsCompleteness(text: string, ops: TableOp[]): GateResult {
       case 'aggregateUpdateCell': {
         // 同表重算是"上方全部行求和"的既定契约，不拦；其余场景聚合列无数字 → 提前反问
         const isCross =
-          op.type === 'aggregateAppendRow' ? Boolean(op.sourceSheet) : Boolean(op.sourceSheet);
+          op.type === 'aggregateAppendRow'
+            ? Boolean(op.sourceSheet)
+            : Boolean(op.sourceSheet);
         if (!isCross) break;
         const source = resolveTarget(sheets, op.sourceSheet);
         const colName =
@@ -472,7 +507,8 @@ export function checkOpsCompleteness(text: string, ops: TableOp[]): GateResult {
           let numeric = 0;
           for (let r = 0; r < source.rows.length; r++) {
             if (totalSet.has(r)) continue;
-            if (parseLooseNumber((source.rows[r][idx] ?? '').trim()) !== null) numeric += 1;
+            if (parseLooseNumber((source.rows[r][idx] ?? '').trim()) !== null)
+              numeric += 1;
           }
           if (numeric === 0) {
             return {
@@ -501,7 +537,12 @@ function findKeyCandidates(
   target: SheetData,
   source: SheetData,
   sourceValueColumn: string,
-): Array<{ label: string; targetKeyColumn: string; sourceKeyColumn: string; overlapRate: number }> {
+): Array<{
+  label: string;
+  targetKeyColumn: string;
+  sourceKeyColumn: string;
+  overlapRate: number;
+}> {
   const candidates: Array<{
     label: string;
     targetKeyColumn: string;
@@ -552,7 +593,12 @@ function buildFillSourcePayload(
   const columns: Array<{
     column: string;
     gapCount: number;
-    candidates: Array<{ id: string; label: string; description?: string; strategy: Strategy }>;
+    candidates: Array<{
+      id: string;
+      label: string;
+      description?: string;
+      strategy: Strategy;
+    }>;
   }> = [];
   for (let c = 0; c < target.headers.length; c++) {
     const colName = target.headers[c]?.trim();
@@ -632,7 +678,9 @@ function buildJoinKeyPayload(
 ): ClarifyPayload {
   const sheets = parseSheetData(text);
   const target = resolveTarget(sheets, op.targetSheet);
-  const source = op.sourceSheet ? resolveTarget(sheets, op.sourceSheet) : target;
+  const source = op.sourceSheet
+    ? resolveTarget(sheets, op.sourceSheet)
+    : target;
   const keyCandidates = findKeyCandidates(target, source, op.sourceValueColumn);
   const options: StrategyOption[] = keyCandidates.map((k, idx) => ({
     id: `key:${idx}`,
@@ -676,20 +724,22 @@ function buildConditionPayload(
     .sort((a, b) => b[1] - a[1])
     .slice(0, 10)
     .map(([value, count]) => ({ value, count }));
-  const options: StrategyOption[] = valueDistribution.slice(0, 8).map((d, i) => ({
-    id: `cond:${i}`,
-    label: `仅更新「${op.targetColumn}」= ${d.value} 的 ${d.count} 行`,
-    strategy: {
-      type: 'condition-op',
-      op: {
-        type: 'updateCells',
-        targetSheet: op.targetSheet,
-        targetColumn: op.targetColumn,
-        where: { column: op.targetColumn, op: 'eq', value: d.value },
-        newValue: op.newValue,
+  const options: StrategyOption[] = valueDistribution
+    .slice(0, 8)
+    .map((d, i) => ({
+      id: `cond:${i}`,
+      label: `仅更新「${op.targetColumn}」= ${d.value} 的 ${d.count} 行`,
+      strategy: {
+        type: 'condition-op',
+        op: {
+          type: 'updateCells',
+          targetSheet: op.targetSheet,
+          targetColumn: op.targetColumn,
+          where: { column: op.targetColumn, op: 'eq', value: d.value },
+          newValue: op.newValue,
+        },
       },
-    },
-  }));
+    }));
   if (emptyCount > 0) {
     options.push({
       id: 'cond:empty',
@@ -718,14 +768,22 @@ function buildConditionPayload(
 /** aggregate-scope：来源表数值列清单 + 逐列聚合选项 */
 function buildAggregateScopePayload(
   text: string,
-  op: Extract<TableOp, { type: 'aggregateAppendRow' } | { type: 'aggregateUpdateCell' }>,
+  op: Extract<
+    TableOp,
+    { type: 'aggregateAppendRow' } | { type: 'aggregateUpdateCell' }
+  >,
   question: string,
 ): ClarifyPayload {
   const sheets = parseSheetData(text);
   const source = resolveTarget(sheets, op.sourceSheet);
   const totalSet = new Set(source.totalRowIndexes);
   // 数值列统计（列名定位失败的头/尾列跳过）
-  const numericCols: Array<{ column: string; numericCount: number; min: number; max: number }> = [];
+  const numericCols: Array<{
+    column: string;
+    numericCount: number;
+    min: number;
+    max: number;
+  }> = [];
   for (let c = 0; c < source.headers.length; c++) {
     const colName = source.headers[c]?.trim();
     if (!colName) continue;
@@ -740,12 +798,18 @@ function buildAggregateScopePayload(
       if (n < min) min = n;
       if (n > max) max = n;
     }
-    if (numericCount > 0) numericCols.push({ column: colName, numericCount, min, max });
+    if (numericCount > 0)
+      numericCols.push({ column: colName, numericCount, min, max });
   }
   const previewHeaders = ['列名', '数字格数', '最小值', '最大值'];
   const previewRows = numericCols
     .slice(0, 10)
-    .map((s) => [s.column, String(s.numericCount), String(s.min), String(s.max)]);
+    .map((s) => [
+      s.column,
+      String(s.numericCount),
+      String(s.min),
+      String(s.max),
+    ]);
   // 逐列聚合选项：克隆原 op 换目标列（op 形状在分支内已收窄）
   const options: StrategyOption[] = numericCols.slice(0, 8).map((s, i) => ({
     id: `agg:${i}`,
@@ -758,7 +822,13 @@ function buildAggregateScopePayload(
           : { ...op, sourceColumn: s.column },
     },
   }));
-  return { kind: 'aggregate-scope', question, previewHeaders, previewRows, options };
+  return {
+    kind: 'aggregate-scope',
+    question,
+    previewHeaders,
+    previewRows,
+    options,
+  };
 }
 
 /** formula-preview：确定性试算预览 + 覆盖确认/只补空格选项 */
@@ -862,7 +932,12 @@ export function buildClarifyPayload(
     case 'fill-source':
       payload =
         op?.type === 'semanticFill'
-          ? buildFillSourcePayload(text, op.targetSheet, op.hintColumns ?? [], q)
+          ? buildFillSourcePayload(
+              text,
+              op.targetSheet,
+              op.hintColumns ?? [],
+              q,
+            )
           : buildFillSourcePayload(text, undefined, [], q);
       break;
     case 'join-key':

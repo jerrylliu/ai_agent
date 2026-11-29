@@ -118,7 +118,10 @@ export class TableRuleService {
     documentId: number,
     inputs: TableRuleInput[],
     source: 'manual' | 'ai' = 'ai',
-  ): Promise<{ created: TableRuleDto[]; failed: { name: string; reason: string }[] }> {
+  ): Promise<{
+    created: TableRuleDto[];
+    failed: { name: string; reason: string }[];
+  }> {
     const created: TableRuleDto[] = [];
     const failed: { name: string; reason: string }[] = [];
     for (const input of inputs) {
@@ -157,7 +160,8 @@ export class TableRuleService {
     const candidate = TableRuleSchema.safeParse({
       name,
       type: row.type,
-      params: patch.params !== undefined ? patch.params : JSON.parse(row.paramsJson),
+      params:
+        patch.params !== undefined ? patch.params : JSON.parse(row.paramsJson),
       ...(patch.fixAction !== undefined && patch.fixAction !== null
         ? { fixAction: patch.fixAction }
         : patch.fixAction === null
@@ -180,7 +184,10 @@ export class TableRuleService {
       : null;
     // 绑定工作表：显式传 null/空串 = 清除绑定（回到第一个工作表）
     if (patch.targetSheet !== undefined) {
-      row.targetSheet = patch.targetSheet && patch.targetSheet.trim() ? patch.targetSheet.trim() : null;
+      row.targetSheet =
+        patch.targetSheet && patch.targetSheet.trim()
+          ? patch.targetSheet.trim()
+          : null;
     }
     await this.ruleRepo.save(row);
     logger.info('更新表格规则', {
@@ -210,7 +217,11 @@ export class TableRuleService {
     const result = await this.ruleRepo.delete({ documentId });
     const count = result.affected ?? 0;
     if (count > 0) {
-      logger.info('级联删除文档表格规则', { module: 'TableRuleService', documentId, count });
+      logger.info('级联删除文档表格规则', {
+        module: 'TableRuleService',
+        documentId,
+        count,
+      });
     }
     return count;
   }
@@ -254,7 +265,10 @@ export class TableRuleService {
    * 对编辑器当前文本做规则检查（干跑，无副作用）。
    * 前端把"检查"按钮的违规清单展示给用户，确认后调 fix。
    */
-  async checkRulesForText(documentId: number, sheetText: string): Promise<RuleCheckResult> {
+  async checkRulesForText(
+    documentId: number,
+    sheetText: string,
+  ): Promise<RuleCheckResult> {
     const rules = await this.getEnabledRules(documentId);
     const result = checkRules(sheetText, rules);
     logger.info('表格规则检查完成', {
@@ -280,7 +294,11 @@ export class TableRuleService {
     documentId: number,
     sheetText: string,
     items: RuleFixItem[],
-  ): Promise<{ sheetText: string; report: RuleFixReportItem[]; skippedStale: number }> {
+  ): Promise<{
+    sheetText: string;
+    report: RuleFixReportItem[];
+    skippedStale: number;
+  }> {
     const rules = await this.getEnabledRules(documentId);
     const fresh = checkRules(sheetText, rules);
     // 新检查结果索引：ruleId:rowIndex → 完整违规记录
@@ -311,9 +329,10 @@ export class TableRuleService {
           {
             ruleId: 0,
             ruleName: '(全部)',
-            message: skippedStale > 0
-              ? `没有可修复的违规：${skippedStale} 项已失效（表格可能已被修改），请重新检查`
-              : '没有可修复的违规',
+            message:
+              skippedStale > 0
+                ? `没有可修复的违规：${skippedStale} 项已失效（表格可能已被修改），请重新检查`
+                : '没有可修复的违规',
           },
         ],
         skippedStale,
@@ -327,7 +346,11 @@ export class TableRuleService {
       applied: matched.length,
       skippedStale,
     });
-    return { sheetText: fixResult.sheetText, report: fixResult.report, skippedStale };
+    return {
+      sheetText: fixResult.sheetText,
+      report: fixResult.report,
+      skippedStale,
+    };
   }
 
   // ==================== AI 提议 ====================

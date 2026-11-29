@@ -42,7 +42,11 @@ const WRITE_THROTTLE = { default: { ttl: 60000, limit: 10 } };
 
 /** sheet 结构化文本（编辑器序列化产物），上限与 table-ops 对齐 */
 const SheetTextSchema = z.object({
-  sheetText: z.string().min(1).max(3_000_000).describe('编辑器当前的 sheet 结构化文本'),
+  sheetText: z
+    .string()
+    .min(1)
+    .max(3_000_000)
+    .describe('编辑器当前的 sheet 结构化文本'),
 });
 
 /** 修复入参：前端从检查结果回传的违规定位清单 */
@@ -52,7 +56,11 @@ const FixRulesSchema = z.object({
     .array(
       z.object({
         ruleId: z.number().int().positive(),
-        rowIndex: z.number().int().positive().describe('数据行号（1 起，不含表头）'),
+        rowIndex: z
+          .number()
+          .int()
+          .positive()
+          .describe('数据行号（1 起，不含表头）'),
       }),
     )
     .min(1)
@@ -95,7 +103,9 @@ export class TableRuleController {
    * 拉取文档的全部规则（含停用）
    */
   @Get('documents/:documentId/table-rules')
-  async listRules(@Param('documentId', ParseIntPipe) documentId: number): Promise<TableRuleDto[]> {
+  async listRules(
+    @Param('documentId', ParseIntPipe) documentId: number,
+  ): Promise<TableRuleDto[]> {
     return this.tableRuleService.listRules(documentId);
   }
 
@@ -130,11 +140,22 @@ export class TableRuleController {
   @Throttle(WRITE_THROTTLE)
   async batchCreateRules(
     @Param('documentId', ParseIntPipe) documentId: number,
-    @Body(new ZodValidationPipe(BatchCreateRulesSchema, { label: 'BatchCreateTableRules' }))
+    @Body(
+      new ZodValidationPipe(BatchCreateRulesSchema, {
+        label: 'BatchCreateTableRules',
+      }),
+    )
     body: BatchCreateRulesDto,
-  ): Promise<{ created: TableRuleDto[]; failed: { name: string; reason: string }[] }> {
+  ): Promise<{
+    created: TableRuleDto[];
+    failed: { name: string; reason: string }[];
+  }> {
     try {
-      return await this.tableRuleService.createRules(documentId, body.rules, 'ai');
+      return await this.tableRuleService.createRules(
+        documentId,
+        body.rules,
+        'ai',
+      );
     } catch (error: any) {
       logger.warn('批量入库表格规则失败', {
         module: 'TableRuleController',
@@ -174,7 +195,9 @@ export class TableRuleController {
    */
   @Delete('table-rules/:ruleId')
   @Throttle(WRITE_THROTTLE)
-  async deleteRule(@Param('ruleId', ParseIntPipe) ruleId: number): Promise<{ success: boolean }> {
+  async deleteRule(
+    @Param('ruleId', ParseIntPipe) ruleId: number,
+  ): Promise<{ success: boolean }> {
     try {
       await this.tableRuleService.deleteRule(ruleId);
       return { success: true };
@@ -254,7 +277,9 @@ export class TableRuleController {
   @Throttle(WRITE_THROTTLE)
   async suggestRules(
     @Param('documentId', ParseIntPipe) documentId: number,
-    @Body(new ZodValidationPipe(SheetTextSchema, { label: 'SuggestTableRules' }))
+    @Body(
+      new ZodValidationPipe(SheetTextSchema, { label: 'SuggestTableRules' }),
+    )
     body: SheetTextDto,
   ) {
     try {

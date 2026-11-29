@@ -266,7 +266,8 @@ function findSystemChrome(): string | undefined {
 }
 
 export async function launchBrowser(): Promise<Browser> {
-  const executablePath = await findSystemChrome();
+  // findSystemChrome 是同步函数，无需 await
+  const executablePath = findSystemChrome();
   if (executablePath) {
     logger.info('使用系统浏览器', {
       module: 'WebCrawler',

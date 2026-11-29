@@ -57,7 +57,12 @@ export async function executeListFavoriteDocuments(
   context?: { userId?: string },
 ): Promise<ListFavoriteDocumentsResult> {
   if (!generatedDocumentService) {
-    return { success: false, total: 0, documents: [], message: '收藏服务未初始化' };
+    return {
+      success: false,
+      total: 0,
+      documents: [],
+      message: '收藏服务未初始化',
+    };
   }
   try {
     const userId = context?.userId || 'default';
@@ -74,9 +79,7 @@ export async function executeListFavoriteDocuments(
       total: items.length,
       documents: items,
       message:
-        items.length > 0
-          ? `共 ${items.length} 个收藏文档`
-          : '收藏夹是空的',
+        items.length > 0 ? `共 ${items.length} 个收藏文档` : '收藏夹是空的',
     };
   } catch (error: any) {
     logger.error('FC工具 [list_favorite_documents] 查询失败', {
@@ -99,9 +102,7 @@ export const toggleDocumentFavoriteParamsSchema = z.object({
     .string()
     .min(1)
     .describe('文档 key（来自 list_favorite_documents 或生成文档时的返回）'),
-  favorited: z
-    .boolean()
-    .describe('目标状态：true=收藏，false=取消收藏'),
+  favorited: z.boolean().describe('目标状态：true=收藏，false=取消收藏'),
   title: z
     .string()
     .optional()

@@ -204,7 +204,10 @@ function buildEChartsOption(params: GenerateChartParams): Record<string, any> {
   // echartsOption 路径：模型手写配置归一化后，仅补缺失的主题字段
   //（backgroundColor/tooltip 深色弹层等），模型显式写的样式一律不碰
   if (params.echartsOption) {
-    const option = normalizeEChartsOption(params.echartsOption, params.chartType);
+    const option = normalizeEChartsOption(
+      params.echartsOption,
+      params.chartType,
+    );
     // 归一化后仍无任何 series 数据，但 data 参数带了结构化数据 →
     // 退回 data 构建路径兜底，绝不交付空图表
     if (!Array.isArray(option.series) || option.series.length === 0) {
@@ -287,6 +290,8 @@ export function extractPieItems(
       Array.isArray(v) &&
       v.length > 0 &&
       v.every(
+        // 保留 as object 断言：去掉后 TS 5.5 会把 every 的回调推断为类型谓词，
+        // 使 v 被窄化为 (object & Record<'name', unknown>)[]，导致 return v 编译失败
         (i: unknown) =>
           typeof i === 'object' && i !== null && 'name' in (i as object),
       )
@@ -295,9 +300,7 @@ export function extractPieItems(
     }
   }
   // 字典形态 { "多云": 12, "小雨": 5 }
-  const entries = Object.entries(data).filter(
-    ([, v]) => typeof v === 'number',
-  );
+  const entries = Object.entries(data).filter(([, v]) => typeof v === 'number');
   if (entries.length > 0) {
     return entries.map(([name, value]) => ({ name, value: value as number }));
   }
@@ -387,8 +390,7 @@ function buildOptionFromData(params: GenerateChartParams): Record<string, any> {
       break;
     }
     case 'scatter': {
-      const scatterData =
-        data.values ?? data.points ?? data.data ?? [];
+      const scatterData = data.values ?? data.points ?? data.data ?? [];
       option.xAxis = {
         type: 'value',
         axisLabel: { color: '#e6f1ff' },
@@ -511,8 +513,9 @@ const closeBrowserOnExit = async () => {
     cachedBrowser = null;
   }
 };
-process.once('SIGTERM', closeBrowserOnExit);
-process.once('SIGINT', closeBrowserOnExit);
+// process 信号回调期望 void 返回，async 函数需显式 void 化
+process.once('SIGTERM', () => void closeBrowserOnExit());
+process.once('SIGINT', () => void closeBrowserOnExit());
 
 // ==================== 渲染用本地 JS 资产加载 ====================
 //
@@ -578,10 +581,7 @@ function loadVendorScript(filename: string): string | null {
 /**
  * 生成渲染 HTML 的 <script> 标签：优先内联本地资产，缺失时降级 CDN
  */
-function buildVendorScriptTag(
-  cdnUrl: string,
-  vendorFile: string,
-): string {
+function buildVendorScriptTag(cdnUrl: string, vendorFile: string): string {
   const inline = loadVendorScript(vendorFile);
   if (inline !== null) return `<script>${inline}</script>`;
   return `<script src="${cdnUrl}"></script>`;
@@ -752,13 +752,16 @@ export async function executeGenerateChart(
   if (!hasData) {
     const dataKeys =
       params.data && typeof params.data === 'object'
-        ? Object.keys(params.data as Record<string, unknown>).join(', ')
+        ? Object.keys(params.data).join(', ')
         : '(未传)';
-    logger.warn('FC工具 [generate_chart] data 未能解析出任何系列，返回格式说明', {
-      module: 'Tool:MultiModal',
-      chartType: params.chartType,
-      dataKeys,
-    });
+    logger.warn(
+      'FC工具 [generate_chart] data 未能解析出任何系列，返回格式说明',
+      {
+        module: 'Tool:MultiModal',
+        chartType: params.chartType,
+        dataKeys,
+      },
+    );
     return {
       type: 'chart',
       chartType: params.chartType,

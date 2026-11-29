@@ -704,15 +704,18 @@ let compensationTimer: NodeJS.Timeout | null = null;
  */
 export function startDeadLetterCompensation(): void {
   if (compensationTimer) return;
-  compensationTimer = setInterval(async () => {
-    try {
-      await retryDeadLetters(20);
-    } catch (e: any) {
-      logger.warn('飞书死信补偿：定时任务异常', {
-        module: 'FeishuNotify',
-        err: (e?.message || String(e)).slice(0, 200),
-      });
-    }
+  // setInterval 回调期望 void 返回，async 逻辑包一层显式 void 化
+  compensationTimer = setInterval(() => {
+    void (async () => {
+      try {
+        await retryDeadLetters(20);
+      } catch (e: any) {
+        logger.warn('飞书死信补偿：定时任务异常', {
+          module: 'FeishuNotify',
+          err: (e?.message || String(e)).slice(0, 200),
+        });
+      }
+    })();
   }, COMPENSATION_INTERVAL_MS);
   logger.info('飞书死信补偿定时任务已启动', {
     module: 'FeishuNotify',

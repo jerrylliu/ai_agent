@@ -19,6 +19,47 @@ pub fn test() -> String {
     format!("test")
 }
 
+/// 系统状态快照（欢迎页小卡片数据源）
+///
+/// 内存为即时值；CPU 占用是"两次刷新间隔"的差值——sysinfo 的机制是
+/// 第一次 `refresh_cpu` 拿到的是自上次刷新（或进程启动）以来的均值，
+/// 因此命令内部睡 200ms 做两次刷新，保证返回的是当前真实占用。
+#[cfg(desktop)]
+#[tauri::command]
+pub fn get_system_stats() -> Result<serde_json::Value, String> {
+    use sysinfo::System;
+
+    let mut sys = System::new_all();
+    // 第一次刷新建立基准，等待采样间隔后二次刷新得到即时 CPU 占用
+    sys.refresh_cpu_usage();
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    sys.refresh_cpu_usage();
+    sys.refresh_memory();
+
+    let total = sys.total_memory(); // 字节（sysinfo 0.33 起已是字节，非 KB）
+    let used = sys.used_memory();
+    let mem_percent = if total > 0 {
+        (used as f64 / total as f64) * 100.0
+    } else {
+        0.0
+    };
+    let cpu_percent: f32 = sys.global_cpu_usage();
+
+    Ok(serde_json::json!({
+        "memTotalGb": total as f64 / 1024.0 / 1024.0 / 1024.0,
+        "memUsedGb": used as f64 / 1024.0 / 1024.0 / 1024.0,
+        "memPercent": (mem_percent * 10.0).round() / 10.0,
+        "cpuPercent": (cpu_percent * 10.0).round() / 10.0,
+    }))
+}
+
+/// 移动端：无"电脑占用"语义，返回错误（前端 Hook 收到后自动隐藏卡片）
+#[cfg(mobile)]
+#[tauri::command]
+pub fn get_system_stats() -> Result<serde_json::Value, String> {
+    Err("系统状态仅桌面端支持".to_string())
+}
+
 /// 打开编辑器独立窗口
 ///
 /// - `document_id`: 文档 ID；不传则进入草稿模式（label = `editor-new-{timestamp}`）

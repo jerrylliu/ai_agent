@@ -63,7 +63,10 @@ export class AppService {
         .join('\n')
         .slice(0, 2000);
       const { memoryTexts: texts } =
-        await this.memoryService.getMemoriesForInjection(userId, retrievalQuery);
+        await this.memoryService.getMemoriesForInjection(
+          userId,
+          retrievalQuery,
+        );
       memoryTexts = texts;
     }
 

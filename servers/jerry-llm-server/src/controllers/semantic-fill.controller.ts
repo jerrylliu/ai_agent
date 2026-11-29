@@ -13,7 +13,15 @@
  * 只有判定为分批路径、用户确认报价后才调本控制器的 start。
  */
 
-import { Controller, Get, Post, Param, Body, UseGuards, HttpException } from '@nestjs/common';
+import {
+  Controller,
+  Get,
+  Post,
+  Param,
+  Body,
+  UseGuards,
+  HttpException,
+} from '@nestjs/common';
 import { Throttle } from '@nestjs/throttler';
 import { z } from 'zod';
 import { OptionalAuthGuard } from '../auth/optional-auth.guard';
@@ -83,7 +91,11 @@ export class SemanticFillController {
   @Post('start')
   @Throttle(WRITE_THROTTLE)
   startTask(
-    @Body(new ZodValidationPipe(StartSemanticFillSchema, { label: 'StartSemanticFill' }))
+    @Body(
+      new ZodValidationPipe(StartSemanticFillSchema, {
+        label: 'StartSemanticFill',
+      }),
+    )
     body: StartSemanticFillDto,
   ): SemanticFillStartResult {
     logger.info('收到语义填充分批任务创建请求', {
@@ -98,9 +110,15 @@ export class SemanticFillController {
         sheetText: body.sheetText,
         targetColumn: body.targetColumn,
         hintColumns: body.hintColumns,
-        ...(body.targetSheet !== undefined ? { targetSheet: body.targetSheet } : {}),
-        ...(body.referenceSheet !== undefined ? { referenceSheet: body.referenceSheet } : {}),
-        ...(body.documentId !== undefined ? { documentId: body.documentId } : {}),
+        ...(body.targetSheet !== undefined
+          ? { targetSheet: body.targetSheet }
+          : {}),
+        ...(body.referenceSheet !== undefined
+          ? { referenceSheet: body.referenceSheet }
+          : {}),
+        ...(body.documentId !== undefined
+          ? { documentId: body.documentId }
+          : {}),
       });
     } catch (error: unknown) {
       const message = error instanceof Error ? error.message : String(error);
@@ -119,8 +137,12 @@ export class SemanticFillController {
    */
   @Get('status/:taskId')
   getTaskStatus(
-    @Param(new ZodValidationPipe(TaskIdParamSchema, { label: 'SemanticFillTaskId' }))
-    params: { taskId: string },
+    @Param(
+      new ZodValidationPipe(TaskIdParamSchema, { label: 'SemanticFillTaskId' }),
+    )
+    params: {
+      taskId: string;
+    },
   ): TaskStatusResponse {
     const task = this.semanticFillService.getTaskStatus(params.taskId);
     if (!task) {
@@ -136,8 +158,12 @@ export class SemanticFillController {
   @Post('cancel/:taskId')
   @Throttle(WRITE_THROTTLE)
   cancelTask(
-    @Param(new ZodValidationPipe(TaskIdParamSchema, { label: 'SemanticFillTaskId' }))
-    params: { taskId: string },
+    @Param(
+      new ZodValidationPipe(TaskIdParamSchema, { label: 'SemanticFillTaskId' }),
+    )
+    params: {
+      taskId: string;
+    },
   ): CancelResponse {
     const result = this.semanticFillService.cancelTask(params.taskId);
     if (!result.cancelled) {

@@ -156,7 +156,7 @@ const MemorySummaryDialog: React.FC<MemorySummaryDialogProps> = ({ open, onClose
     try {
       const result = await addUserMemory(newMemoryContent, newMemoryCategory, 3);
       if (result.success && result.memory) {
-        setMemories(prev => [...prev, result.memory!]);
+        setMemories(prev => [...prev, result.memory]);
       }
       setNewMemoryContent('');
       setShowAddForm(false);
@@ -188,7 +188,7 @@ const MemorySummaryDialog: React.FC<MemorySummaryDialogProps> = ({ open, onClose
     try {
       const result = await updateUserMemory(id, editContent, editCategory);
       if (result.success && result.memory) {
-        setMemories(prev => prev.map(m => m.id === id ? result.memory! : m));
+        setMemories(prev => prev.map(m => m.id === id ? result.memory : m));
       }
       setEditingId(null);
     } catch (error) {

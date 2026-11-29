@@ -19,6 +19,7 @@ import { AiWritingController } from './controllers/ai-writing.controller.js';
 import { FeishuEventController } from './controllers/feishu-event.controller.js';
 import { MetricsController } from './controllers/metrics.controller.js';
 import { KgGraphController } from './controllers/kg-graph.controller.js';
+import { KgGraphService } from './services/kg-graph.service.js';
 import { SpeechService } from './services/speech.service.js';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { InjectRepository } from '@nestjs/typeorm';
@@ -213,6 +214,8 @@ import { initFeishuChatSessionRepository } from './fundamentals/feishu/feishu-ch
     GeneratedDocumentSchedulerService,
     // KG 离线抽取管道（KG_ENABLED=false 时调度直接 return，零开销）
     KgExtractService,
+    // KG 图谱查询（从 KgGraphController 迁入，分层门禁：Controller 不触碰 Repository）
+    KgGraphService,
     SpeechService,
     HealthService,
   ],

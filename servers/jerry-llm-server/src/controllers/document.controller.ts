@@ -189,7 +189,11 @@ export class DocumentController {
   @Post('table-ops/confirm')
   @Throttle(WRITE_THROTTLE)
   async confirmTableOps(
-    @Body(new ZodValidationPipe(ConfirmTableOpsSchema, { label: 'ConfirmTableOps' }))
+    @Body(
+      new ZodValidationPipe(ConfirmTableOpsSchema, {
+        label: 'ConfirmTableOps',
+      }),
+    )
     body: ConfirmTableOpsDto,
     @Res() res: Response,
   ): Promise<void> {
@@ -915,14 +919,19 @@ export class DocumentController {
   ) {
     try {
       if (!['md', 'txt', 'docx', 'xlsx'].includes(format)) {
-        return res
-          .status(400)
-          .json({ success: false, message: 'format 仅支持 md / txt / docx / xlsx' });
+        return res.status(400).json({
+          success: false,
+          message: 'format 仅支持 md / txt / docx / xlsx',
+        });
       }
 
-      const result = await this.documentService.exportVersion(versionId, format, {
-        withFormulas: withFormulas === '1' || withFormulas === 'true',
-      });
+      const result = await this.documentService.exportVersion(
+        versionId,
+        format,
+        {
+          withFormulas: withFormulas === '1' || withFormulas === 'true',
+        },
+      );
       res.setHeader('Content-Type', result.mimeType);
       const encodedName = encodeURIComponent(result.fileName);
       res.setHeader(

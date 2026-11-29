@@ -584,11 +584,12 @@ const ChatBubble: React.FC<ChatBubbleProps> = ({
       <div className="flex flex-col min-w-0" style={{ maxWidth: '100%' }}>
         {/* 消息气泡容器 */}
         <div className="relative" style={{ maxWidth: '100%' }}>
-          {/* 消息气泡 */}
+          {/* 消息气泡：AI 气泡挂磨砂玻璃类（仅桌面端 CSS 生效，移动端自动回退
+              bg-card 实底）；用户气泡保持主色实底不磨砂 */}
           <div
             className={`rounded-lg p-3 shadow-sm transition-all duration-200 ${message.role === "user"
               ? "bg-primary text-white rounded-tr-none cyberpunk-user-msg"
-              : "bg-card border border-gray-200 dark:border-slate-600 text-gray-900 dark:text-white rounded-tl-none cyberpunk-ai-msg"
+              : "bg-card cyberpunk-msg-frosted border border-gray-200 dark:border-slate-600 text-gray-900 dark:text-white rounded-tl-none cyberpunk-ai-msg"
               }`}
             style={{
               maxWidth: '100%',

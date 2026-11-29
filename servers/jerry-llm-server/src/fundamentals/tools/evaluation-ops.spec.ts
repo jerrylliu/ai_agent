@@ -102,7 +102,9 @@ describe('evaluation-ops 工具', () => {
     it('返回应裁剪到可读字段（不带服务端内部字段）', async () => {
       jest.resetModules();
       const fresh = require('./evaluation-ops');
-      fresh.initEvaluationOps({ getEvaluationStats: jest.fn().mockResolvedValue(buildStats()) });
+      fresh.initEvaluationOps({
+        getEvaluationStats: jest.fn().mockResolvedValue(buildStats()),
+      });
 
       const r = await fresh.executeQueryEvaluationStats({});
       const detail = r.autoEvaluation?.judge.unfaithfulDetails[0];

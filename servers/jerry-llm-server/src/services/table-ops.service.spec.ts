@@ -72,11 +72,15 @@ describe('TableOpsService.confirm - TOCTOU 防护', () => {
         kind: 'fill-source',
         question: '如何填充？',
         baseSheetText: 'Sheet: 表1\n名称,数量a,状态\n椅子,,\n',
-        baseSheetTextHash: hashSheetText('Sheet: 表1\n名称,数量a,状态\n椅子,,\n'),
+        baseSheetTextHash: hashSheetText(
+          'Sheet: 表1\n名称,数量a,状态\n椅子,,\n',
+        ),
         originSheetTextHash: hashSheetText(originText),
         baseOps: [{ type: 'addColumn', header: '状态' }],
       },
-      strategies: [{ type: 'fill-constant', targetColumn: '状态', value: '正常' }],
+      strategies: [
+        { type: 'fill-constant', targetColumn: '状态', value: '正常' },
+      ],
     });
     expect(result.ok).toBe(false);
     expect(result.message).toContain('请重新发起指令');

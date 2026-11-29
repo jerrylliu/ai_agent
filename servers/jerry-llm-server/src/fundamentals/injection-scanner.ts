@@ -62,6 +62,8 @@ const MAX_INFO_FINDINGS = 3;
 /** 把不可见控制字符转成 [U+XXXX] 可见标记，避免证据片段在界面上"看起来什么都没有" */
 function visualizeInvisibleChars(text: string): string {
   return text.replace(
+    // 字符范围特意覆盖零宽字符与双向控制符（界面不可见的注入载体），属有意使用
+    // eslint-disable-next-line no-misleading-character-class
     /[\u200b\u200c\u200d\u2060\ufeff\u202a-\u202e\u2066-\u2069]/g,
     (ch) =>
       `[U+${(ch.codePointAt(0) ?? 0).toString(16).toUpperCase().padStart(4, '0')}]`,

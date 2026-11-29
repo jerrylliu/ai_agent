@@ -27,6 +27,7 @@ import crypto from 'crypto';
 import { z } from 'zod';
 import { logger } from '../logger';
 import { config } from '../config';
+import { assertPublicHttpUrlResolvable } from '../url-guard';
 import { tryParseJsonString } from './tool-param-coerce';
 import {
   isChartImageUrl,
@@ -39,10 +40,7 @@ import {
 import { isDocumentUrl, getCachedDocument } from './generate-document';
 import { buildToolJsonSchema, safeParseToolParams } from './_helpers';
 import type { ToolContext } from './index';
-import {
-  type DeliveryPlan,
-  buildDedupeKey,
-} from '../delivery/delivery-plan';
+import { type DeliveryPlan, buildDedupeKey } from '../delivery/delivery-plan';
 import { persistPendingPlan } from '../delivery/delivery-plan-store';
 
 // ==================== 交付计划限制 ====================
@@ -1133,7 +1131,11 @@ async function sendEmail(
 
       if (!base64) {
         const reason = '附件内容获取失败（URL 无法解析或文件已过期/不存在）';
-        skippedAttachments.push({ filename: attFilename, url: att.url, reason });
+        skippedAttachments.push({
+          filename: attFilename,
+          url: att.url,
+          reason,
+        });
         logger.warn('邮件附件：跳过无法获取内容的附件', {
           module: 'SendNotification',
           filename: attFilename,
@@ -1233,36 +1235,6 @@ async function sendEmail(
 
 // ==================== Webhook 通道 ====================
 
-/**
- * 简单 SSRF 防护：
- *   - 仅允许 https
- *   - 禁止指向常见内网网段（127.*、10.*、192.168.*、172.16~31.*、localhost）
- * 注：完整的 SSRF 防护需要 DNS 解析后再校验，这里仅做基础拦截
- */
-function isWebhookUrlSafe(url: string): { ok: boolean; reason?: string } {
-  let parsed: URL;
-  try {
-    parsed = new URL(url);
-  } catch {
-    return { ok: false, reason: 'URL 格式非法' };
-  }
-  if (parsed.protocol !== 'https:') {
-    return { ok: false, reason: '仅允许 https 协议' };
-  }
-  const host = parsed.hostname.toLowerCase();
-  if (
-    host === 'localhost' ||
-    host.startsWith('127.') ||
-    host.startsWith('10.') ||
-    host.startsWith('192.168.') ||
-    /^172\.(1[6-9]|2[0-9]|3[0-1])\./.test(host) ||
-    host === '0.0.0.0'
-  ) {
-    return { ok: false, reason: '禁止指向内网地址' };
-  }
-  return { ok: true };
-}
-
 /** 发送 webhook（兼容钉钉/企微群机器人） */
 async function sendWebhook(
   params: SendNotificationParams,
@@ -1284,7 +1256,11 @@ async function sendWebhook(
       },
     };
   }
-  const safe = isWebhookUrlSafe(params.webhookUrl);
+  // SSRF 防护：统一走 url-guard（https 白名单 + 私网检测 + DNS 解析后逐 IP 复查）
+  const safe = await assertPublicHttpUrlResolvable(params.webhookUrl, {
+    allowedProtocols: ['https:'],
+    label: 'Webhook',
+  });
   if (!safe.ok) {
     return {
       success: false,

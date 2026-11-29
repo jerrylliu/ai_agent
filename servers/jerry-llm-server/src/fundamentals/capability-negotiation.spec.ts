@@ -334,8 +334,7 @@ describe('Agent 能力协商逻辑（P2）', () => {
         (n) => !searchAgent.toolWhitelist!.includes(n),
       );
       const lastWhitelistIdx = names.reduce(
-        (last, n, idx) =>
-          searchAgent.toolWhitelist!.includes(n) ? idx : last,
+        (last, n, idx) => (searchAgent.toolWhitelist!.includes(n) ? idx : last),
         -1,
       );
       expect(lastWhitelistIdx).toBeLessThan(firstNonWhitelistIdx);

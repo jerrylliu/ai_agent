@@ -52,8 +52,7 @@ export function coerceToolParams(
   const o: Record<string, unknown> = { ...(v as Record<string, unknown>) };
   if (opts.alias) {
     const { from, to } = opts.alias;
-    const toEmpty =
-      o[to] === undefined || o[to] === null || o[to] === '';
+    const toEmpty = o[to] === undefined || o[to] === null || o[to] === '';
     const fromVal = o[from];
     if (toEmpty && typeof fromVal === 'string' && fromVal.trim()) {
       o[to] = fromVal.trim();
@@ -81,9 +80,7 @@ export function coerceContentLikeToString(v: unknown): unknown {
   if (typeof v === 'string') return v;
   if (Array.isArray(v)) {
     return v
-      .map((item) =>
-        typeof item === 'string' ? item : JSON.stringify(item),
-      )
+      .map((item) => (typeof item === 'string' ? item : JSON.stringify(item)))
       .join('\n\n');
   }
   if (typeof v === 'object' && v !== null) {
@@ -127,7 +124,10 @@ function unwrapWrapper(schema: ZodType): ZodType {
 
 /** ZodPipe 的输出端 schema（z.preprocess 包裹的对象形态，统一从 out 端内省） */
 function pipeOutSchema(schema: ZodType): ZodType | null {
-  const holder = schema as unknown as { out?: unknown; def?: { out?: unknown } };
+  const holder = schema as unknown as {
+    out?: unknown;
+    def?: { out?: unknown };
+  };
   const candidate = holder.out ?? holder.def?.out;
   return candidate instanceof ZodType ? candidate : null;
 }
@@ -143,9 +143,8 @@ function objectShape(schema: ZodType): Record<string, ZodType> | null {
 
 /** ZodRecord 的值 schema（zod 4 存在 def.valueType） */
 function recordValueSchema(schema: ZodType): ZodType | null {
-  const valueType = (
-    schema as unknown as { def?: { valueType?: unknown } }
-  ).def?.valueType;
+  const valueType = (schema as unknown as { def?: { valueType?: unknown } }).def
+    ?.valueType;
   return valueType instanceof ZodType ? valueType : null;
 }
 
@@ -184,7 +183,7 @@ function coerceBySchemaNode(
   path: string,
 ): unknown {
   // 解包装饰器后进入实际类型分支；pipe 取输出端（preprocess 的产物应符合 out 形态）
-  let s = unwrapWrapper(schema);
+  const s = unwrapWrapper(schema);
   if (schemaDefType(s) === 'pipe') {
     const out = pipeOutSchema(s);
     if (out) return coerceBySchemaNode(out, value, fixes, path);

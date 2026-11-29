@@ -262,7 +262,8 @@ function withTimeout<T>(
       },
       (error) => {
         clearTimeout(timer);
-        reject(error);
+        // 统一以 Error 类型 reject，满足 prefer-promise-reject-errors
+        reject(error instanceof Error ? error : new Error(String(error)));
       },
     );
   });

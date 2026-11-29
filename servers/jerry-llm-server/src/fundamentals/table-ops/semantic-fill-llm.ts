@@ -11,7 +11,11 @@
  * LLM 只拿"去重值样本/批内行摘要"，不接触全表数据——省 token 且大表不怕。
  */
 
-import { SystemMessage, HumanMessage, type BaseMessage } from '@langchain/core/messages';
+import {
+  SystemMessage,
+  HumanMessage,
+  type BaseMessage,
+} from '@langchain/core/messages';
 import {
   buildModelConfig,
   createRateLimitedLLM,
@@ -49,7 +53,8 @@ let structuredOutputUnavailableModelId: string | null = null;
 
 /** 递归把 JSON 里的 number/boolean 值转为字符串（兜底路径宽松化预处理） */
 function stringifyPrimitives(value: unknown): unknown {
-  if (typeof value === 'number' || typeof value === 'boolean') return String(value);
+  if (typeof value === 'number' || typeof value === 'boolean')
+    return String(value);
   if (Array.isArray(value)) return value.map(stringifyPrimitives);
   if (value && typeof value === 'object') {
     const out: Record<string, unknown> = {};
@@ -71,7 +76,9 @@ async function invokeWithFallback<T extends z.ZodTypeAny>(
 ): Promise<z.infer<T>> {
   const fallbackMessages: BaseMessage[] = [
     ...messages,
-    new HumanMessage('请严格只输出一个 JSON 对象，不要任何解释、markdown 围栏或多余文字。'),
+    new HumanMessage(
+      '请严格只输出一个 JSON 对象，不要任何解释、markdown 围栏或多余文字。',
+    ),
   ];
   const raw = await llm.invoke(fallbackMessages);
   const rawContent: unknown = raw.content;
@@ -97,7 +104,10 @@ async function invokeWithFallback<T extends z.ZodTypeAny>(
   try {
     parsed = JSON.parse(jsonText);
   } catch {
-    logger.error('语义填充兜底路径 JSON.parse 失败', { module, rawLength: rawText.length });
+    logger.error('语义填充兜底路径 JSON.parse 失败', {
+      module,
+      rawLength: rawText.length,
+    });
     throw new Error('AI 返回的格式异常，请重试');
   }
 
@@ -116,9 +126,16 @@ async function invokeWithFallback<T extends z.ZodTypeAny>(
   const normalized = stringifyPrimitives(payloadRaw);
   const result = schema.safeParse(normalized);
   if (!result.success) {
-    const issueDesc = result.error.issues.map((i) => `${i.path.join('.')}: ${i.message}`).join('; ');
-    logger.warn('语义填充兜底路径 zod 校验失败', { module, issues: issueDesc.slice(0, 300) });
-    throw new Error(`AI 返回的填充结果不合法（${issueDesc.slice(0, 120)}），请重试`);
+    const issueDesc = result.error.issues
+      .map((i) => `${i.path.join('.')}: ${i.message}`)
+      .join('; ');
+    logger.warn('语义填充兜底路径 zod 校验失败', {
+      module,
+      issues: issueDesc.slice(0, 300),
+    });
+    throw new Error(
+      `AI 返回的填充结果不合法（${issueDesc.slice(0, 120)}），请重试`,
+    );
   }
   return result.data as z.infer<T>;
 }
@@ -161,7 +178,9 @@ ${stats.distinctCount <= 20 ? '若填充规律非常稳定（依据列取值就�
 
   const messages: BaseMessage[] = [
     new SystemMessage(systemPrompt),
-    new HumanMessage(`去重值清单（共 ${stats.distinctCount} 个）：\n${valueLines}`),
+    new HumanMessage(
+      `去重值清单（共 ${stats.distinctCount} 个）：\n${valueLines}`,
+    ),
   ];
 
   // 主路径。前置能力检查：静态标注不支持 tool_choice 的模型（thinking 模式端点会
@@ -171,10 +190,13 @@ ${stats.distinctCount <= 20 ? '若填充规律非常稳定（依据列取值就�
     structuredOutputUnavailableModelId === modelId ||
     !getModelCapabilities(modelId).supportsToolChoice
   ) {
-    logger.info('当前模型不支持强制结构化输出，语义填充映射推断直接走提示词抽取路径', {
-      module: 'SemanticFillLlm',
-      modelId,
-    });
+    logger.info(
+      '当前模型不支持强制结构化输出，语义填充映射推断直接走提示词抽取路径',
+      {
+        module: 'SemanticFillLlm',
+        modelId,
+      },
+    );
   } else {
     try {
       const structured = llm.withStructuredOutput(MappingInferOutputSchema, {
@@ -186,26 +208,34 @@ ${stats.distinctCount <= 20 ? '若填充规律非常稳定（依据列取值就�
       const msg = err instanceof Error ? err.message : String(err);
       if (/response_format|tool_choice|Thinking mode/i.test(msg)) {
         structuredOutputUnavailableModelId = modelId;
-        logger.warn('当前模型不支持强制结构化输出，语义填充改走提示词抽取路径', {
-          module: 'SemanticFillLlm',
-          modelId,
-          error: msg,
-        });
+        logger.warn(
+          '当前模型不支持强制结构化输出，语义填充改走提示词抽取路径',
+          {
+            module: 'SemanticFillLlm',
+            modelId,
+            error: msg,
+          },
+        );
       } else {
-        logger.warn('语义填充映射推断 withStructuredOutput 失败，降级为提示词抽取路径', {
-          module: 'SemanticFillLlm',
-          error: msg,
-        });
+        logger.warn(
+          '语义填充映射推断 withStructuredOutput 失败，降级为提示词抽取路径',
+          {
+            module: 'SemanticFillLlm',
+            error: msg,
+          },
+        );
       }
     }
   }
 
   // 兜底路径
-  return invokeWithFallback(llm, messages, MappingInferOutputSchema, 'SemanticFillLlm', [
-    'mapping',
-    'items',
-    'pairs',
-  ]);
+  return invokeWithFallback(
+    llm,
+    messages,
+    MappingInferOutputSchema,
+    'SemanticFillLlm',
+    ['mapping', 'items', 'pairs'],
+  );
 }
 
 /**
@@ -250,10 +280,13 @@ ${constraints ? `\n${constraints}\n` : ''}
     structuredOutputUnavailableModelId === modelId ||
     !getModelCapabilities(modelId).supportsToolChoice
   ) {
-    logger.info('当前模型不支持强制结构化输出，语义填充批处理直接走提示词抽取路径', {
-      module: 'SemanticFillLlm',
-      modelId,
-    });
+    logger.info(
+      '当前模型不支持强制结构化输出，语义填充批处理直接走提示词抽取路径',
+      {
+        module: 'SemanticFillLlm',
+        modelId,
+      },
+    );
   } else {
     try {
       const structured = llm.withStructuredOutput(BatchFillOutputSchema, {
@@ -264,25 +297,33 @@ ${constraints ? `\n${constraints}\n` : ''}
       const msg = err instanceof Error ? err.message : String(err);
       if (/response_format|tool_choice|Thinking mode/i.test(msg)) {
         structuredOutputUnavailableModelId = modelId;
-        logger.warn('当前模型不支持强制结构化输出，语义填充批处理改走提示词抽取路径', {
-          module: 'SemanticFillLlm',
-          modelId,
-          error: msg,
-        });
+        logger.warn(
+          '当前模型不支持强制结构化输出，语义填充批处理改走提示词抽取路径',
+          {
+            module: 'SemanticFillLlm',
+            modelId,
+            error: msg,
+          },
+        );
       } else {
-        logger.warn('语义填充批处理 withStructuredOutput 失败，降级为提示词抽取路径', {
-          module: 'SemanticFillLlm',
-          error: msg,
-        });
+        logger.warn(
+          '语义填充批处理 withStructuredOutput 失败，降级为提示词抽取路径',
+          {
+            module: 'SemanticFillLlm',
+            error: msg,
+          },
+        );
       }
     }
   }
 
-  return invokeWithFallback(llm, messages, BatchFillOutputSchema, 'SemanticFillLlm', [
-    'fills',
-    'results',
-    'values',
-  ]);
+  return invokeWithFallback(
+    llm,
+    messages,
+    BatchFillOutputSchema,
+    'SemanticFillLlm',
+    ['fills', 'results', 'values'],
+  );
 }
 
 /** 导出映射条目上限（service 引用，避免跨文件私有常量） */
