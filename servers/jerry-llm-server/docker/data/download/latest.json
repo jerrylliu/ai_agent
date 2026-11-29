@@ -1,11 +1,11 @@
 {
-  "version": "0.1.18",
-  "pub_date": "2026-11-20T00:10:00Z",
-  "notes": "1. 通知交付可靠性重构：邮件/飞书通知改为统一校验后发送，附件缺失自动拦截，杜绝漏图、重复发送\n2. 手机端体验修复：确认弹窗切后台不再丢失，执行结果不再凭空消失\n3. PDF 文档内容纯净：生成的 PDF 不再混入图片和图表代码\n4. 文档版本对比增强：显示真实版本号、差异统计更准确、快速切换不再串数据\n5. 聊天界面修复：异常空图表块不再显示",
+  "version": "0.1.19",
+  "pub_date": "2026-11-29T00:00:00Z",
+  "notes": "1. 桌面端全新交互：左侧窄轨图标栏自动收起/贴边唤出，聊天内容居中显示\n2. 模型设置改为右侧浮岛窄轨，与左侧风格统一（App 端保持原交互）\n3. 欢迎页新增系统状态卡片：实时显示电脑内存/CPU 占用（仅桌面端）\n4. 3D 针雕面板与欢迎语位置优化，视觉更聚焦",
   "platforms": {
     "windows-x86_64": {
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVRcjNPOXNIbmVDZU92c2xFTjYrbTBKcTlScVBlVzhkcGZKdXcyVitMSHVtMVhKOWp2VUJCWGNvNmVqdEpZS20vUEFrVVBDb0x1NmYwRjNMTE5BalZzMHo3S3lkTkFZdWdrPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk1MTAzMjY0CWZpbGU65Lul5aSq5b+G5qC4XzAuMS4xOF94NjQtc2V0dXAuZXhlClRES0hTT3czY2xLRzFvajV0dU5rTDNDY1lkWmdzQnFPMEdvY21WdEttWjcrRHhIdzFvNXdmY2ZkOUl5MjM2ZVhGeVRTM0dkVEgvbHNrT1d3dlhTL0FRPT0K",
-      "url": "https://xn--5-fs8a810ixgul5n.online/download/%E4%BB%A5%E5%A4%AA%E5%BF%86%E6%A0%B8_0.1.18_x64-setup.exe"
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVRcjNPOXNIbmVDZUNsOFRTZHh2azhkYnhoTjFTQm52YndsT2VzSDZDQW44U2k0eXp3S3JibUVzTkljWUNoK1JvM29zaVRUR0ZrOFdUMVZMTDZoamIyZmVvUzFKTEtKU1E0PQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk1OTY0NjY0CWZpbGU65Lul5aSq5b+G5qC4XzAuMS4xOV94NjQtc2V0dXAuZXhlCnZ3NXlhZ0dxWTlzaUVWekRXS205Nk5WTng0NWJOdnJaaHgycE9ybUJYMzhZd3k5Zzd2L2hOYnBRR0creFQwQ1hCcndZNys3ZjNmV09WUk1oQVBSdURBPT0K",
+      "url": "https://xn--5-fs8a810ixgul5n.online/download/%E4%BB%A5%E5%A4%AA%E5%BF%86%E6%A0%B8_0.1.19_x64-setup.exe"
     }
   }
 }
