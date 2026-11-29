@@ -41,3 +41,63 @@ servers/jerry-llm-server/docker/data/download/*.mp4
 
 # Rust/Gradle 构建临时目录（cargo 写 TEMP 产生的杂音文件，整目录忽略）
 .rust-temp/
+
+# ==================== 本地杂项（不入库） ====================
+
+# 构建缓存/编译产物
+*.tsbuildinfo
+clients/jerry-ai-app/vite.config.js
+clients/jerry-ai-app/vite.config.d.ts
+clients/jerry-ai-app/eslint.config.js
+
+# 日志与排查临时文件
+*.log
+apk-check/
+server-apk-check.*
+
+# Trae IDE 工作区数据
+.trae/
+.trae-html-share-packages/
+
+# 个人文档（面试题库/指南/设计稿/logo 素材等，仅本地保留）
+interview/
+INTERVIEW_QUESTIONS.md
+MONITORING.md
+servers_doc_fetch.json
+human-eval-worksheet.html
+lark-auth-qrcode.png
+verify-*.png
+debug-*.md
+360面试文档.md
+AI辅助模块解剖方法论.md
+AI工程面试题库.md
+AI辅助模块解剖方法论.md
+Agent与RAG手撕题逐行注释.md
+EnterpriseRAG-Bench接入方案.md
+RAG指标提升总结.md
+RAG评测体系总结.md
+harness工程化面试问答.md
+vivo面试题库.md
+比亚迪面试.md
+航天面试题.md
+不流畅.md
+以太忆核新人阅读指南.md
+以太忆核项目用户运行指南.docx
+以太忆核项目用户运行指南.pdf
+合同管理-领域模型设计.md
+合同管理系统-架构设计文档.md
+富文本编辑器方案.md
+富文本编辑器方案-jerry适配版.md
+异世经纬.md
+新logo1_校正-参考线核验.png
+新logo1_校正.png
+架构与流程图.md
+测试评估.md
+离线生存模式方案.md
+视频分镜脚本.md
+里约合同方案.md
+项目亮点速览.md
+项目技术架构与分析文档.docx
+项目技术架构与分析文档.md
+项目技术架构与分析文档.pdf
+项目技术架构与分析文档aa.md
