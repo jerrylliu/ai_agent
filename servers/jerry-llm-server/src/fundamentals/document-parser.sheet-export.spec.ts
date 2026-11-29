@@ -5,7 +5,13 @@
  * 多 sheet 拆分 / CSV 引号转义 / 散行兜底 / sheet 名清洗去重 / 空数据防护
  */
 import * as XLSX from 'xlsx';
-import { sheetTextToXlsx, detectTotalRowIndexes, buildSheetBlockText } from './document-parser';
+import {
+  sheetTextToXlsx,
+  detectTotalRowIndexes,
+  buildSheetBlockText,
+  coerceNumericCell,
+  hasOutOfBoundsRef,
+} from './document-parser';
 
 /** 读取生成的 xlsx buffer 并转回 AOA（行数组），便于断言 */
 function readBack(buffer: Buffer): Record<string, string[][]> {
@@ -16,7 +22,7 @@ function readBack(buffer: Buffer): Record<string, string[][]> {
       header: 1,
       raw: false,
       defval: '',
-    }) as string[][];
+    });
   }
   return result;
 }
@@ -117,6 +123,151 @@ describe('sheetTextToXlsx', () => {
     expect(sheetTextToXlsx('Sheet: 只有标题\n\n\n')).toBeNull();
     expect(sheetTextToXlsx('普通文本没有逗号\n第二行')).not.toBeNull(); // 单列数据视为有效
   });
+
+  // ==================== 数值化与行内公式（2026-11-29 测试 2.2 事故回归） ====================
+
+  it('纯数字 CSV 单元格数值化（文本型数字让 SUM/联动失效），百分比/月份/编号/手机号保持文本', () => {
+    expect(coerceNumericCell('120000')).toBe(120000);
+    expect(coerceNumericCell('-3.14')).toBe(-3.14);
+    expect(coerceNumericCell('0.5')).toBe(0.5);
+    expect(coerceNumericCell(' 42 ')).toBe(42);
+    expect(coerceNumericCell('99999999999')).toBe(99999999999); // 11 位整（显示不进科学计数法）
+    // 保持文本的边界
+    expect(coerceNumericCell('26.67%')).toBe('26.67%');
+    expect(coerceNumericCell('1月')).toBe('1月');
+    expect(coerceNumericCell('007')).toBe('007'); // 前导零编号
+    expect(coerceNumericCell('-007')).toBe('-007');
+    expect(coerceNumericCell('13812345678')).toBe('13812345678'); // 手机号保持编号语义
+    expect(coerceNumericCell('')).toBe('');
+    expect(coerceNumericCell('100000000000')).toBe('100000000000'); // 12 位起 Excel 显示科学计数法
+    expect(coerceNumericCell('12345678901234567890')).toBe(
+      '12345678901234567890',
+    );
+  });
+
+  it('导出时数据行数值化生效（表头/文本列不受影响）', () => {
+    const text = 'Sheet: 数值\n月份,销售额\n1月,120000\n2月,150000';
+    const wb = XLSX.read(sheetTextToXlsx(text)!, { type: 'buffer' });
+    const ws = wb.Sheets['数值'] as XLSX.WorkSheet;
+    expect((ws['B2'] as XLSX.CellObject).t).toBe('n');
+    expect((ws['B2'] as XLSX.CellObject).v).toBe(120000);
+    expect((ws['A2'] as XLSX.CellObject).t).toBe('s');
+    expect((ws['A1'] as XLSX.CellObject).t).toBe('s'); // 表头不动
+  });
+
+  it('withFormulas：行内 = 公式写成真实公式；=false 保持文本', () => {
+    const text = 'Sheet: t\na,b\n=B2/2,普通\n合计,=SUM(B2:B3)';
+    // =false：'=xx' 是用户手打文本，不静默变公式
+    const plain = XLSX.read(sheetTextToXlsx(text, { withFormulas: false })!, {
+      type: 'buffer',
+    });
+    expect((plain.Sheets['t']['A2'] as XLSX.CellObject).v).toBe('=B2/2');
+
+    // =true：写成公式（f 不带等号），合计行同时生效
+    const wb = XLSX.read(sheetTextToXlsx(text, { withFormulas: true })!, {
+      type: 'buffer',
+    });
+    const ws = wb.Sheets['t'] as XLSX.WorkSheet;
+    expect((ws['A2'] as XLSX.CellObject).f).toBe('B2/2');
+    expect((ws['B3'] as XLSX.CellObject).f).toBe('SUM(B2:B3)');
+  });
+
+  it('withFormulas 安全防护：越界引用与危险函数保持文本不写成公式（R2/R3）', () => {
+    const text = [
+      'Sheet: t',
+      'a,b,c',
+      // 夹具说明：WEBSERVICE 等带字符串参数的函数在 CSV 里需整格引号包裹，
+      // 此处选不含引号的 INDIRECT 作端到端代表；黑名单其余函数由
+      // DANGEROUS_FORMULA_RE 单条正则统一覆盖（正则不区分具体函数）
+      '=SUM(B2:B9),=INDIRECT(B2),=B2*2',
+    ].join('\n');
+    const wb = XLSX.read(sheetTextToXlsx(text, { withFormulas: true })!, {
+      type: 'buffer',
+    });
+    const ws = wb.Sheets['t'] as XLSX.WorkSheet;
+    // B9 越界（本表只有 2 行）→ 保持文本：模型错误可见、可重问，而非 #REF!
+    expect((ws['A2'] as XLSX.CellObject).f).toBeUndefined();
+    expect((ws['A2'] as XLSX.CellObject).v).toBe('=SUM(B2:B9)');
+    // 外部引用类函数（提示注入面）→ 保持文本
+    expect((ws['B2'] as XLSX.CellObject).f).toBeUndefined();
+    expect((ws['B2'] as XLSX.CellObject).v).toBe('=INDIRECT(B2)'); // 合法引用 → 正常写公式
+    expect((ws['C2'] as XLSX.CellObject).f).toBe('B2*2');
+  });
+
+  it('LOG10 等含数字函数名不被误判为越界引用（R2 假阳性防护）', () => {
+    const text = 'Sheet: t\na,b\n=LOG10(B2),x';
+    const wb = XLSX.read(sheetTextToXlsx(text, { withFormulas: true })!, {
+      type: 'buffer',
+    });
+    expect((wb.Sheets['t']['A2'] as XLSX.CellObject).f).toBe('LOG10(B2)');
+  });
+
+  it('hasOutOfBoundsRef：同表越界判真、合法/跨表/引号内字样判假（纯函数）', () => {
+    // 合法（行 ≤5、列 ≤2）
+    expect(hasOutOfBoundsRef('SUM(B2:B4)', 5, 2)).toBe(false);
+    expect(hasOutOfBoundsRef('B2/$B$5', 5, 2)).toBe(false);
+    // 行越界 / 列越界
+    expect(hasOutOfBoundsRef('SUM(B2:B9)', 5, 2)).toBe(true);
+    expect(hasOutOfBoundsRef('D2*2', 5, 2)).toBe(true);
+    // 跨表引用（! 前缀）与引号内 sheet 名字样不参与校验
+    expect(hasOutOfBoundsRef("'明细表'!C2*A1", 5, 2)).toBe(false);
+    // LOG10 函数名不误判为 LOG 列引用
+    expect(hasOutOfBoundsRef('LOG10(B2)', 5, 2)).toBe(false);
+  });
+
+  it('数值化后 LookupFill 的键匹配与空格判断对 number 单元格容错', () => {
+    const text = [
+      'Sheet: 明细表',
+      '月份,产品,销售额',
+      '1月,产品A,120000',
+      '',
+      'Sheet: 汇总表',
+      'LookupFill: 销售额|产品|明细表|产品|销售额',
+      '产品,销售额',
+      '产品A,',
+    ].join('\n');
+    const wb = XLSX.read(sheetTextToXlsx(text, { withFormulas: true })!, {
+      type: 'buffer',
+    });
+    const summary = wb.Sheets['汇总表'] as XLSX.WorkSheet;
+    // 目标格为空 + 键列（文本）匹配 → 公式写入，缓存值来自数值化后的源表
+    const b2 = summary['B2'] as XLSX.CellObject;
+    expect(b2.f).toContain('INDEX');
+    expect(b2.v).toBe(120000);
+  });
+
+  it('R5：括号不平衡的截断公式保持文本，不写入非法 <f>（Excel 修复对话框回归）', () => {
+    // 模型未用引号包裹含逗号公式时，parseCsvLine 会把它切成多格，
+    // 首段 "SUMIF(明细表!$B$2:$B$4" 括号不平衡——必须保持文本
+    const text = 'Sheet: 汇总\n产品,销售额\n产品A,=SUMIF(明细表!$B$2:$B$4';
+    const wb = XLSX.read(sheetTextToXlsx(text, { withFormulas: true })!, {
+      type: 'buffer',
+    });
+    const ws = wb.Sheets['汇总'] as XLSX.WorkSheet;
+    const b2 = ws['B2'] as XLSX.CellObject;
+    expect(b2.f).toBeUndefined();
+    expect(b2.v).toBe('=SUMIF(明细表!$B$2:$B$4');
+  });
+
+  it('含逗号的公式用双引号包裹时正确解析为单格并写成公式', () => {
+    const text = [
+      'Sheet: 明细表',
+      '月份,产品,销售额',
+      '1月,产品A,120000',
+      '',
+      'Sheet: 汇总表',
+      '产品,销售额',
+      '产品A,"=SUMIF(明细表!$B$2:$B$4,$A2,明细表!$C$2:$C$4)"',
+    ].join('\n');
+    const wb = XLSX.read(sheetTextToXlsx(text, { withFormulas: true })!, {
+      type: 'buffer',
+    });
+    const ws = wb.Sheets['汇总表'] as XLSX.WorkSheet;
+    const b2 = ws['B2'] as XLSX.CellObject;
+    expect(b2.f).toBe('SUMIF(明细表!$B$2:$B$4,$A2,明细表!$C$2:$C$4)');
+    // 逗号没有错切成多列：B 行仍只有 2 列
+    expect(ws['!ref']).toBe('A1:B2');
+  });
 });
 
 // ==================== 汇总行自动检测（上传时保守识别） ====================
@@ -134,7 +285,9 @@ describe('TotalRow 上传检测与 buildSheetBlockText', () => {
   });
 
   it('detectTotalRowIndexes：表头未识别时从第 2 行扫起；标签须整格命中', () => {
-    expect(detectTotalRowIndexes('名称,金额\na,100\n合计,200', null)).toEqual([3]);
+    expect(detectTotalRowIndexes('名称,金额\na,100\n合计,200', null)).toEqual([
+      3,
+    ]);
     // "合计（含税）"整格不等于标签词 → 不命中；"总计:"（标签词+冒号）→ 命中
     const strict = ['名称,金额', '合计（含税）,100', '总计:,200'].join('\n');
     expect(detectTotalRowIndexes(strict, null)).toEqual([3]);
@@ -143,7 +296,15 @@ describe('TotalRow 上传检测与 buildSheetBlockText', () => {
   it('buildSheetBlockText：两项识别同时命中时按 HeaderRow → TotalRow 顺序落指令', () => {
     const csv = ['销售汇总报告,', '产品,数量', 'a,1', '总计,1'].join('\n');
     expect(buildSheetBlockText('汇总', csv)).toBe(
-      ['Sheet: 汇总', 'HeaderRow: 2', 'TotalRow: 4', '销售汇总报告,', '产品,数量', 'a,1', '总计,1'].join('\n'),
+      [
+        'Sheet: 汇总',
+        'HeaderRow: 2',
+        'TotalRow: 4',
+        '销售汇总报告,',
+        '产品,数量',
+        'a,1',
+        '总计,1',
+      ].join('\n'),
     );
   });
 

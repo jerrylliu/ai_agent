@@ -801,6 +801,159 @@ function buildSpacedInvokeBlock(
   return text + CLOSE_SPACED + 'invoke>';
 }
 
+// ==================== <tool_use> JSON 方言（2026-11-29 生产泄漏回归） ====================
+// deepseek-v4-flash 生成 Excel 时把 generate_document 写成
+// <tool_use>{"name":"...","arguments":{...}}</tool_use>：旧版不识别该方言，
+// 协议文本漏进回答、工具从未执行、docIntents 未登记 → Excel 静默丢失。
+
+const DOC_TOOLS = ['generate_document', 'search_web'];
+
+/** 组装 <tool_use> JSON 方言块（nameAttr 为标签属性形态的工具名，可选） */
+function buildToolUseBlock(json: string, nameAttr?: string): string {
+  return (
+    bare('tool_use', nameAttr ? 'name="' + nameAttr + '"' : undefined) +
+    json +
+    bareClose('tool_use')
+  );
+}
+
+describe('tool_use JSON 方言：检测 / 解析 / 流式抑制', () => {
+  it('检测层：<tool_use> 标签能被识别', () => {
+    expect(
+      containsRawToolCallFormat(
+        buildToolUseBlock('{"name":"search_web","arguments":{}}'),
+      ),
+    ).toBe(true);
+    expect(containsRawToolCallFormat(bare('tool_use'))).toBe(true);
+    expect(containsRawToolCallFormat(bareClose('tool_use'))).toBe(true);
+  });
+
+  it('解析层：name + arguments 对象（本次泄漏形态）', () => {
+    const text = buildToolUseBlock(
+      '{"name":"generate_document","arguments":{"title":"销售报表","format":"xlsx"}}',
+    );
+    expect(parseDSMLToolCalls(text, DOC_TOOLS)).toEqual([
+      {
+        name: 'generate_document',
+        args: { title: '销售报表', format: 'xlsx' },
+      },
+    ]);
+  });
+
+  it('解析层：tool/parameters 键别名', () => {
+    const text = buildToolUseBlock(
+      '{"tool":"search_web","parameters":{"query":"别名键"}}',
+    );
+    expect(parseDSMLToolCalls(text, DOC_TOOLS)).toEqual([
+      { name: 'search_web', args: { query: '别名键' } },
+    ]);
+  });
+
+  it('解析层：name 属性 + 裸参数体', () => {
+    const text = buildToolUseBlock(
+      '{"title":"季度报告","format":"docx"}',
+      'generate_document',
+    );
+    expect(parseDSMLToolCalls(text, DOC_TOOLS)).toEqual([
+      {
+        name: 'generate_document',
+        args: { title: '季度报告', format: 'docx' },
+      },
+    ]);
+  });
+
+  it('解析层：arguments 序列化为 JSON 字符串', () => {
+    const text = buildToolUseBlock(
+      '{"name":"search_web","arguments":"{\\"query\\":\\"字符串参数\\"}"}',
+    );
+    expect(parseDSMLToolCalls(text, DOC_TOOLS)).toEqual([
+      { name: 'search_web', args: { query: '字符串参数' } },
+    ]);
+  });
+
+  it('解析层：JSON 在 markdown 围栏内、块体带杂文本', () => {
+    const text =
+      buildToolUseBlock(
+        '```json\n{"name":"generate_document","arguments":{"title":"围栏"}}\n```',
+      ) + '部分模型会在块内外加说明文字';
+    expect(parseDSMLToolCalls(text, DOC_TOOLS)).toEqual([
+      { name: 'generate_document', args: { title: '围栏' } },
+    ]);
+  });
+
+  it('解析层：幻觉工具名被跳过', () => {
+    const text = buildToolUseBlock(
+      '{"name":"nonexistent_tool","arguments":{"x":1}}',
+    );
+    expect(parseDSMLToolCalls(text, DOC_TOOLS)).toEqual([]);
+  });
+
+  it('解析层：非法 JSON 与无 JSON 的块体返回空（不误报）', () => {
+    expect(
+      parseDSMLToolCalls(buildToolUseBlock('这不是 JSON'), DOC_TOOLS),
+    ).toEqual([]);
+    expect(
+      parseDSMLToolCalls(buildToolUseBlock('{"name":残缺'), DOC_TOOLS),
+    ).toEqual([]);
+  });
+
+  it('解析层：tool_use 块与 invoke XML 块并存时不重复登记', () => {
+    const text =
+      buildToolUseBlock(
+        '{"name":"generate_document","arguments":{"title":"并存"}}',
+      ) + buildBareBlock(null, 'search_web', { query: '并存' });
+    const calls = parseDSMLToolCalls(text, DOC_TOOLS);
+    expect(calls).toHaveLength(2);
+    // invoke 通道先于 tool_use 通道扫描全文，顺序为 invoke 在前
+    expect(calls[0]).toEqual({ name: 'search_web', args: { query: '并存' } });
+    expect(calls[1]).toEqual({
+      name: 'generate_document',
+      args: { title: '并存' },
+    });
+  });
+
+  it('流式：整块抑制、任意切分一致、捕获可解析执行（本次事故形态）', () => {
+    // 说明：expectInvariant 内部固定用 AVAILABLE_TOOLS 校验（不含 generate_document），
+    // 此处手动断言以沿用事故的真实工具名
+    const json =
+      '{"name":"generate_document","arguments":{"title":"销售报表","format":"xlsx"}}';
+    const before = '好的，我来为你生成 Excel：\n\n';
+    const after = '\n\n生成中，请稍候。';
+    const input = before + buildToolUseBlock(json) + after;
+    const whole = new StreamingDsmlSuppressor();
+    expect(runStream(whole, [input])).toBe(before + after);
+    for (const size of [1, 2, 3, 5, 7, 13]) {
+      const s = new StreamingDsmlSuppressor();
+      expect(runStream(s, splitEvery(input, size))).toBe(before + after);
+      expect(s.getCaptured()).toBe(whole.getCaptured());
+    }
+    expect(parseDSMLToolCalls(whole.getCaptured(), DOC_TOOLS)).toEqual([
+      {
+        name: 'generate_document',
+        args: { title: '销售报表', format: 'xlsx' },
+      },
+    ]);
+  });
+
+  it('流式：未闭合 tool_use 抑制到流结束，不泄漏协议文本', () => {
+    const input = '正文' + bare('tool_use') + '{"name":"generate_document"';
+    expectInvariant(input, '正文', []);
+  });
+
+  it('普通文本零误吞回归不受影响', () => {
+    const texts = [
+      bare('tool') + ' 是普通词',
+      bare('toolu') + ' 不是 tool_use',
+      'JSON 示例 {"name":"x"} 无标签包裹不拦截',
+    ];
+    for (const text of texts) {
+      const s = new StreamingDsmlSuppressor();
+      expect(runStream(s, [text])).toBe(text);
+      expect(s.hasCaptured()).toBe(false);
+    }
+  });
+});
+
 describe('P0 空白容错：装饰前缀与标签名之间的空格（线上泄漏变体）', () => {
   it('检测层：<｜｜DSML｜｜ calls> 形态能被识别', () => {
     expect(containsRawToolCallFormat(OPEN_SPACED + 'calls>')).toBe(true);

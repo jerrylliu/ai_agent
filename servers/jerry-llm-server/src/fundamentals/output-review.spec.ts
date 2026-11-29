@@ -62,14 +62,18 @@ describe('output-review 模块', () => {
    */
   function setup(): {
     mod: OutputReviewModule;
-    config: { outputReview: { enabled: boolean; model: string; timeoutMs: number } };
+    config: {
+      outputReview: { enabled: boolean; model: string; timeoutMs: number };
+    };
     logger: { info: jest.Mock; warn: jest.Mock; error: jest.Mock };
     parseLlmJson: jest.Mock;
   } {
     jest.resetModules();
     const mod = require('./output-review') as OutputReviewModule;
     const { config } = require('./config') as {
-      config: { outputReview: { enabled: boolean; model: string; timeoutMs: number } };
+      config: {
+        outputReview: { enabled: boolean; model: string; timeoutMs: number };
+      };
     };
     const { logger } = require('./logger') as {
       logger: { info: jest.Mock; warn: jest.Mock; error: jest.Mock };
@@ -138,12 +142,17 @@ describe('output-review 模块', () => {
       const { mod, parseLlmJson } = setup();
       const fake = makeFakeLLM('{"pass": true, "reason": ""}');
       createLLMMock.mockReturnValue(fake);
-      parseLlmJson.mockReturnValue({ success: true, data: { pass: true, reason: '' } });
+      parseLlmJson.mockReturnValue({
+        success: true,
+        data: { pass: true, reason: '' },
+      });
 
       await mod.reviewFinalAnswer({ question: 'q', answer: 'a' });
 
       // 判定口径在 system prompt（invoke 消息数组的第 0 条），而非 user prompt
-      const invokeArg = fake.invoke.mock.calls[0][0] as Array<{ content: string }>;
+      const invokeArg = fake.invoke.mock.calls[0][0] as Array<{
+        content: string;
+      }>;
       expect(invokeArg[0].content).toContain('拿不准就通过');
     });
 
@@ -151,7 +160,10 @@ describe('output-review 模块', () => {
       const { mod, parseLlmJson } = setup();
       const fake = makeFakeLLM('{"pass": true, "reason": ""}');
       createLLMMock.mockReturnValue(fake);
-      parseLlmJson.mockReturnValue({ success: true, data: { pass: true, reason: '' } });
+      parseLlmJson.mockReturnValue({
+        success: true,
+        data: { pass: true, reason: '' },
+      });
 
       const r = await mod.reviewFinalAnswer({ question: 'q', answer: 'a' });
 
@@ -234,14 +246,20 @@ describe('output-review 模块', () => {
       const { mod, parseLlmJson } = setup();
       const fake = makeFakeLLM('{"pass": true, "reason": ""}');
       createLLMMock.mockReturnValue(fake);
-      parseLlmJson.mockReturnValue({ success: true, data: { pass: true, reason: '' } });
+      parseLlmJson.mockReturnValue({
+        success: true,
+        data: { pass: true, reason: '' },
+      });
 
       // 20013 字符（远超 ANSWER_MAX_CHARS=6000），中段独特标记落在被丢弃的
       // [4800, 18813) 区间内（head=80%*6000=4800，tail=最后 1200 字符）
-      const longAnswer = 'a'.repeat(10000) + 'MIDDLE_MARKER' + 'b'.repeat(10000);
+      const longAnswer =
+        'a'.repeat(10000) + 'MIDDLE_MARKER' + 'b'.repeat(10000);
       await mod.reviewFinalAnswer({ question: 'q', answer: longAnswer });
 
-      const invokeArg = fake.invoke.mock.calls[0][0] as Array<{ content: string }>;
+      const invokeArg = fake.invoke.mock.calls[0][0] as Array<{
+        content: string;
+      }>;
       const userText = invokeArg[1].content;
       expect(userText).toContain('省略');
       expect(userText).not.toContain('MIDDLE_MARKER');
@@ -251,12 +269,17 @@ describe('output-review 模块', () => {
       const { mod, parseLlmJson } = setup();
       const fake = makeFakeLLM('{"pass": true, "reason": ""}');
       createLLMMock.mockReturnValue(fake);
-      parseLlmJson.mockReturnValue({ success: true, data: { pass: true, reason: '' } });
+      parseLlmJson.mockReturnValue({
+        success: true,
+        data: { pass: true, reason: '' },
+      });
 
       const contexts = Array.from({ length: 15 }, (_, i) => `ctx-${i}`);
       await mod.reviewFinalAnswer({ question: 'q', answer: 'a', contexts });
 
-      const invokeArg = fake.invoke.mock.calls[0][0] as Array<{ content: string }>;
+      const invokeArg = fake.invoke.mock.calls[0][0] as Array<{
+        content: string;
+      }>;
       const userText = invokeArg[1].content;
       expect(userText).toContain('ctx-11');
       expect(userText).not.toContain('ctx-12');
@@ -290,9 +313,9 @@ describe('output-review 模块', () => {
   describe('extractPreservedAssetBlocks', () => {
     it('无资产时返回空字符串', () => {
       const { mod } = setup();
-      expect(mod.extractPreservedAssetBlocks('纯文字回答，没有任何资产。')).toBe(
-        '',
-      );
+      expect(
+        mod.extractPreservedAssetBlocks('纯文字回答，没有任何资产。'),
+      ).toBe('');
     });
 
     it('应提取 echarts 围栏块并保留完整 JSON', () => {
@@ -495,7 +518,10 @@ describe('output-review 模块', () => {
       const { mod } = setup();
       expect(mod.dedupeSalvagedAssetBlocks('', '')).toBe('');
       expect(
-        mod.dedupeSalvagedAssetBlocks('', '```echarts\n' + CHART_A + '\n```\n\n'),
+        mod.dedupeSalvagedAssetBlocks(
+          '',
+          '```echarts\n' + CHART_A + '\n```\n\n',
+        ),
       ).toBe('```echarts\n' + CHART_A + '\n```\n\n');
     });
 
@@ -545,7 +571,14 @@ describe('output-review 模块', () => {
     it('同批次内两份相同块只保留一份（签名随保留回写）', () => {
       const { mod } = setup();
       const chart = '```echarts\n' + CHART_A + '\n```';
-      const salvaged = chart + '\n\n' + chart + '\n\n' + '```echarts\n' + CHART_B + '\n```\n\n';
+      const salvaged =
+        chart +
+        '\n\n' +
+        chart +
+        '\n\n' +
+        '```echarts\n' +
+        CHART_B +
+        '\n```\n\n';
       const result = mod.dedupeSalvagedAssetBlocks('', salvaged);
       expect(result.match(/成都天气/g)?.length ?? 0).toBe(1);
       expect(result).toContain('上海天气');

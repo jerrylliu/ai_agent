@@ -55,6 +55,7 @@ import {
   sendSessionAction,
   sendContent,
   sendFileCard,
+  sendDocumentFailed,
   sendCitations,
   sendContentReset,
   sendReviewResult,
@@ -216,6 +217,8 @@ import {
 import { stripMarkdownImages } from './feishu/feishu-markdown-image.js';
 import { SemanticDedupTracker } from './semantic-dedup.js';
 import { SearchResultDedupTracker } from './search-result-dedup.js';
+// 延迟落盘的文档正文整理（剥离服务端注入资产、保留用户图片，纯函数便于单测）
+import { buildDocumentBody, extractDocumentBody } from './doc-body.js';
 
 /**
  * ========================================================================
@@ -381,7 +384,7 @@ async function getSessionAssets(
   }
   if (entry.fileCards.length > 0) {
     parts.push(
-      '文档（PDF/Word/HTML）：\n' +
+      '文档（PDF/Word/Excel/HTML）：\n' +
         entry.fileCards
           .map(
             (f, i) =>
@@ -1101,7 +1104,10 @@ async function runOutputReviewPipeline(params: {
       if (salvaged) {
         // 内容级去重：剔除与已有保全资产同数据/同内容的块（精确/语义去重拦不住
         // 的"同数据换措辞再生成"在此兜底），防止前端出现两份相同的图
-        const freshBlocks = dedupeSalvagedAssetBlocks(preservedAssets, salvaged);
+        const freshBlocks = dedupeSalvagedAssetBlocks(
+          preservedAssets,
+          salvaged,
+        );
         if (freshBlocks) {
           preservedAssets = preservedAssets
             ? freshBlocks + '\n\n' + preservedAssets
@@ -1798,11 +1804,16 @@ ${toolList}
   }
 
   if (availableTools.includes('generate_document')) {
-    prompt += `\n\n文档生成规则（PDF / Word / HTML / Markdown）：
-- 当用户要求"生成 PDF/Word/docx/HTML/Markdown/md 文档"、"导出为文件"、"做一份报告/手册"等场景时，调用 generate_document
-- 调用时只传 title（文档标题）和 format（'pdf' / 'docx' / 'html' / 'md' 四选一），**不要把正文塞进 content 参数**
-- 文档正文直接写在你的回复正文里（Markdown 格式：用 # 表示标题、- 表示列表、**xx** 加粗、\`\`\` 代码块、> 引用），系统会在你回复结束后自动取用回复正文生成文件并推送文件卡片
+    prompt += `\n\n文档生成规则（PDF / Word / Excel / HTML / Markdown）：
+- 当用户要求"生成 PDF/Word/docx/HTML/Markdown/md 文档/Excel 表格/xlsx"、"导出为文件"、"做一份报告/手册"等场景时，调用 generate_document
+- 调用时只传 title（文档标题）和 format（'pdf' / 'docx' / 'html' / 'md' / 'xlsx' 五选一），**不要把正文塞进 content 参数**
+- 文档正文必须用显式标记包裹：正文第一行单独写 <!--doc-body-->，最后一行单独写 <!--/doc-body-->。只有两个标记之间的内容会写进文件；标记之外的内容是给用户看的聊天说明，不会进入文件（所以"文件已生成"这类话要写在标记外）
+- 标记内使用标准 Markdown（# 标题、- 列表、**加粗**、表格、> 引用）；插图用**独立一行**的 ![图片说明](https://...) 语法，系统会下载图片并嵌入文件
+- 标记内不要放 \`\`\`echarts / \`\`\`mermaid 代码块（这类交互图表只用于聊天展示，不会进入文件）
 - 用户未指定格式时，默认选 pdf（最通用、可直接打印）；要求"可编辑"时选 docx；只在网页查看选 html；用户明确要"Markdown / md / 源文件"时选 md
+- 【Excel 专用】用户要求生成 Excel/xlsx/表格文件时 format 选 'xlsx'，此时标记内的正文**不能**写普通叙述性 Markdown，必须按 sheet 结构化文本编写：每个工作表以 \`Sheet: 工作表名\` 标题行开头，随后每行一条 CSV 数据（第一行是表头，单元格用逗号分隔，含逗号的单元格用双引号包裹），多个工作表之间用空行分隔。示例：\n  Sheet: 销售明细\n  月份,产品,销售额\n  1月,产品A,12000\n  1月,产品B,8500
+- 【Excel 关联汇总】当多个工作表存在引用关系（如汇总表按产品引用明细表的销售额），**不要**把汇总值直接写成死数：汇总表的引用列留空（逗号间什么都不写），并在该工作表数据区之前单独写指令行 \`LookupFill: 本表引用列名|本表键列名|来源工作表名|来源键列名|来源值列名\`，如 \`LookupFill: 销售额|产品|明细表|产品|销售额\`——系统会自动写成 INDEX/MATCH 公式，用户改明细数字时汇总会联动更新
+- 【Excel 行内公式】同一工作表内的合计/占比/同比等计算，值直接以 = 开头写真实 Excel 公式（如合计行销售额写 \`合计,=SUM(B2:B4),=SUM(C2:C4)\`，占比列写 \`产品A,,=B2/$B$5\`），引用按最终 Excel 地址（默认首行是表头第 1 行，数据从第 2 行起；若写了 HeaderRow/TotalRow 指令行，指令不占数据行号需自行换算）。写成公式后用户改任何数字，合计与占比都会自动重算。**注意：公式里含逗号时（如 SUMIF 条件、多参数函数），整个单元格必须用双引号包裹**，否则逗号会被当成 CSV 分隔符把公式切断——正确写法：\`"=SUMIF(明细表!$B$2:$B$4,$A2,明细表!$C$2:$C$4)"\`。公式只使用基础函数（SUM/AVERAGE/MIN/MAX/ROUND/IF/INDEX/MATCH/COUNT 等），**禁止** WEBSERVICE/HYPERLINK/INDIRECT 等外部引用类函数，引用必须落在本表实际数据范围内（引用越界或危险函数会被系统拒绝写公式）
 - 只有在"要生成的文档内容与回复正文不一致"时，才通过 content 参数显式传入正文；此时工具会立即生成文件并返回 fileUrl
 - 工具返回 fileUrl 字段（内部协议 fc://document/xxx），如果用户要求邮件发送，把 fileUrl 直接填入 send_notification.attachments[].url 即可。示例：先 generate_document({title:"周报",format:"pdf"}) 并把周报正文写在回复里，工具返回文件卡片后再 send_notification({channel:"email", title:"本周周报", content:"详见附件", recipients:["x@x.com"], attachments:[{filename:"周报.pdf", url: fileUrl}]})
 - 不要把整段 Markdown 内容塞进 send_notification.content 当邮件正文——文档必须作为附件发送`;
@@ -3856,74 +3867,106 @@ async function promptWithFunctionCalling(
             // 此时落盘会生成半截文档入库（生产案例 2026-11-19 取消路径成果保全审查发现）。
             // 文档意图保留在 docIntents 中被丢弃（splice 在 else 分支），绝不半截入库
             if (dsmlStreamCancelled || (isCancelled && isCancelled())) {
-              logger.warn('延迟文档：客户端已断开，放弃落盘（避免半截文档入库）', {
-                module: 'PromptService',
-                intentCount: docIntents.length,
-                titles: docIntents.map((i) => i.title),
-              });
+              logger.warn(
+                '延迟文档：客户端已断开，放弃落盘（避免半截文档入库）',
+                {
+                  module: 'PromptService',
+                  intentCount: docIntents.length,
+                  titles: docIntents.map((i) => i.title),
+                },
+              );
               docIntents.length = 0;
             } else {
-            // 资产剥离：fcFullResponse 开头注入了图片 Markdown/echarts/mermaid 资产块，
-            // 且 AI 正文也可能复述这些块。直接落盘会把整个回复塞进 PDF
-            // （2026-11-19 生产案例：PDF 里混入 2 张春天图与图表 JSON）。
-            // 剥离规则：整段围栏块（echarts/mermaid）删除；独立成行的图片 Markdown
-            // 删除（内联在文字中的图片链接保留，属于正文语义的一部分）
-            const docBody = fcFullResponse
-              .replace(/```(?:echarts|mermaid)\n[\s\S]*?\n```/g, '')
-              .split('\n')
-              .filter((line) => !/^!\[[^\]]*\]\([^)]+\)\s*$/.test(line.trim()))
-              .join('\n')
-              .replace(/\n{3,}/g, '\n\n')
-              .trim();
-            if (!docBody) {
-              logger.warn('延迟文档：本轮回复正文为空，放弃落盘', {
-                module: 'PromptService',
-                intentCount: docIntents.length,
-                titles: docIntents.map((i) => i.title),
-              });
-              docIntents.length = 0;
-            } else {
-              const pendingIntents = docIntents.splice(0, docIntents.length);
-              for (const intent of pendingIntents) {
-                try {
-                  const docResult = await persistDocument({
-                    title: intent.title,
-                    content: docBody,
-                    format: intent.format,
-                    userId,
-                    sessionId,
-                  });
-                  if (docResult.success && docResult.type === 'document') {
-                    collectToolAssets('generate_document', docResult);
-                    // 立即推送：文件卡片走独立 SSE 事件，不污染正文
-                    fcFullResponse += emitNewAssets();
-                    logger.info('延迟文档生成成功', {
+              // 文档正文来源（结构化解法）：模型用 <!--doc-body--> 包裹的区间才是正文，
+              // 标记外的聊天说明、服务端注入的资产块天然被排除在外。
+              // 模型未遵守标记时回退到旧启发式（整段回复 + 按 URL 剔除系统资产），
+              // 保证兼容性；两条路径最后都过 buildDocumentBody 二次清洗。
+              const explicitBody = extractDocumentBody(fcFullResponse);
+              const systemImageUrls = new Set(
+                collectedImages.map((img) => img.url),
+              );
+              let docBody = buildDocumentBody(
+                explicitBody ?? fcFullResponse,
+                systemImageUrls,
+              );
+              // 标记区间清洗后为空（如模型把资产块全放进了标记内）时回退全文，
+              // 避免明明有正文却误报"正文为空"而推送失败卡片
+              if (!docBody && explicitBody) {
+                docBody = buildDocumentBody(fcFullResponse, systemImageUrls);
+              }
+              // 失败回执统一出口：延迟落盘的所有失败路径（正文为空/生成失败/异常）
+              // 都经此推送 document_failed SSE 事件——模型已回复完毕，这是告知
+              // 用户的唯一通道（否则用户只看到"说好的文件"凭空消失）
+              const notifyDocFailure = (
+                intent: { title: string; format: string },
+                reason: string,
+              ): void => {
+                sendDocumentFailed(res, {
+                  filename: intent.title,
+                  format: intent.format,
+                  reason,
+                });
+              };
+              if (!docBody) {
+                logger.warn('延迟文档：本轮回复正文为空，放弃落盘', {
+                  module: 'PromptService',
+                  intentCount: docIntents.length,
+                  titles: docIntents.map((i) => i.title),
+                });
+                for (const intent of docIntents) {
+                  notifyDocFailure(intent, '本轮回复正文为空，无法生成文档');
+                }
+                docIntents.length = 0;
+              } else {
+                const pendingIntents = docIntents.splice(0, docIntents.length);
+                for (const intent of pendingIntents) {
+                  try {
+                    const docResult = await persistDocument({
+                      title: intent.title,
+                      content: docBody,
+                      format: intent.format,
+                      userId,
+                      sessionId,
+                      watermark: intent.watermark,
+                      withToc: intent.withToc,
+                    });
+                    if (docResult.success && docResult.type === 'document') {
+                      collectToolAssets('generate_document', docResult);
+                      // 立即推送：文件卡片走独立 SSE 事件，不污染正文
+                      fcFullResponse += emitNewAssets();
+                      logger.info('延迟文档生成成功', {
+                        module: 'PromptService',
+                        title: intent.title,
+                        format: intent.format,
+                        contentLength: docBody.length,
+                        sizeBytes: docResult.sizeBytes,
+                        key: docResult.key,
+                      });
+                    } else {
+                      logger.warn('延迟文档生成失败', {
+                        module: 'PromptService',
+                        title: intent.title,
+                        format: intent.format,
+                        message: docResult.message,
+                      });
+                      notifyDocFailure(intent, docResult.message);
+                    }
+                  } catch (docError) {
+                    // 单个文档失败不影响其它文档与整体响应
+                    const reason =
+                      docError instanceof Error
+                        ? docError.message
+                        : String(docError);
+                    logger.error('延迟文档生成异常', {
                       module: 'PromptService',
                       title: intent.title,
                       format: intent.format,
-                      contentLength: docBody.length,
-                      sizeBytes: docResult.sizeBytes,
-                      key: docResult.key,
+                      error: reason,
                     });
-                  } else {
-                    logger.warn('延迟文档生成失败', {
-                      module: 'PromptService',
-                      title: intent.title,
-                      format: intent.format,
-                      message: docResult.message,
-                    });
+                    notifyDocFailure(intent, reason);
                   }
-                } catch (docError: any) {
-                  // 单个文档失败不影响其它文档与整体响应
-                  logger.error('延迟文档生成异常', {
-                    module: 'PromptService',
-                    title: intent.title,
-                    format: intent.format,
-                    error: docError?.message || String(docError),
-                  });
                 }
               }
-            }
             }
           }
 
@@ -4160,20 +4203,20 @@ async function promptWithFunctionCalling(
                 count: deliveryPlans.length,
                 dedupeKeys: deliveryPlans.map((p) => p.dedupeKey),
               });
-            // dropNote 同时进 fcFullResponse 与 fallbackContent：
-            // 前者保证中断时部分落库可见，后者保证 fallback 发送与落库路径可见
-            //（复查 2026-11-19 发现：只写 fcFullResponse 的话 fallback 用户看不到）
-            const droppedChannels = deliveryPlans
-              .map((p) => p.channel)
-              .join('/');
-            for (const p of deliveryPlans) {
-              void clearPendingPlan(p.dedupeKey);
-            }
-            const dropNote = `\n\n⚠️ 你要求的${droppedChannels}交付因响应异常未发送。如仍需要，请告诉我重新发送。`;
-            fcFullResponse += dropNote;
-            if (!res.writableEnded) sendContent(res, dropNote);
-            deliveryPlansFallbackNote = dropNote;
-            deliveryPlans.length = 0;
+              // dropNote 同时进 fcFullResponse 与 fallbackContent：
+              // 前者保证中断时部分落库可见，后者保证 fallback 发送与落库路径可见
+              //（复查 2026-11-19 发现：只写 fcFullResponse 的话 fallback 用户看不到）
+              const droppedChannels = deliveryPlans
+                .map((p) => p.channel)
+                .join('/');
+              for (const p of deliveryPlans) {
+                void clearPendingPlan(p.dedupeKey);
+              }
+              const dropNote = `\n\n⚠️ 你要求的${droppedChannels}交付因响应异常未发送。如仍需要，请告诉我重新发送。`;
+              fcFullResponse += dropNote;
+              if (!res.writableEnded) sendContent(res, dropNote);
+              deliveryPlansFallbackNote = dropNote;
+              deliveryPlans.length = 0;
             }
             let fallbackContent =
               typeof aiMessage.content === 'string'

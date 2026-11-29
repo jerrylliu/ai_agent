@@ -79,6 +79,7 @@ export class SessionService {
     source: 'web' | 'feishu' = 'web',
     workflowCards?: unknown[],
     citations?: unknown[],
+    documentFailures?: unknown[],
   ) {
     logger.debug('保存聊天记录', {
       module: 'SessionService',
@@ -119,17 +120,32 @@ export class SessionService {
       lastMessage.role === role &&
       lastMessage.content === content
     ) {
+      // 富化补充：单遍检查全部富化字段，有任一缺失才 save 一次。
+      // 为什么不逐字段单独 save：一次回复可能同时携带多类富化（工作流卡片/
+      // 引用/失败回执），多次整行 save 既低效，且请求间并发时旧快照会覆盖
+      // 先写者刚补的字段。单遍单存让同一请求内的所有富化原子生效。
+      let enriched = false;
       if (
         workflowCards &&
         workflowCards.length > 0 &&
         !lastMessage.workflowCards
       ) {
         lastMessage.workflowCards = JSON.stringify(workflowCards);
-        await this.chatHistoryRepository.save(lastMessage);
+        enriched = true;
       }
-      // citations 富化同构 workflowCards：客户端保存的重复消息若携带引用且已有记录缺失，仅补充
       if (citations && citations.length > 0 && !lastMessage.citations) {
         lastMessage.citations = JSON.stringify(citations);
+        enriched = true;
+      }
+      if (
+        documentFailures &&
+        documentFailures.length > 0 &&
+        !lastMessage.documentFailures
+      ) {
+        lastMessage.documentFailures = JSON.stringify(documentFailures);
+        enriched = true;
+      }
+      if (enriched) {
         await this.chatHistoryRepository.save(lastMessage);
       }
       return lastMessage;
@@ -153,6 +169,11 @@ export class SessionService {
       // citations 以 JSON 字符串形式持久化，仅 assistant 消息携带（可验证生成的引用来源）
       citations:
         citations && citations.length > 0 ? JSON.stringify(citations) : null,
+      // documentFailures 以 JSON 字符串形式持久化，仅 assistant 消息携带（文档生成失败回执）
+      documentFailures:
+        documentFailures && documentFailures.length > 0
+          ? JSON.stringify(documentFailures)
+          : null,
     });
     const savedHistory = await this.chatHistoryRepository.save(chatHistory);
 
@@ -231,6 +252,7 @@ export class SessionService {
         documentCards: safeParseJsonArray(m.documentCards),
         workflowCards: safeParseJsonArray(m.workflowCards),
         citations: safeParseJsonArray(m.citations),
+        documentFailures: safeParseJsonArray(m.documentFailures),
       }));
     }
 
@@ -241,6 +263,7 @@ export class SessionService {
       documentCards: safeParseJsonArray(m.documentCards),
       workflowCards: safeParseJsonArray(m.workflowCards),
       citations: safeParseJsonArray(m.citations),
+      documentFailures: safeParseJsonArray(m.documentFailures),
     }));
     const assistantIdxList = enriched
       .map((m, idx) => ({

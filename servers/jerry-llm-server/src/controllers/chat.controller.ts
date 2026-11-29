@@ -352,9 +352,7 @@ export class ChatController {
         event.kind === 'knowledge_source_changed' ||
         event.kind === 'settings_changed'
       ) {
-        res.write(
-          `event: ${event.kind}\ndata: ${JSON.stringify(event)}\n\n`,
-        );
+        res.write(`event: ${event.kind}\ndata: ${JSON.stringify(event)}\n\n`);
         return;
       }
       // HITL 多端广播：确认请求/解决结果以独立 SSE 事件名推给该用户所有在线端，
@@ -400,6 +398,7 @@ export class ChatController {
       documentCards?: unknown[];
       workflowCards?: unknown[];
       citations?: unknown[];
+      documentFailures?: unknown[];
     },
     @Req() req: any,
   ) {
@@ -412,6 +411,7 @@ export class ChatController {
       'web',
       body.workflowCards,
       body.citations,
+      body.documentFailures,
     );
 
     void this.syncWebMessageToFeishu(

@@ -23,6 +23,8 @@ import {
   sendSessionAction,
   sendContent,
   sendCitations,
+  sendFileCard,
+  sendDocumentFailed,
   parseSSEFrame,
 } from './sse-writer';
 import { logger } from './logger';
@@ -433,6 +435,66 @@ describe('sse-writer', () => {
       ]);
       expect(res.write).not.toHaveBeenCalled();
       expect(logger.error).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('sendFileCard / sendDocumentFailed', () => {
+    beforeEach(() => {
+      jest.clearAllMocks();
+    });
+
+    it('sendFileCard 应写入标准 file_card 帧', () => {
+      const res = createMockResponse();
+      sendFileCard(res as any, {
+        key: 'k1',
+        filename: 'a.pdf',
+        format: 'pdf',
+        sizeBytes: 123,
+        downloadUrl: '/chat/documents/download/k1',
+        previewUrl: '/chat/documents/preview/k1',
+        expiresAt: 999,
+        favorited: false,
+      });
+      const frames = parseSSEFrame(res.write.mock.calls[0][0]);
+      expect(frames[0].eventType).toBe('file_card');
+      expect(JSON.parse(frames[0].eventData).key).toBe('k1');
+    });
+
+    it('sendDocumentFailed 应写入标准 document_failed 帧（含 filename/format/reason）', () => {
+      const res = createMockResponse();
+      sendDocumentFailed(res as any, {
+        filename: '销售报表',
+        format: 'xlsx',
+        reason: 'sheet 结构化文本中未解析到表格数据行',
+      });
+      expect(res.write).toHaveBeenCalledTimes(1);
+      const frames = parseSSEFrame(res.write.mock.calls[0][0]);
+      expect(frames).toHaveLength(1);
+      expect(frames[0].eventType).toBe('document_failed');
+      const data = JSON.parse(frames[0].eventData);
+      expect(data.filename).toBe('销售报表');
+      expect(data.format).toBe('xlsx');
+      expect(data.reason).toContain('未解析到表格数据行');
+    });
+
+    it('res 已结束或未传时应静默返回（不抛错）', () => {
+      const res = createMockResponse();
+      res.writableEnded = true;
+      expect(() =>
+        sendDocumentFailed(res as any, {
+          filename: 'x',
+          format: 'pdf',
+          reason: 'y',
+        }),
+      ).not.toThrow();
+      expect(res.write).not.toHaveBeenCalled();
+      expect(() =>
+        sendDocumentFailed(undefined, {
+          filename: 'x',
+          format: 'pdf',
+          reason: 'y',
+        }),
+      ).not.toThrow();
     });
   });
 });

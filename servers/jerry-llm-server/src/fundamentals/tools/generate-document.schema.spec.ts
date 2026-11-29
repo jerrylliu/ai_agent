@@ -19,6 +19,7 @@ jest.mock('../document-generator', () => ({
   markdownToPdf: jest.fn(),
   markdownToDocx: jest.fn(),
   markdownToMd: jest.fn(),
+  markdownToXlsx: jest.fn(),
   getDocumentMimeType: jest.fn(),
   ensureExtension: jest.fn(),
 }));
@@ -28,6 +29,12 @@ import {
   generateDocumentParamsSchema,
 } from './generate-document';
 
+/** OpenAI Function Calling parameters 的最小结构（仅测试断言所需字段） */
+interface OpenAIFunctionParameters {
+  required: string[];
+  properties: Record<string, { description?: string; enum?: string[] }>;
+}
+
 describe('generateDocumentSchema 结构', () => {
   it('应是 OpenAI Function Calling 格式', () => {
     expect(generateDocumentSchema.type).toBe('function');
@@ -35,24 +42,41 @@ describe('generateDocumentSchema 结构', () => {
     expect(generateDocumentSchema.function.description).toContain('Markdown');
   });
 
-  it('title / format 必填，content 为可选（P1：正文走回复正文通道）', () => {
+  it('title / format 必填，content / watermark / withToc 为可选（P1：正文走回复正文通道）', () => {
     const params = generateDocumentSchema.function.parameters as any;
     expect(params.required.sort()).toEqual(['format', 'title']);
     expect(Object.keys(params.properties).sort()).toEqual([
       'content',
       'format',
       'title',
+      'watermark',
+      'withToc',
     ]);
   });
 
-  it('format enum 应为 pdf / docx / html / md', () => {
+  it('watermark / withToc 描述应写明生效格式边界（PDF / Word 专属）', () => {
+    const params = generateDocumentSchema.function
+      .parameters as unknown as OpenAIFunctionParameters;
+    expect(params.properties.watermark?.description).toContain('PDF');
+    expect(params.properties.withToc?.description).toContain('Word');
+  });
+
+  it('format enum 应为 pdf / docx / html / md / xlsx', () => {
     const params = generateDocumentSchema.function.parameters as any;
     expect(params.properties.format.enum).toEqual([
       'pdf',
       'docx',
       'html',
       'md',
+      'xlsx',
     ]);
+  });
+
+  it('xlsx（Excel）格式应在工具描述中携带 sheet 结构化文本格式约定', () => {
+    // 模型必须知道生成 Excel 时正文的书写协议，否则会写成普通 Markdown 叙述
+    const description = generateDocumentSchema.function.description;
+    expect(description).toContain('xlsx');
+    expect(description).toContain('Sheet:');
   });
 });
 
@@ -71,6 +95,14 @@ describe('generateDocumentParamsSchema 校验', () => {
       title: '报告',
       content: '# 标题',
       format: 'md',
+    });
+    expect(r.success).toBe(true);
+  });
+
+  it('xlsx（Excel）格式应被接受', () => {
+    const r = generateDocumentParamsSchema.safeParse({
+      title: '销售报表',
+      format: 'xlsx',
     });
     expect(r.success).toBe(true);
   });

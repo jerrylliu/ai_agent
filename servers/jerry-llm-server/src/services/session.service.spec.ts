@@ -264,6 +264,153 @@ describe('SessionService', () => {
       expect(result.citations).toBe(JSON.stringify(cites));
     });
 
+    it('重复保存携带 documentFailures 且已有记录缺失时应富化更新而非插入', async () => {
+      const service = createService();
+      const existing = {
+        id: 7,
+        sessionId: 's1',
+        role: 'assistant',
+        content: '同一条回复',
+        workflowCards: null,
+        citations: null,
+        documentFailures: null,
+      };
+      chatRepo.findOne.mockResolvedValue(existing);
+      chatRepo.save.mockImplementation(async (entity: any) => entity);
+      const failures = [
+        { filename: '销售报表', format: 'xlsx', reason: '未解析到表格数据行' },
+      ];
+
+      const result = await service.saveChatHistory(
+        's1',
+        'assistant',
+        '同一条回复',
+        'u1',
+        undefined,
+        'web',
+        undefined,
+        undefined,
+        failures,
+      );
+
+      // 不插入新记录，仅把失败回执字段补充到已有消息上
+      expect(chatRepo.create).not.toHaveBeenCalled();
+      expect(chatRepo.save).toHaveBeenCalledWith(
+        expect.objectContaining({
+          id: 7,
+          documentFailures: JSON.stringify(failures),
+        }),
+      );
+      expect(result.documentFailures).toBe(JSON.stringify(failures));
+    });
+
+    it('新消息携带 documentFailures 时应序列化为 JSON 持久化', async () => {
+      const service = createService();
+      chatRepo.findOne.mockResolvedValue(null);
+      chatRepo.create.mockReturnValue({ id: 9 });
+      chatRepo.save.mockResolvedValue({ id: 9 });
+      sessionRepo.findOne.mockResolvedValue({ sessionId: 's1' });
+      const failures = [
+        { filename: '报告', format: 'pdf', reason: '生成失败' },
+      ];
+
+      await service.saveChatHistory(
+        's1',
+        'assistant',
+        '带失败回执的回复',
+        'u1',
+        undefined,
+        'web',
+        undefined,
+        undefined,
+        failures,
+      );
+
+      expect(chatRepo.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          documentFailures: JSON.stringify(failures),
+        }),
+      );
+    });
+
+    it('重复保存同时携带三类富化字段时应单次 save 补齐全部缺失字段（防覆盖竞态）', async () => {
+      const service = createService();
+      const existing = {
+        id: 7,
+        sessionId: 's1',
+        role: 'assistant',
+        content: '同一条回复',
+        workflowCards: null,
+        citations: null,
+        documentFailures: null,
+      };
+      chatRepo.findOne.mockResolvedValue(existing);
+      chatRepo.save.mockImplementation(async (entity: any) => entity);
+      const cards = [
+        { workflowId: 'wf-1', name: '工作流', status: 'completed', steps: [] },
+      ];
+      const cites = [
+        { ref: 1, documentId: 'doc-a', title: '文档A', snippet: '片段' },
+      ];
+      const failures = [
+        { filename: '报表', format: 'xlsx', reason: '无表格数据' },
+      ];
+
+      await service.saveChatHistory(
+        's1',
+        'assistant',
+        '同一条回复',
+        'u1',
+        undefined,
+        'web',
+        cards,
+        cites,
+        failures,
+      );
+
+      // 关键：三类字段在同一次 save 中原子生效（而不是三次整行 save 互相覆盖）
+      expect(chatRepo.save).toHaveBeenCalledTimes(1);
+      expect(chatRepo.save).toHaveBeenCalledWith(
+        expect.objectContaining({
+          id: 7,
+          workflowCards: JSON.stringify(cards),
+          citations: JSON.stringify(cites),
+          documentFailures: JSON.stringify(failures),
+        }),
+      );
+    });
+
+    it('重复保存且无可富化字段（已有记录字段齐全）时应直接返回不触发 save', async () => {
+      const service = createService();
+      const existing = {
+        id: 7,
+        sessionId: 's1',
+        role: 'assistant',
+        content: '同一条回复',
+        workflowCards: '[{"workflowId":"wf-1"}]',
+        citations: '[{"ref":1}]',
+        documentFailures: '[{"filename":"x"}]',
+      };
+      chatRepo.findOne.mockResolvedValue(existing);
+      chatRepo.save.mockImplementation(async (entity: any) => entity);
+
+      const result = await service.saveChatHistory(
+        's1',
+        'assistant',
+        '同一条回复',
+        'u1',
+        undefined,
+        'web',
+        [{ workflowId: 'wf-1' }],
+        [{ ref: 1 }],
+        [{ filename: 'x' }],
+      );
+
+      expect(chatRepo.create).not.toHaveBeenCalled();
+      expect(chatRepo.save).not.toHaveBeenCalled();
+      expect(result).toBe(existing);
+    });
+
     it('新消息携带 citations 时应序列化为 JSON 持久化', async () => {
       const service = createService();
       chatRepo.findOne.mockResolvedValue(null);

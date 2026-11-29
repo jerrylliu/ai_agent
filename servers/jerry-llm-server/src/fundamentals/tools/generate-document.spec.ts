@@ -20,11 +20,21 @@ jest.mock('../logger', () => ({
 // 阻断真实 document-generator（含 puppeteer / marked / docx）
 jest.mock('../document-generator', () => ({
   markdownToHtml: jest.fn(() => '<p>html</p>'),
-  markdownToPdf: jest.fn(async () => Buffer.from('pdf-bytes')),
-  markdownToDocx: jest.fn(async () => Buffer.from('docx-bytes')),
+  markdownToPdf: jest.fn(() => Promise.resolve(Buffer.from('pdf-bytes'))),
+  markdownToDocx: jest.fn(() => Promise.resolve(Buffer.from('docx-bytes'))),
   markdownToMd: jest.fn((md: string, opts: { title?: string }) => {
     const needTitle = opts.title && !/^#\s+/.test(md.trimStart());
     return Buffer.from(needTitle ? `# ${opts.title}\n\n${md}` : md, 'utf-8');
+  }),
+  markdownToXlsx: jest.fn((md: string) => {
+    // 与真实 markdownToXlsx 行为对齐：无 Sheet 标题行时抛格式引导错误
+    const hasSheetHeading = md
+      .split(/\r?\n/)
+      .some((l: string) => /^#{0,4}\s*Sheet\s*[:：]\s*(.+)$/.test(l.trim()));
+    if (!hasSheetHeading) {
+      throw new Error('未检测到 Excel 表格定义');
+    }
+    return Buffer.from('xlsx-bytes');
   }),
   getDocumentMimeType: (format: string) => {
     switch (format) {
@@ -36,6 +46,8 @@ jest.mock('../document-generator', () => ({
         return 'text/html';
       case 'md':
         return 'text/markdown';
+      case 'xlsx':
+        return 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
       default:
         return 'application/octet-stream';
     }
@@ -68,7 +80,7 @@ describe('executeGenerateDocument —— md 输出端到端', () => {
     (docGen.markdownToDocx as jest.Mock).mockClear();
     (docGen.markdownToMd as jest.Mock).mockClear();
 
-    saveSpy = jest.fn(async () => ({ key: savedKey, expiresAt }));
+    saveSpy = jest.fn(() => Promise.resolve({ key: savedKey, expiresAt }));
     initGenerateDocumentTool({
       save: saveSpy,
       read: jest.fn(),
@@ -121,6 +133,50 @@ describe('executeGenerateDocument —— md 输出端到端', () => {
     expect(docGen.markdownToMd).not.toHaveBeenCalled();
   });
 
+  it('format=xlsx 时调用 markdownToXlsx，service 收到 Excel mimeType', async () => {
+    const sheetText = [
+      'Sheet: 销售明细',
+      '月份,产品,销售额',
+      '1月,产品A,12000',
+      '',
+      'Sheet: 汇总',
+      '月份,总额',
+      '1月,20500',
+    ].join('\n');
+    const result = await executeGenerateDocument({
+      title: '销售报表',
+      content: sheetText,
+      format: 'xlsx',
+    });
+
+    expect(result.success).toBe(true);
+    expect(result.format).toBe('xlsx');
+    expect(result.filename).toBe('销售报表.xlsx');
+    expect(docGen.markdownToXlsx).toHaveBeenCalledTimes(1);
+    expect(docGen.markdownToMd).not.toHaveBeenCalled();
+
+    const args = saveSpy.mock.calls[0][0];
+    expect(args.format).toBe('xlsx');
+    expect(args.mimeType).toBe(
+      'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    );
+    expect(args.buffer.toString('utf-8')).toBe('xlsx-bytes');
+  });
+
+  it('format=xlsx 但正文没按 sheet 协议写：生成失败且错误信息含格式引导（供模型自我纠正）', async () => {
+    const result = await executeGenerateDocument({
+      title: '错误示范',
+      content: '# 这不是表格\n\n这是普通 Markdown 叙述。',
+      format: 'xlsx',
+    });
+
+    expect(result.success).toBe(false);
+    expect(result.message).toContain('生成xlsx文档失败');
+    expect(result.message).toContain('未检测到 Excel 表格定义');
+    // 不能产出废文件
+    expect(saveSpy).not.toHaveBeenCalled();
+  });
+
   it('format=md 但 service 未注入：返回失败', async () => {
     // 显式清空注入
     initGenerateDocumentTool(null as any);
@@ -152,7 +208,7 @@ describe('P1 文档导出意图登记（content 可选）', () => {
   beforeEach(() => {
     (docGen.markdownToPdf as jest.Mock).mockClear();
     (docGen.markdownToMd as jest.Mock).mockClear();
-    saveSpy = jest.fn(async () => ({ key: savedKey, expiresAt }));
+    saveSpy = jest.fn(() => Promise.resolve({ key: savedKey, expiresAt }));
     initGenerateDocumentTool({ save: saveSpy, read: jest.fn() });
   });
 
@@ -185,6 +241,45 @@ describe('P1 文档导出意图登记（content 可选）', () => {
     expect(result.deferred).toBe(true);
     expect(saveSpy).not.toHaveBeenCalled();
     expect(docIntents).toHaveLength(1);
+  });
+
+  it('反面：watermark 超 40 字符时参数校验失败（防止水印撑爆页面）', async () => {
+    const result = await executeGenerateDocument(
+      { title: '长水印', format: 'pdf', watermark: '机'.repeat(41) },
+      { docIntents: [], res: {} },
+    );
+    expect(result.success).toBe(false);
+    expect(result.message).toContain('参数校验失败');
+  });
+
+  it('watermark / withToc 登记进意图并在延迟落盘时透传给生成器', async () => {
+    const docIntents: GenerateDocumentIntent[] = [];
+    const result = await executeGenerateDocument(
+      { title: '合同', format: 'pdf', watermark: '机密', withToc: true },
+      { docIntents, res: {} },
+    );
+    expect(result.success).toBe(true);
+    // 意图登记携带可选参数（prompt.ts 流式结束后透传给 persistDocument）
+    expect(docIntents).toEqual([
+      { title: '合同', format: 'pdf', watermark: '机密', withToc: true },
+    ]);
+  });
+
+  it('有 content 时 watermark/withToc 直接透传给 persistDocument 路径的生成器', async () => {
+    await executeGenerateDocument(
+      {
+        title: '报告',
+        content: '# 报告\n\n正文',
+        format: 'pdf',
+        watermark: '内部资料',
+        withToc: true,
+      },
+      { userId: 'u1' },
+    );
+    expect(docGen.markdownToPdf).toHaveBeenCalledWith('# 报告\n\n正文', {
+      title: '报告',
+      watermark: '内部资料',
+    });
   });
 
   it('缺 content 且上下文没有响应通道/docIntents：返回失败并给出可执行提示', async () => {
@@ -233,7 +328,7 @@ describe('原始 JSON content 守卫', () => {
   beforeEach(() => {
     (docGen.markdownToMd as jest.Mock).mockClear();
     (docGen.markdownToPdf as jest.Mock).mockClear();
-    saveSpy = jest.fn(async () => ({ key: savedKey, expiresAt }));
+    saveSpy = jest.fn(() => Promise.resolve({ key: savedKey, expiresAt }));
     initGenerateDocumentTool({ save: saveSpy, read: jest.fn() });
   });
 
@@ -313,7 +408,7 @@ describe('persistDocument —— 可复用落盘函数', () => {
 
   beforeEach(() => {
     (docGen.markdownToPdf as jest.Mock).mockClear();
-    saveSpy = jest.fn(async () => ({ key: savedKey, expiresAt }));
+    saveSpy = jest.fn(() => Promise.resolve({ key: savedKey, expiresAt }));
     initGenerateDocumentTool({ save: saveSpy, read: jest.fn() });
   });
 
