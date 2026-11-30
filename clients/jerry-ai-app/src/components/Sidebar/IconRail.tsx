@@ -177,7 +177,7 @@ const IconRail: React.FC<IconRailProps> = ({
                     shouldShow ? "translate-x-0" : "-translate-x-[110%]"
                 }`}
             >
-            <div className="flex flex-col items-center w-full h-full bg-card cyberpunk-frosted border border-gray-200 dark:border-slate-600/60 rounded-2xl shadow-lg py-4 cyberpunk-border-glow overflow-visible">
+            <div className="flex flex-col items-center w-full h-full bg-card cyberpunk-frosted-rail border border-gray-200 dark:border-slate-600/60 rounded-2xl shadow-lg py-4 cyberpunk-border-glow overflow-visible">
                 <RailButton
                     icon={Plus}
                     label="新对话"
