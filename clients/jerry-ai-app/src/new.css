@@ -433,18 +433,22 @@ button.decorum-tb-btn {
    颜色走 --frosted-* 变量：白天白磨砂 / 夜间深磨砂 / 赛博紫磨砂，
    三主题共用同一套类名，仅桌面端（pointer:fine）生效。
    !important：压过组件上的 Tailwind bg-* 工具类（bg-card / dark:bg-slate-800
-   与本类同为两级选择器，加载顺序不定会导致磨砂时有时无） */
+   与本类同为两级选择器，加载顺序不定会导致磨砂时有时无）
+   ⚠️ 前缀声明必须写在标准声明之前：Vite 8 生产构建（Lightning CSS）对
+   「backdrop-filter 在 -webkit-backdrop-filter 之前」的写法会静默丢弃标准声明，
+   产物只剩 Safari 专用的 -webkit- 前缀，WebView2/Chrome 不认，线上磨砂就失效 */
 .cyberpunk-frosted {
   background-color: var(--frosted-thin) !important;
-  backdrop-filter: blur(4px) saturate(1.15) !important;
   -webkit-backdrop-filter: blur(4px) saturate(1.15) !important;
+  backdrop-filter: blur(4px) saturate(1.15) !important;
 }
 
 /* ---------- cyberpunk-frosted-panel：全屏面板磨砂（文档管理/知识源等） ---------- */
+/* 前缀声明顺序同上：-webkit- 在前，标准在后，避免生产构建丢掉标准声明 */
 .cyberpunk-frosted-panel {
   background-color: var(--frosted-strong) !important;
-  backdrop-filter: blur(18px) saturate(1.25) !important;
   -webkit-backdrop-filter: blur(18px) saturate(1.25) !important;
+  backdrop-filter: blur(18px) saturate(1.25) !important;
 }
 
 /* 全屏面板 / Dialog 内部的实底卡片全部透明化：磨砂只由面板底一层呈现，
@@ -459,15 +463,15 @@ button.decorum-tb-btn {
 /* shadcn Dialog 弹窗（记忆摘要/Token 用量等）统一磨砂 */
 [role="dialog"] {
   background-color: var(--frosted-strong) !important;
-  backdrop-filter: blur(18px) saturate(1.25) !important;
   -webkit-backdrop-filter: blur(18px) saturate(1.25) !important;
+  backdrop-filter: blur(18px) saturate(1.25) !important;
 }
 
 /* 设置面板（手写弹窗，无 role="dialog"，用专属类定向磨砂） */
 .cyberpunk-ms-dialog-card {
   background-color: var(--frosted-strong) !important;
-  backdrop-filter: blur(18px) saturate(1.25) !important;
   -webkit-backdrop-filter: blur(18px) saturate(1.25) !important;
+  backdrop-filter: blur(18px) saturate(1.25) !important;
 }
 /* 设置面板内部实底卡片透明化（与其他磨砂面板同规则） */
 .cyberpunk-ms-dialog-card .bg-card,
@@ -480,8 +484,8 @@ button.decorum-tb-btn {
    聊天区容器不磨砂。bg-card 兜底：移动端/磨砂 CSS 失效时回实底 */
 .cyberpunk-msg-frosted {
   background-color: var(--frosted-strong) !important;
-  backdrop-filter: blur(14px) saturate(1.2) !important;
   -webkit-backdrop-filter: blur(14px) saturate(1.2) !important;
+  backdrop-filter: blur(14px) saturate(1.2) !important;
 }
 
 .cyberpunk-msg-frosted:hover {
@@ -494,8 +498,8 @@ button.decorum-tb-btn {
 .cyberpunk-welcome-input {
   border-color: var(--frosted-border);
   background-color: var(--frosted-thin) !important;
-  backdrop-filter: blur(4px) saturate(1.15) !important;
   -webkit-backdrop-filter: blur(4px) saturate(1.15) !important;
+  backdrop-filter: blur(4px) saturate(1.15) !important;
   box-shadow: var(--frosted-glow-sm);
   transition: box-shadow 0.3s ease, border-color 0.3s ease;
 }
