@@ -443,6 +443,29 @@ button.decorum-tb-btn {
   backdrop-filter: blur(4px) saturate(1.15) !important;
 }
 
+/* ---------- cyberpunk-frosted-rail：窄轨容器专用磨砂 ----------
+   Chromium 中带 backdrop-filter 的元素会形成 backdrop root，其子元素（尤其是
+   弹出到容器外的「更多」/头像菜单）再做 backdrop-filter 时只能采样 root 内部内容，
+   弹层位于窄轨盒子之外 → 完全采样不到页面背景，模糊失效、看起来只剩一层透明底。
+   把磨砂效果移到 ::before 上，容器自身不再形成 backdrop root，弹层即可正常模糊。
+   z-index:-1：绝对定位伪元素会盖在静态子元素之上，必须沉到内容下方。 */
+.cyberpunk-frosted-rail {
+  position: relative;
+  background-color: transparent !important;
+}
+
+.cyberpunk-frosted-rail::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  border-radius: inherit;
+  background-color: var(--frosted-thin);
+  -webkit-backdrop-filter: blur(4px) saturate(1.15);
+  backdrop-filter: blur(4px) saturate(1.15);
+  pointer-events: none;
+}
+
 /* ---------- cyberpunk-frosted-panel：全屏面板磨砂（文档管理/知识源等） ---------- */
 /* 前缀声明顺序同上：-webkit- 在前，标准在后，避免生产构建丢掉标准声明 */
 .cyberpunk-frosted-panel {
