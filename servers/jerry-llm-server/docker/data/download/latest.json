@@ -1,10 +1,10 @@
 {
   "version": "0.1.19",
-  "pub_date": "2026-11-29T00:00:00Z",
-  "notes": "1. 桌面端全新交互：左侧窄轨图标栏自动收起/贴边唤出，聊天内容居中显示\n2. 模型设置改为右侧浮岛窄轨，与左侧风格统一（App 端保持原交互）\n3. 欢迎页新增系统状态卡片：实时显示电脑内存/CPU 占用（仅桌面端）\n4. 3D 针雕面板与欢迎语位置优化，视觉更聚焦",
+  "pub_date": "2026-11-30T00:00:00Z",
+  "notes": "0.1.19 修复版（仅桌面端）：修复 Windows 生产构建下磨砂玻璃失去模糊效果的问题，涉及文档/知识源面板、设置弹窗、AI 消息气泡、输入框等；App 端不受影响。",
   "platforms": {
     "windows-x86_64": {
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVRcjNPOXNIbmVDZUNsOFRTZHh2azhkYnhoTjFTQm52YndsT2VzSDZDQW44U2k0eXp3S3JibUVzTkljWUNoK1JvM29zaVRUR0ZrOFdUMVZMTDZoamIyZmVvUzFKTEtKU1E0PQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk1OTY0NjY0CWZpbGU65Lul5aSq5b+G5qC4XzAuMS4xOV94NjQtc2V0dXAuZXhlCnZ3NXlhZ0dxWTlzaUVWekRXS205Nk5WTng0NWJOdnJaaHgycE9ybUJYMzhZd3k5Zzd2L2hOYnBRR0creFQwQ1hCcndZNys3ZjNmV09WUk1oQVBSdURBPT0K",
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVRcjNPOXNIbmVDZUczZlh5WjBHTTBzK1JjTVhZZzNqZGMrR0Y0UjlvYmlzcHdLcWNhMnRsMXhzbWFkYnBEdm8zb3BoUVFSKzBCVjdNQng1VVlrVkdpZWhpVkJnY3p5WmdNPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk2MDE5MDUxCWZpbGU65Lul5aSq5b+G5qC4XzAuMS4xOV94NjQtc2V0dXAuZXhlCmMwUWh3S3g1LzF3R2pIREFuME1uVWZoclpjYlFlcG5QdjV5ZnRjcGYyN1E5VUZvVHF0TDlWeG52Z2RzelBWa2F4eFpyNkU1OVNpaWpNVkJGOWV5aUJnPT0K",
       "url": "https://xn--5-fs8a810ixgul5n.online/download/%E4%BB%A5%E5%A4%AA%E5%BF%86%E6%A0%B8_0.1.19_x64-setup.exe"
     }
   }
