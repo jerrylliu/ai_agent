@@ -25,6 +25,7 @@ import {
   sendCitations,
   sendFileCard,
   sendDocumentFailed,
+  sendDiskActionCard,
   parseSSEFrame,
 } from './sse-writer';
 import { logger } from './logger';
@@ -265,8 +266,37 @@ describe('sse-writer', () => {
     });
   });
 
-  describe('startHeartbeat / stopHeartbeat', () => {
-    beforeEach(() => {
+  describe('sendDiskActionCard', () => {
+    it('应发送 disk_action_card 事件并携带盘符与理由', () => {
+      const res = createMockResponse();
+      sendDiskActionCard(res as any, { volume: 'C:', reason: '清理 C 盘空间' });
+
+      const frames = parseSSEFrame(res.write.mock.calls[0][0]);
+      expect(frames).toHaveLength(1);
+      expect(frames[0].eventType).toBe('disk_action_card');
+      expect(JSON.parse(frames[0].eventData)).toEqual({
+        volume: 'C:',
+        reason: '清理 C 盘空间',
+      });
+    });
+
+    it('没有盘符时不应写入 volume 字段', () => {
+      const res = createMockResponse();
+      sendDiskActionCard(res as any, { reason: '磁盘空间不足' });
+
+      const data = JSON.parse(parseSSEFrame(res.write.mock.calls[0][0])[0].eventData);
+      expect(data.volume).toBeUndefined();
+    });
+
+    it('res.writableEnded 为 true 时不应写入', () => {
+      const res = createMockResponse();
+      res.writableEnded = true;
+      sendDiskActionCard(res as any, { reason: '磁盘空间不足' });
+      expect(res.write).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('startHeartbeat / stopHeartbeat', () => {    beforeEach(() => {
       jest.useFakeTimers();
     });
 

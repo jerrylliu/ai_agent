@@ -76,6 +76,16 @@ describe('动态工具选择 selectToolsByQuery', () => {
     expect(r).toContain('get_weather');
   });
 
+  it('"扫描C盘" → 磁盘入口工具保底进入结果（强意图词已登记）', () => {
+    // 17 个工具 > 阈值，触发动态选择；"扫描C盘" 为强意图词，必须保底
+    const names = [
+      'suggest_disk_cleanup',
+      ...Array.from({ length: 16 }, (_, i) => `filler_tool_${i + 1}`),
+    ];
+    const r = selectToolsByQuery('帮我扫描C盘', names);
+    expect(r).toContain('suggest_disk_cleanup');
+  });
+
   it('空 query 且工具超阈值时回落核心工具（不足则取前 Top-K）', () => {
     // NAMES 中没有 search_knowledge_base / calculate → 走 allNames.slice(0, 8)
     const r = selectToolsByQuery('', NAMES);

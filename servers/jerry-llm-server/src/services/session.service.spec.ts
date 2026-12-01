@@ -304,6 +304,76 @@ describe('SessionService', () => {
       expect(result.documentFailures).toBe(JSON.stringify(failures));
     });
 
+    it('重复保存携带 diskActions 且已有记录缺失时应富化更新而非插入', async () => {
+      const service = createService();
+      const existing = {
+        id: 7,
+        sessionId: 's1',
+        role: 'assistant',
+        content: '同一条回复',
+        workflowCards: null,
+        citations: null,
+        documentFailures: null,
+        diskActions: null,
+      };
+      chatRepo.findOne.mockResolvedValue(existing);
+      chatRepo.save.mockImplementation(async (entity: any) => entity);
+      const actions = [
+        { type: 'disk_action_card', volume: 'C:', title: '磁盘空间分析' },
+      ];
+
+      const result = await service.saveChatHistory(
+        's1',
+        'assistant',
+        '同一条回复',
+        'u1',
+        undefined,
+        'web',
+        undefined,
+        undefined,
+        undefined,
+        actions,
+      );
+
+      // 不插入新记录，仅把磁盘入口卡片补充到已有消息上
+      expect(chatRepo.create).not.toHaveBeenCalled();
+      expect(chatRepo.save).toHaveBeenCalledWith(
+        expect.objectContaining({
+          id: 7,
+          diskActions: JSON.stringify(actions),
+        }),
+      );
+      expect(result.diskActions).toBe(JSON.stringify(actions));
+    });
+
+    it('新消息携带 diskActions 时应序列化为 JSON 持久化', async () => {
+      const service = createService();
+      chatRepo.findOne.mockResolvedValue(null);
+      chatRepo.create.mockReturnValue({ id: 9 });
+      chatRepo.save.mockResolvedValue({ id: 9 });
+      sessionRepo.findOne.mockResolvedValue({ sessionId: 's1' });
+      const actions = [{ type: 'disk_action_card', volume: 'D:' }];
+
+      await service.saveChatHistory(
+        's1',
+        'assistant',
+        '带磁盘入口卡片的回复',
+        'u1',
+        undefined,
+        'web',
+        undefined,
+        undefined,
+        undefined,
+        actions,
+      );
+
+      expect(chatRepo.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          diskActions: JSON.stringify(actions),
+        }),
+      );
+    });
+
     it('新消息携带 documentFailures 时应序列化为 JSON 持久化', async () => {
       const service = createService();
       chatRepo.findOne.mockResolvedValue(null);
@@ -502,6 +572,28 @@ describe('SessionService', () => {
         where: { sessionId: 's1' },
         order: { createdAt: 'ASC' },
       });
+    });
+
+    it('无附件场景也应还原 diskActions（否则会话刷新后入口卡片消失）', async () => {
+      const service = createService();
+      const repo = getMockRepo('chatHistory');
+      const docRepo = getMockRepo('generatedDocument');
+      repo.find.mockResolvedValue([
+        {
+          id: 1,
+          role: 'assistant',
+          content: '磁盘分析入口',
+          diskActions: '[{"volume":"C:","reason":"清理 C 盘"}]',
+          createdAt: new Date('2024-01-01T00:00:01Z'),
+        },
+      ]);
+      docRepo.find.mockResolvedValue([]);
+
+      const result = await service.getSessionHistory('s1');
+
+      expect(result[0].diskActions).toEqual([
+        { volume: 'C:', reason: '清理 C 盘' },
+      ]);
     });
 
     it('JSON 列脏数据不应炸掉历史加载（降级为 undefined，消息本体保留）', async () => {

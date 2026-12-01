@@ -92,6 +92,7 @@ const AGENTS: Record<AgentRole, AgentConfig> = {
       'generate_chart',
       'search_knowledge_base',
       'list_knowledge_base',
+      'suggest_disk_cleanup',
       'execute_workflow',
       'create_plan',
       'update_plan_step',

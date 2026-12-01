@@ -278,7 +278,8 @@ describe('ChatController', () => {
       // 第五个参数 documentCards 未传时为 undefined；
       // 第六/七个参数为 f0f5b5f 引入的（来源标记 'web'，workflowCards 未传 undefined）；
       // 第八个参数 citations 为 k21 引用定位引入，未传 undefined；
-      // 第九个参数 documentFailures 为 document_failed 失败回执引入，未传 undefined
+      // 第九个参数 documentFailures 为 document_failed 失败回执引入，未传 undefined；
+      // 第十个参数 diskActions 为磁盘入口卡片随消息落库引入，未传 undefined
       expect(sessionService.saveChatHistory).toHaveBeenCalledWith(
         's1',
         'user',
@@ -286,6 +287,7 @@ describe('ChatController', () => {
         'u1',
         undefined,
         'web',
+        undefined,
         undefined,
         undefined,
         undefined,
@@ -314,6 +316,7 @@ describe('ChatController', () => {
         'web',
         undefined,
         citations,
+        undefined,
         undefined,
       );
     });

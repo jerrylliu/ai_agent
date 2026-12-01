@@ -21,7 +21,7 @@ import { SummaryService } from './summary.service';
 import { MemoryService } from './memory.service';
 
 /**
- * 安全反序列化聊天记录的 JSON 列（documentCards / workflowCards / citations）
+ * 安全反序列化聊天记录的 JSON 列（documentCards / workflowCards / citations / documentFailures / diskActions）
  *
  * 为什么需要：这些列由客户端 POST /chat/history 写入，手工改库、旧版本格式、
  * 异常序列化都可能产生非法 JSON 或非数组值。裸 JSON.parse 一旦抛错，
@@ -46,6 +46,24 @@ export function safeParseJsonArray(
     });
     return undefined;
   }
+}
+
+/** 历史消息读边界的统一映射：JSON 列安全反序列化 + 附件占位。
+ *
+ * 为什么收敛成一个函数：getSessionHistory 有"有文档 / 无文档"两个返回分支，
+ * 字段映射若在分支里各写一份，新增字段（如 diskActions）极易只改一处，
+ * 表现为"刷新后该字段消失"。统一从这里产出，从结构上杜绝同类漏字段。
+ */
+function toHistoryMessage(m: ChatHistory) {
+  return {
+    ...m,
+    attachments: [] as any[],
+    documentCards: safeParseJsonArray(m.documentCards),
+    workflowCards: safeParseJsonArray(m.workflowCards),
+    citations: safeParseJsonArray(m.citations),
+    documentFailures: safeParseJsonArray(m.documentFailures),
+    diskActions: safeParseJsonArray(m.diskActions),
+  };
 }
 
 @Injectable()
@@ -80,6 +98,7 @@ export class SessionService {
     workflowCards?: unknown[],
     citations?: unknown[],
     documentFailures?: unknown[],
+    diskActions?: unknown[],
   ) {
     logger.debug('保存聊天记录', {
       module: 'SessionService',
@@ -145,8 +164,21 @@ export class SessionService {
         lastMessage.documentFailures = JSON.stringify(documentFailures);
         enriched = true;
       }
+      if (diskActions && diskActions.length > 0 && !lastMessage.diskActions) {
+        lastMessage.diskActions = JSON.stringify(diskActions);
+        enriched = true;
+      }
       if (enriched) {
         await this.chatHistoryRepository.save(lastMessage);
+        // 富化字段落库后同样广播一次：服务端自动落库触发的那次刷新发生在富化之前，
+        // 不广播的话工作流卡片/引用要等下一次轮询才会出现（表现为闪一下消失）
+        publishChatHistoryEvent({
+          ownerUserId: lastMessage.userId || userId,
+          sessionId,
+          role,
+          source,
+          at: Date.now(),
+        });
       }
       return lastMessage;
     }
@@ -173,6 +205,11 @@ export class SessionService {
       documentFailures:
         documentFailures && documentFailures.length > 0
           ? JSON.stringify(documentFailures)
+          : null,
+      // diskActions 以 JSON 字符串形式持久化，仅 assistant 消息携带（磁盘分析入口卡片）
+      diskActions:
+        diskActions && diskActions.length > 0
+          ? JSON.stringify(diskActions)
           : null,
     });
     const savedHistory = await this.chatHistoryRepository.save(chatHistory);
@@ -244,27 +281,9 @@ export class SessionService {
       order: { createdAt: 'ASC' },
     });
 
-    if (docs.length === 0) {
-      return messages.map((m) => ({
-        ...m,
-        attachments: [] as any[],
-        // JSON 列安全反序列化：脏数据降级为 undefined 而非炸掉历史加载
-        documentCards: safeParseJsonArray(m.documentCards),
-        workflowCards: safeParseJsonArray(m.workflowCards),
-        citations: safeParseJsonArray(m.citations),
-        documentFailures: safeParseJsonArray(m.documentFailures),
-      }));
-    }
-
-    // 把每个 doc 关联到最近一条早于（或等于）其 createdAt 的 assistant 消息
-    const enriched = messages.map((m) => ({
-      ...m,
-      attachments: [] as any[],
-      documentCards: safeParseJsonArray(m.documentCards),
-      workflowCards: safeParseJsonArray(m.workflowCards),
-      citations: safeParseJsonArray(m.citations),
-      documentFailures: safeParseJsonArray(m.documentFailures),
-    }));
+    // 两个分支共用同一份映射，避免新增字段只改一处导致"刷新后字段消失"
+    const enriched = messages.map(toHistoryMessage);
+    if (docs.length === 0) return enriched;
     const assistantIdxList = enriched
       .map((m, idx) => ({
         idx,
