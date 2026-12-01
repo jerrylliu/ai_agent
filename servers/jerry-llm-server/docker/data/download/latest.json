@@ -1,11 +1,11 @@
 {
-  "version": "0.1.19",
-  "pub_date": "2026-11-30T00:00:00Z",
-  "notes": "0.1.19 修复版（仅桌面端）：修复 Windows 生产构建下磨砂玻璃失去模糊效果的问题，涉及文档/知识源面板、设置弹窗、AI 消息气泡、输入框，以及窄轨「更多」/头像弹层；App 端不受影响。",
+  "version": "0.1.20",
+  "pub_date": "2026-12-01T00:00:00Z",
+  "notes": "0.1.20：全新磁盘空间分析——独立窗口 Treemap 可视化、目录下钻、AI 解释与清理建议；深度扫描（管理员提权）完整统计系统保护目录；聊天一句话「扫描C盘并把报告发到飞书/邮箱」可自动完成扫描→报告→双通道发送。",
   "platforms": {
     "windows-x86_64": {
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVRcjNPOXNIbmVDZUg1Y3JHSnRXV1ZCTElmWEtLNjRDSDJ1dWFaYzFoVXV3NVlvUU9sbXJvTE44a3U4SnQ4Z05RK1krSG5vdkY0ZE5LTVBYUEgycUR6OEh3djU5Q0hIL1E4PQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk2MDIwMjE2CWZpbGU65Lul5aSq5b+G5qC4XzAuMS4xOV94NjQtc2V0dXAuZXhlCmlDN1RQS3JCdkkrY3VLSVJBcFRYSFFmcDVKVklmZ0pMUVlpTVFWNnVWTll4eC9UV1k0MFhJTTBVQUlZZHRvYVdJV3RNL2t6OHJYZHRueTZkek52bUFnPT0K",
-      "url": "https://xn--5-fs8a810ixgul5n.online/download/%E4%BB%A5%E5%A4%AA%E5%BF%86%E6%A0%B8_0.1.19_x64-setup.exe"
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVRcjNPOXNIbmVDZUFmc1Y1aDcxQUVKZWNYWUVsY1o1UzhPaGN2elEyNjFsTVhVSGQ5UjN5VGVVS09VY3htSDRvbGVONnNLdENFbldEVTlueFVGTHRXUmFSUmc0dWIyUmdRPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk2MTA2MDc4CWZpbGU65Lul5aSq5b+G5qC4XzAuMS4yMF94NjQtc2V0dXAuZXhlCjNwK2VaRTdHM0YyV1NreHdJU1g3ZE5BL3Fuc2t2SHMyMHA4TGc5bHhYMWY0dVY2UURISHRLZDJJMW9xVndpeXBJdVd3TXJIdWlIRjd6bDQrczR1bUJnPT0K",
+      "url": "https://xn--5-fs8a810ixgul5n.online/download/%E4%BB%A5%E5%A4%AA%E5%BF%86%E6%A0%B8_0.1.20_x64-setup.exe"
     }
   }
 }
