@@ -163,6 +163,26 @@ describe('sse-parser', () => {
       expect(onContent).toHaveBeenCalledWith('你好世界');
     });
 
+    it('应调用 onDiskActionCard 回调（磁盘分析入口卡片）', () => {
+      const onDiskActionCard = vi.fn();
+      const events = [
+        { eventType: 'disk_action_card', eventData: '{"volume":"C:","reason":"清理 C 盘空间"}' },
+      ];
+
+      handleSSEEvents(events, { onDiskActionCard });
+
+      expect(onDiskActionCard).toHaveBeenCalledWith({ volume: 'C:', reason: '清理 C 盘空间' });
+    });
+
+    it('disk_action_card 缺少 volume 字段时也应正常解析', () => {
+      const onDiskActionCard = vi.fn();
+      const events = [{ eventType: 'disk_action_card', eventData: '{"reason":"释放磁盘空间"}' }];
+
+      handleSSEEvents(events, { onDiskActionCard });
+
+      expect(onDiskActionCard).toHaveBeenCalledWith({ reason: '释放磁盘空间' });
+    });
+
     it('应调用 onHeartbeat 回调', () => {
       const onHeartbeat = vi.fn();
       const events = [{ eventType: 'heartbeat', eventData: '{}' }];

@@ -197,3 +197,48 @@ describe('executeSendNotification 兼容路径（工作流无收集器）', () =
     expect(nodemailer.default.createTransport).toHaveBeenCalled();
   });
 });
+
+describe('磁盘报告守卫', () => {
+  it('磁盘扫描 + 发送渠道且无真实文档附件 → 拒绝登记，引导回入口卡片', async () => {
+    const ctx = makeContext({
+      originalQuery: '帮我清理C盘，扫描完把报告发到飞书和我的邮箱',
+    });
+
+    const result = await executeSendNotification(
+      { ...validParams, channel: 'feishu', recipients: ['ou_user1'] },
+      ctx,
+    );
+
+    expect(result.success).toBe(false);
+    expect(result.errors?.[0]).toContain('磁盘报告尚未生成');
+    expect(result.suggestion?.hint).toContain('suggest_disk_cleanup');
+    // 不能被登记成普通交付计划
+    expect(ctx.deliveryPlans).toHaveLength(0);
+  });
+
+  it('已带真实文档附件（fc://document/）时放行，兼容先出报告再发送', async () => {
+    const ctx = makeContext({
+      originalQuery: '帮我清理C盘，把报告发到我的邮箱',
+    });
+
+    const result = await executeSendNotification(
+      {
+        ...validParams,
+        attachments: [
+          { filename: 'report.pdf', url: 'fc://document/real-key-123' },
+        ],
+      },
+      ctx,
+    );
+
+    expect(result.success).toBe(true);
+    expect(ctx.deliveryPlans).toHaveLength(1);
+  });
+
+  it('非磁盘请求不受影响', async () => {
+    const ctx = makeContext({ originalQuery: '把结果发送到我的QQ邮箱' });
+    const result = await executeSendNotification(validParams, ctx);
+    expect(result.success).toBe(true);
+    expect(ctx.deliveryPlans).toHaveLength(1);
+  });
+});

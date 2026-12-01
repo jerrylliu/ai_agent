@@ -11,6 +11,7 @@
  *   - #/editor/:documentId        → 编辑器（指定文档）
  *   - #/editor/:documentId?windowMode=standalone  → 独立窗口模式（M1.5 用）
  *   - #/editor/new                → 草稿模式（无 documentId）
+ *   - #/disk?windowMode=standalone → 磁盘空间分析独立窗口
  *
  * 二期（M3 路由复杂化时）：可平滑替换为 react-router
  */
@@ -19,7 +20,8 @@ import { useEffect, useState } from 'react';
 
 export type Route =
   | { name: 'chat' }
-  | { name: 'editor'; documentId?: number; standalone: boolean };
+  | { name: 'editor'; documentId?: number; standalone: boolean }
+  | { name: 'disk'; standalone: boolean };
 
 /** 解析当前 hash 为 Route 对象 */
 export function parseHash(hash: string): Route {
@@ -41,6 +43,10 @@ export function parseHash(hash: string): Route {
     };
   }
 
+  if (segments[0] === 'disk') {
+    return { name: 'disk', standalone: true };
+  }
+
   return { name: 'chat' };
 }
 
@@ -51,6 +57,8 @@ export function navigate(route: Route, replace = false): void {
     const id = route.documentId ?? 'new';
     const params = route.standalone ? '?windowMode=standalone' : '';
     hash = `#/editor/${id}${params}`;
+  } else if (route.name === 'disk') {
+    hash = '#/disk?windowMode=standalone';
   }
   if (replace) {
     window.location.replace(hash);

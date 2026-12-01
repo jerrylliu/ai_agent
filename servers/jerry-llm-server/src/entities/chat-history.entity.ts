@@ -60,6 +60,15 @@ export class ChatHistory {
   @Column({ type: 'longtext', nullable: true })
   documentFailures: string | null;
 
+  /**
+   * 助手消息携带的磁盘分析入口卡片（JSON 数组）
+   * suggest_disk_cleanup 工具经 disk_action_card SSE 事件推给前端，
+   * 前端随消息富化保存，历史加载后入口卡片可回看（否则刷新会话即丢失）
+   * 仅 role=assistant 的消息会有此字段
+   */
+  @Column({ type: 'longtext', nullable: true })
+  diskActions: string | null;
+
   @CreateDateColumn()
   createdAt: Date;
 

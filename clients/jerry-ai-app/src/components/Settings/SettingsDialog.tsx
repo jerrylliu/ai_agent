@@ -1,5 +1,5 @@
 import React, { useEffect, useState, useCallback, useRef } from 'react';
-import { X, Moon, Sun, Zap, Brain, FileText, MessageSquare, Database, Gauge, Trash2, RefreshCw, PenLine, Cpu, Upload } from 'lucide-react';
+import { X, Moon, Sun, Zap, Brain, FileText, MessageSquare, Database, Gauge, Trash2, RefreshCw, PenLine, Cpu, Upload, HardDrive } from 'lucide-react';
 import { Button } from '../ui/button';
 import { Switch } from '../ui/switch';
 import { Input } from '../ui/input';
@@ -11,6 +11,7 @@ import {
   useDataPersonStore,
 } from '../../stores/data-person-store';
 import type { UseUpdateCheckResult } from '../../hooks/useUpdateCheck';
+import { isMobileViewport } from '../../lib/window';
 import {
   getCacheConfig,
   updateCacheConfig,
@@ -1118,6 +1119,48 @@ const SettingsDialog: React.FC<SettingsDialogProps> = ({
               />
             </div>
           </div>
+
+          {/* 分隔线 */}
+          <div className="border-t border-border" />
+
+          {/* 磁盘空间分析（移动端隐藏：磁盘分析是桌面端专属，开关保持默认关闭） */}
+          {!isMobileViewport() && (
+          <div className="space-y-4">
+            <h3 className="text-sm font-medium text-foreground cyberpunk-ms-text">磁盘空间分析</h3>
+
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <HardDrive className="h-4 w-4 text-muted-foreground" />
+                <div>
+                  <p className="text-sm text-foreground cyberpunk-ms-text">AI 深度识别</p>
+                  <p className="text-xs text-muted-foreground cyberpunk-ms-subtext">
+                    读取文件名与版本资源识别具体软件/游戏（一次识别约 3~5 次模型调用，结果缓存 1 小时）；关闭后退回单次解释
+                  </p>
+                </div>
+              </div>
+              <Switch
+                checked={settings.diskDeepIdentifyEnabled}
+                onCheckedChange={(v) => handleSettingChange('diskDeepIdentifyEnabled', v)}
+              />
+            </div>
+
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <HardDrive className="h-4 w-4 text-muted-foreground" />
+                <div>
+                  <p className="text-sm text-foreground cyberpunk-ms-text">自动打开分析窗口</p>
+                  <p className="text-xs text-muted-foreground cyberpunk-ms-subtext">
+                    主聊天识别到清理/扫描磁盘意图时自动打开并选中盘符；仅管理员权限下自动开始扫描，否则停在已选盘等你点击
+                  </p>
+                </div>
+              </div>
+              <Switch
+                checked={settings.autoOpenDiskEnabled}
+                onCheckedChange={(v) => handleSettingChange('autoOpenDiskEnabled', v)}
+              />
+            </div>
+          </div>
+          )}
 
           {/* 分隔线 */}
           <div className="border-t border-border" />

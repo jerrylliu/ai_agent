@@ -20,6 +20,9 @@ import { FeishuEventController } from './controllers/feishu-event.controller.js'
 import { MetricsController } from './controllers/metrics.controller.js';
 import { KgGraphController } from './controllers/kg-graph.controller.js';
 import { KgGraphService } from './services/kg-graph.service.js';
+import { DiskInsightController } from './controllers/disk-insight.controller.js';
+import { DiskDeliveryController } from './controllers/disk-delivery.controller.js';
+import { DiskInsightService } from './services/disk-insight.service.js';
 import { SpeechService } from './services/speech.service.js';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { InjectRepository } from '@nestjs/typeorm';
@@ -42,6 +45,7 @@ import { AutoEvaluation } from './entities/auto-evaluation.entity.js';
 import { SearchFeedback } from './entities/search-feedback.entity.js';
 import { ToolUsage } from './entities/tool-usage.entity.js';
 import { GeneratedDocument } from './entities/generated-document.entity.js';
+import { DiskReportTask } from './entities/disk-report-task.entity.js';
 import { FeishuChatSession } from './entities/feishu-chat-session.entity.js';
 import { ImageDescription } from './entities/image-description.entity.js';
 import { KgEntity } from './entities/kg-entity.entity.js';
@@ -61,6 +65,8 @@ import { KnowledgeSourceSchedulerService } from './services/knowledge-source-sch
 import { SessionService } from './services/session.service.js';
 import { SummaryService } from './services/summary.service.js';
 import { MemoryService } from './services/memory.service.js';
+import { DiskReportDeliveryService } from './services/disk-report-delivery.service.js';
+import { DiskReportDeliverySchedulerService } from './services/disk-report-delivery.scheduler.js';
 import { UsageService } from './services/usage.service.js';
 import { EvaluationService } from './services/evaluation.service.js';
 import { ToolUsageService } from './services/tool-usage.service.js';
@@ -127,6 +133,8 @@ import { initFeishuChatSessionRepository } from './fundamentals/feishu/feishu-ch
         KgExtractOp,
         // 表格规则器（功能 5"表格的 ESLint"）
         TableRule,
+        // 磁盘报告交付任务（扫描摘要上报 → 报告/PDF/发送）
+        DiskReportTask,
       ],
       // 不在 NestJS 启动时加载 migrations：
       // 1. NestJS 运行在 ESM 模式，TypeORM 同步 require 加载 ESM 迁移文件会崩
@@ -161,6 +169,10 @@ import { initFeishuChatSessionRepository } from './fundamentals/feishu/feishu-ch
       KgTriple,
       KgExtractOp,
       TableRule,
+      DiskReportTask,
+      // 交付任务解析"账号注册邮箱"兜底收件人需要 User 仓库
+      //（注意：必须加在 forFeature 里注册 Repository，entities 数组只是建表清单）
+      User,
     ]),
     AuthModule,
   ],
@@ -186,6 +198,10 @@ import { initFeishuChatSessionRepository } from './fundamentals/feishu/feishu-ch
     TableRuleController,
     // 语义填充分批任务（功能 4：start/status/cancel）
     SemanticFillController,
+    // 磁盘空间 AI 洞察（桌面端磁盘分析窗口：单块解释/整体报告/追问）
+    DiskInsightController,
+    // 磁盘报告交付任务（扫描摘要上报 → 报告/PDF/发送，状态轮询）
+    DiskDeliveryController,
   ],
   providers: [
     AppService,
@@ -195,6 +211,11 @@ import { initFeishuChatSessionRepository } from './fundamentals/feishu/feishu-ch
     UsageService,
     EvaluationService,
     DocumentService,
+    // 磁盘空间 AI 洞察（LLM 解释与缓存）
+    DiskInsightService,
+    // 磁盘报告交付任务（扫描摘要 → 报告/PDF/飞书+邮件发送，含失败重试）
+    DiskReportDeliveryService,
+    DiskReportDeliverySchedulerService,
     // AI 表格指令服务（M2 指令下推：LLM 解析意图 + 代码精确执行）
     TableOpsService,
     // 表格规则器服务（功能 5：规则 CRUD + 检查/修复编排 + AI 提议）

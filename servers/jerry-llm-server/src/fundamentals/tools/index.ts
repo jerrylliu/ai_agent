@@ -115,6 +115,10 @@ import {
   executeToggleFeature,
 } from './settings-ops';
 import {
+  suggestDiskCleanupSchema,
+  executeSuggestDiskCleanup,
+} from './suggest-disk-cleanup';
+import {
   queryEvaluationStatsSchema,
   executeQueryEvaluationStats,
 } from './evaluation-ops';
@@ -186,6 +190,7 @@ import {
   attachSseResponseToConfirmation,
 } from '../human-in-the-loop';
 import { sendConfirmationRequest } from '../sse-writer';
+import type { DiskActionCardPayload } from '../sse-writer';
 import { applySelfHealing } from './self-healing';
 // 动态工具选择：核心算法在 tool-selection.ts（仅依赖 logger，可独立单测）。
 // 独立原因见该文件头注释——barrel 拖带 40+ 重依赖导致原逻辑零测试覆盖
@@ -200,6 +205,16 @@ export interface ToolContext {
   modelId?: string;
   res?: any; // SSE Response 对象，用于推送确认请求
   imageModel?: string; // 用户偏好的图片生成模型
+  /** 客户端是否已开启"识别到磁盘意图自动打开分析窗口"（仅影响 suggest_disk_cleanup 的回复措辞） */
+  autoOpenDisk?: boolean;
+  /**
+   * 请求级磁盘入口卡片收集器
+   *
+   * suggest_disk_cleanup 把卡片登记到这里，prompt.ts 在流结束时随用量上报，
+   * 由 Controller 服务端落库到 chat_history.diskActions——不依赖前端富化补写。
+   * 必须由每次请求单独创建，否则并发请求会互相污染。
+   */
+  diskActions?: DiskActionCardPayload[];
   originalQuery?: string; // 用户原始输入（用于缓存 key 生成，避免 LLM 生成的工具参数有微小差异导致缓存不命中）
   /**
    * 请求级"文档导出意图"收集器（P1）
@@ -471,6 +486,13 @@ function buildToolsMap(): Record<string, ToolDefinition> {
     });
   }
 
+  // ---------------- suggest_disk_cleanup（客户端入口卡片，无需外部配置） ----------------
+  // 只发一张卡片事件，不扫描不删除；客户端点击才打开磁盘分析窗口
+  tools.suggest_disk_cleanup = {
+    schema: suggestDiskCleanupSchema,
+    executor: executeSuggestDiskCleanup as (params: any, context?: any) => Promise<any>,
+  };
+
   // ---------------- send_notification（飞书/邮件/Webhook 任一通道可用即注册） ----------------
   if (isSendNotificationAvailable()) {
     tools.send_notification = {
@@ -595,6 +617,7 @@ const TOOL_COMPACT_DESCRIPTIONS: Record<string, string> = {
   get_knowledge_status: '查看知识库统计向量库状态与索引重建进度',
   rebuild_knowledge_index: '全量重建向量索引的重活，检索质量异常时才用',
   get_system_status: '查看系统设置当前模型Key是否配置功能开关状态',
+  suggest_disk_cleanup: '弹出磁盘分析入口卡片，用户想清理、扫描或检查磁盘空间时使用',
   switch_model: '切换全局对话模型所有端生效，Key未配置会失败',
   toggle_feature: '开关记忆摘要等功能的全局默认，未自定义设备自动跟随',
   query_evaluation_stats: '查询回答质量评估统计点赞点踩与AI判分编造明细',
@@ -690,6 +713,9 @@ const TOOL_COMPACT_PARAM_DESCRIPTIONS: Record<
     confirm: '是否确认执行',
   },
   get_system_status: {},
+  suggest_disk_cleanup: {
+    reason: '建议理由（引用用户目标）',
+  },
   switch_model: {
     modelId: '目标模型ID',
   },

@@ -34,6 +34,11 @@ import type { AppSettings } from "../stores/settings-store";
 import { useSettingsStore } from "../stores/settings-store";
 import { generateId, generateSessionId } from "../lib/utils";
 import { ERROR_MESSAGE } from "../lib/constants";
+import { isTauri, isMobileViewport } from "../lib/window";
+import {
+  DEFAULT_DISK_VOLUME,
+  openDiskAnalyzerWithIntent,
+} from "../lib/disk-intent";
 import { Session, Message, HistoryItem, WorkflowProgress } from "../types/session";
 
 // 类型来源已迁移到 types/session（Message.workflowCards 需引用），此处 re-export 保持兼容
@@ -247,6 +252,9 @@ export function useChat(
   const pendingDocRefreshRef = useRef(false);
   // 知识源变更事件挂起标记：同上，生成结束后补发，避免流式期间界面闪动
   const pendingKsRefreshRef = useRef(false);
+  // 自动打开磁盘分析窗口的限流：每轮对话最多一次，避免同一轮里工具重复触发反复弹窗。
+  // 不加时间冷却：跨轮打开必然由用户再发一次消息触发（明确意图），冷却反而会吞掉快速追问
+  const autoOpenedDiskThisRoundRef = useRef(false);
 
   // 辅助: 标记会话有内容 + 持久化
   const markSessionHasContent = (sessionId: string) => {
@@ -514,6 +522,10 @@ export function useChat(
           // 还原持久化的文档生成失败回执（后端已反序列化为数组）
           documentFailures: Array.isArray(msg.documentFailures)
             ? msg.documentFailures
+            : undefined,
+          // 还原持久化的磁盘分析入口卡片（后端已反序列化为数组）
+          diskActions: Array.isArray(msg.diskActions)
+            ? msg.diskActions
             : undefined,
         }));
         setMessages(formattedMessages);
@@ -873,6 +885,8 @@ export function useChat(
     setMessages((prev) => [...prev, userMessage]);
     setIsTyping(true);
     isTypingRef.current = true;
+    // 新一轮对话：重置"自动打开"的本轮额度（每轮最多自动打开一次窗口）
+    autoOpenedDiskThisRoundRef.current = false;
     activeGeneratingSessionIdRef.current = currentSessionId;
     setPendingImages([]);
     setPendingDocuments([]);
@@ -952,6 +966,11 @@ export function useChat(
           summaryEnabled: appSettings?.summaryEnabled ?? true,
           injectMemory: appSettings?.injectMemoryOnNewSession ?? true,
           imageModel: appSettings?.imageModel ?? "wan2.7-image-pro",
+          // 仅桌面端 + 开关开启时，工具回复才用"已为你打开窗口"的措辞（移动端恒关）
+          autoOpenDisk:
+            (appSettings?.autoOpenDiskEnabled ?? false) &&
+            isTauri() &&
+            !isMobileViewport(),
           onToolStatus: (event) => {
             setToolStatuses((prev) => {
               // 更新同名工具的状态，或追加新工具
@@ -1014,6 +1033,48 @@ export function useChat(
                   : msg,
               ),
             );
+          },
+          onDiskActionCard: (event) => {
+            // 实时把磁盘分析入口卡片挂到正在生成的 AI 消息上（ChatBubble 渲染卡片）。
+            // 持久化由服务端完成：卡片在工具执行时已登记，随助手回复一并落库，
+            // 会话刷新重建消息时从 chat_history.diskActions 还原，无需前端补写
+            setMessages((prev) =>
+              prev.map((msg) =>
+                msg.id === assistantMessageId
+                  ? {
+                      ...msg,
+                      diskActions: [...(msg.diskActions || []), event],
+                    }
+                  : msg,
+              ),
+            );
+
+            // 自动打开：普通清理请求看开关；报告/深度扫描诉求无视开关
+            //（报告要真实数据，深度扫描要点按钮提权，都值得直接把窗口带到用户面前）
+            // 移动端（安卓）不展示/不触发任何磁盘功能：磁盘分析是桌面端专属
+            const settingsState = useSettingsStore.getState();
+            const report = event.report?.requested ? event.report : undefined;
+            const shouldOpen = !!report || event.deepScan || settingsState.autoOpenDiskEnabled;
+            if (!shouldOpen || !isTauri() || isMobileViewport()) return;
+            if (autoOpenedDiskThisRoundRef.current) return;
+            // 先置位防并发双开，失败时回滚：额度不应被一次失败的 invoke 消耗掉
+            autoOpenedDiskThisRoundRef.current = true;
+            void openDiskAnalyzerWithIntent({
+              // 用户没提盘符时按共享约定默认 C 盘；窗口侧会再校验该盘是否存在
+              volume: event.volume ?? DEFAULT_DISK_VOLUME,
+              autoScan: true,
+              deepScan: event.deepScan === true,
+              report: report
+                ? {
+                    channels: report.channels,
+                    explicitEmails: report.explicitEmails,
+                    explicitFeishuIds: report.explicitFeishuIds,
+                  }
+                : undefined,
+            }).catch((err) => {
+              autoOpenedDiskThisRoundRef.current = false;
+              console.warn("[useChat] 自动打开磁盘分析窗口失败", err);
+            });
           },
           onDocumentFailed: (event) => {
             // 实时把生成失败记录挂到正在生成的 AI 消息上（ChatBubble 渲染失败提示）
@@ -1151,6 +1212,7 @@ export function useChat(
       // 服务端 saveChatHistory 的幂等保护会把同内容重复保存转为缺失字段补充。
       // 为什么必须合并为一次：各自独立 POST 会并发 findOne→整行 save，
       // 后写者的旧快照会覆盖先写者刚补的字段（富化丢失），单次请求天然消除竞态
+      // 注意：磁盘入口卡片不在此列——它由服务端在工具执行时登记并随回复落库
       const enrichmentPayload: {
         workflowCards?: typeof workflowCardsCollected;
         citations?: typeof streamCitations;

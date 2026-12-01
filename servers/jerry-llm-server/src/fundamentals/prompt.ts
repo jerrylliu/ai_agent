@@ -60,6 +60,7 @@ import {
   sendContentReset,
   sendReviewResult,
 } from './sse-writer';
+import type { DiskActionCardPayload } from './sse-writer';
 
 // 【AI 输出自检】（方案 C：草稿态显示）流结束后的最终回答审核 + fail-open 放行。
 // reviewFinalAnswer：用快速模型审最终回答（fail-open，任何异常放行）；
@@ -164,6 +165,8 @@ import { formatSearchResultAsSummary } from './tools/search-web';
 //   config 是从环境变量收敛后的强类型配置对象。
 import { logger } from './logger';
 import { config } from './config';
+// 磁盘意图规则：与 suggest_disk_cleanup 工具的执行守卫共用（避免两处正则漂移）
+import { matchesDiskIntent } from './disk-intent';
 import { metrics } from './metrics';
 import { z } from 'zod';
 import { parseLlmJson, parseToolResultJson } from './llm-json-parser';
@@ -444,11 +447,102 @@ function renderCollectedAssetBlocks(params: {
 export interface ToolIntentDetection {
   /** 是否需要强制 LLM 必须调用工具（true 时 tool_choice 不能用 auto） */
   shouldForce: boolean;
-  /** 锁定到的具体工具名（如能精准识别），为空则用 'required' 让模型自选 */
+  /** 仅在"恰好命中一个意图"时给出；多意图时为 undefined，避免互相遮蔽 */
   specificTool?: string;
+  /** 本轮命中的全部工具意图（规则表顺序，天然去重） */
+  matchedTools: string[];
   /** 命中的判断依据（用于日志和调试） */
   reason: string;
 }
+
+/**
+ * 允许首轮硬锁 tool_choice 的工具白名单。
+ *
+ * 只放"无副作用、可重复执行"的工具：锁错最多多生成一张图 / 多弹一张卡片，用户可忽略。
+ * send_notification / delete_* / manage_session 等有副作用的工具**永不硬锁**：
+ * 命中时只降级为 tool_choice='required'，由模型自行选择 + HITL 确认兜底。
+ */
+export const SAFE_LOCKABLE_TOOLS: ReadonlySet<string> = new Set([
+  'generate_image',
+  'create_mindmap',
+  'generate_chart',
+  'suggest_disk_cleanup',
+]);
+
+// ---- 动词集合：表示"创造、产出某物"的所有常见说法 ----
+// 中英文混合，覆盖正式/口语/敬语/祈使
+const CREATE_VERBS =
+  '生成|创建|制作|做(?:一|个|出)?|画|绘制|帮我.{0,5}(?:做|画|生成|搞|弄|来)|给我.{0,5}(?:做|画|生成|来)|来.{0,3}个|来.{0,3}张|输出|产出|create|generate|make|draw|build|design';
+
+// ---- generate_image：图片/图像/照片/海报/封面/插画 ----
+// 兼容 "XX图"（风景图、星空图、海报图等任意 N 字定语 + 图）
+const IMAGE_INTENT_PATTERN = new RegExp(
+  `(?:${CREATE_VERBS}).{0,20}(?:图片|图像|照片|海报|封面|插画|插图|画作|画|壁纸|头像|logo|图$|图[，。、；！？\\s]|image|photo|picture|poster|illustration|wallpaper|avatar)`,
+  'i',
+);
+
+// ---- create_mindmap：思维导图/脑图/知识图谱（结构化） ----
+const MINDMAP_INTENT_PATTERN = new RegExp(
+  `(?:${CREATE_VERBS}).{0,20}(?:思维导图|脑图|知识图谱|结构图|大纲图|mindmap|mind map)`,
+  'i',
+);
+
+// ---- generate_chart：图表/折线图/柱状图/饼图/雷达图/趋势图 ----
+const CHART_INTENT_PATTERN = new RegExp(
+  `(?:${CREATE_VERBS}).{0,20}(?:图表|折线图|柱状图|条形图|饼图|雷达图|散点图|趋势图|分布图|占比图|chart|line chart|bar chart|pie chart|radar chart)`,
+  'i',
+);
+
+// ---- send_notification：发邮件/发送到邮箱（明确动作 + 邮箱实体） ----
+// 仅当同时出现"发/发送"和"邮箱/邮件/email"才触发，避免误判"我邮箱是 xxx"
+const SEND_EMAIL_INTENT_PATTERN =
+  /(?:发送?|寄|email).{0,30}(?:邮箱|邮件|email|@)/i;
+
+// ---- suggest_disk_cleanup：清理/扫描磁盘（需同时命中"对象 + 诉求"） ----
+// 规则本体在 fundamentals/disk-intent.ts 中共享（工具执行守卫也用同一份，避免两处漂移）
+
+// ---- 兜底：用户明确说"调用工具"等元描述（罕见但存在） ----
+const META_TOOL_INTENT_PATTERN = /调用.{0,5}工具|use.{0,5}tool|call.{0,5}function/i;
+
+/**
+ * 单条意图规则（数据驱动）
+ *
+ * 旧实现是 if-return 链，命中第一条就返回，导致"扫描C盘并发邮箱"只识别出邮件。
+ * 改为规则表后：全部规则都会被检查，多意图全部收集，顺序不再决定谁遮蔽谁。
+ */
+interface IntentRule {
+  tool: string;
+  reason: string;
+  match: (text: string) => boolean;
+}
+
+const INTENT_RULES: readonly IntentRule[] = [
+  {
+    tool: 'generate_image',
+    reason: '匹配图片生成关键词',
+    match: (text) => IMAGE_INTENT_PATTERN.test(text),
+  },
+  {
+    tool: 'create_mindmap',
+    reason: '匹配思维导图关键词',
+    match: (text) => MINDMAP_INTENT_PATTERN.test(text),
+  },
+  {
+    tool: 'generate_chart',
+    reason: '匹配图表生成关键词',
+    match: (text) => CHART_INTENT_PATTERN.test(text),
+  },
+  {
+    tool: 'send_notification',
+    reason: '匹配邮件发送关键词',
+    match: (text) => SEND_EMAIL_INTENT_PATTERN.test(text),
+  },
+  {
+    tool: 'suggest_disk_cleanup',
+    reason: '匹配磁盘清理意图',
+    match: (text) => matchesDiskIntent(text),
+  },
+];
 
 /**
  * 根据用户消息检测是否表达了"必须调用工具"的意图。
@@ -464,78 +558,36 @@ export interface ToolIntentDetection {
  *   "生成一张星空图片"      → specificTool='generate_image'
  *   "画一个西安天气图表"    → specificTool='generate_chart'
  *   "做一个前端学习思维导图" → specificTool='create_mindmap'
+ *   "扫描C盘并发到邮箱"     → matchedTools=['send_notification','suggest_disk_cleanup']（多意图不锁单一工具）
  *   "帮我做点什么"           → shouldForce=false（太模糊）
  */
 export function detectToolIntent(userMessage: string): ToolIntentDetection {
   if (!userMessage || userMessage.trim().length === 0) {
-    return { shouldForce: false, reason: '空消息' };
+    return { shouldForce: false, matchedTools: [], reason: '空消息' };
   }
   const text = userMessage.toLowerCase();
 
-  // ---- 动词集合：表示"创造、产出某物"的所有常见说法 ----
-  // 中英文混合，覆盖正式/口语/敬语/祈使
-  const createVerbs =
-    '生成|创建|制作|做(?:一|个|出)?|画|绘制|帮我.{0,5}(?:做|画|生成|搞|弄|来)|给我.{0,5}(?:做|画|生成|来)|来.{0,3}个|来.{0,3}张|输出|产出|create|generate|make|draw|build|design';
-
-  // ---- 1. generate_image：图片/图像/照片/海报/封面/插画 ----
-  // 兼容 "XX图"（风景图、星空图、海报图等任意 N 字定语 + 图）
-  // 兼容英文 image/photo/picture/poster/illustration
-  const imagePattern = new RegExp(
-    `(?:${createVerbs}).{0,20}(?:图片|图像|照片|海报|封面|插画|插图|画作|画|壁纸|头像|logo|图$|图[，。、；！？\\s]|image|photo|picture|poster|illustration|wallpaper|avatar)`,
-    'i',
-  );
-  if (imagePattern.test(text)) {
+  // 收集全部命中意图（不再"首个命中就返回"）：多意图时谁也不会遮蔽谁
+  const matched = INTENT_RULES.filter((rule) => rule.match(text));
+  if (matched.length > 0) {
     return {
       shouldForce: true,
-      specificTool: 'generate_image',
-      reason: '匹配图片生成关键词',
+      // 只有恰好一个意图才给出 specificTool，多意图交给模型/DM 自选
+      specificTool: matched.length === 1 ? matched[0].tool : undefined,
+      matchedTools: matched.map((rule) => rule.tool),
+      reason: matched.map((rule) => rule.reason).join('；'),
     };
   }
 
-  // ---- 2. create_mindmap：思维导图/脑图/知识图谱（结构化） ----
-  const mindmapPattern = new RegExp(
-    `(?:${createVerbs}).{0,20}(?:思维导图|脑图|知识图谱|结构图|大纲图|mindmap|mind map)`,
-    'i',
-  );
-  if (mindmapPattern.test(text)) {
+  if (META_TOOL_INTENT_PATTERN.test(text)) {
     return {
       shouldForce: true,
-      specificTool: 'create_mindmap',
-      reason: '匹配思维导图关键词',
+      matchedTools: [],
+      reason: '用户明确要求调用工具',
     };
   }
 
-  // ---- 3. generate_chart：图表/折线图/柱状图/饼图/雷达图/趋势图 ----
-  const chartPattern = new RegExp(
-    `(?:${createVerbs}).{0,20}(?:图表|折线图|柱状图|条形图|饼图|雷达图|散点图|趋势图|分布图|占比图|chart|line chart|bar chart|pie chart|radar chart)`,
-    'i',
-  );
-  if (chartPattern.test(text)) {
-    return {
-      shouldForce: true,
-      specificTool: 'generate_chart',
-      reason: '匹配图表生成关键词',
-    };
-  }
-
-  // ---- 4. send_notification：发邮件/发送到邮箱（明确动作 + 邮箱实体） ----
-  // 仅当同时出现"发/发送"和"邮箱/邮件/email"才触发，避免误判"我邮箱是 xxx"
-  const sendEmailPattern = /(?:发送?|寄|email).{0,30}(?:邮箱|邮件|email|@)/i;
-  const hasEmailAction = sendEmailPattern.test(text);
-  if (hasEmailAction) {
-    return {
-      shouldForce: true,
-      specificTool: 'send_notification',
-      reason: '匹配邮件发送关键词',
-    };
-  }
-
-  // ---- 兜底：用户明确说"调用工具"等元描述（罕见但存在） ----
-  if (/调用.{0,5}工具|use.{0,5}tool|call.{0,5}function/i.test(text)) {
-    return { shouldForce: true, reason: '用户明确要求调用工具' };
-  }
-
-  return { shouldForce: false, reason: '未识别强烈工具意图' };
+  return { shouldForce: false, matchedTools: [], reason: '未识别强烈工具意图' };
 }
 
 /**
@@ -797,7 +849,7 @@ ${artifactDescriptions.map((d, i) => `  ${i + 1}. ${d}`).join('\n')}
  *
  * @param userMessage 用户原始消息
  * @param aiResponse AI 回复文本
- * @param intentDetection 用户意图检测（含 specificTool，用于确定预期产物）
+ * @param intentDetection 用户意图检测（含 matchedTools，用于确定预期产物）
  * @param abortController 取消控制器
  * @returns isMouthCannon=true 表示判定为嘴炮
  */
@@ -807,11 +859,8 @@ async function detectMouthCannonLayer3(
   intentDetection: ToolIntentDetection | null,
   abortController?: AbortController,
 ): Promise<{ isMouthCannon: boolean; reason: string }> {
-  // 确定预期工具列表
-  const expectedTools: string[] = [];
-  if (intentDetection?.specificTool) {
-    expectedTools.push(intentDetection.specificTool);
-  }
+  // 预期工具用"全部命中意图"：多意图时只看 specificTool 会漏判/误判
+  const expectedTools: string[] = intentDetection?.matchedTools ?? [];
 
   // ==================== Layer 1：正则产物预筛 ====================
   if (hasArtifactMarkers(aiResponse, expectedTools)) {
@@ -1573,6 +1622,14 @@ export interface UsageData {
     title: string;
     snippet: string;
   }>;
+  /**
+   * 本轮回答需要落库的磁盘分析入口卡片。
+   * 由 suggest_disk_cleanup 在请求级收集器登记，随 onUsageComplete 上抛 →
+   * Controller 服务端落库时一并写入 chat_history.diskActions。
+   * 为什么必须在落库链路上：落库行若无卡片，自动落库广播触发的会话刷新
+   * 会用无卡片的数据库行覆盖前端内存，表现为卡片闪一下消失。
+   */
+  diskActions?: DiskActionCardPayload[];
 }
 
 /**
@@ -2138,6 +2195,8 @@ async function promptWithFunctionCalling(
   sessionId?: string,
   onUsageComplete?: (usage: UsageData) => void,
   imageModel?: string,
+  /** 客户端是否已开启"识别到磁盘意图自动打开分析窗口"（仅影响工具回复措辞） */
+  autoOpenDisk?: boolean,
 ) {
   // 读取当前激活模型的元信息（厂商、是否支持多模态/FC、上下文长度等）
   const modelInfo = getModelInfo();
@@ -2175,11 +2234,13 @@ async function promptWithFunctionCalling(
   // 方案：提前用 detectToolIntent 识别用户意图工具，若该工具不在当前 Agent 白名单，
   //       自动切回 general Agent（不限制工具），保证用户能拿到结果。
   const intentDetection = detectToolIntent(promptText || '');
-  if (intentDetection.shouldForce && intentDetection.specificTool) {
+  if (intentDetection.shouldForce) {
     const whitelist = routing.agent.toolWhitelist; // general 为 undefined = 不限制
-    const toolAvailable =
-      !whitelist || whitelist.includes(intentDetection.specificTool);
-    if (!toolAvailable) {
+    // 多意图时逐一检查：任一意图工具不在白名单，就要 fallback（否则该诉求会被静默丢掉）
+    const unavailableTools = whitelist
+      ? intentDetection.matchedTools.filter((tool) => !whitelist.includes(tool))
+      : [];
+    if (unavailableTools.length > 0) {
       const originalAgentRole = routing.agent.role;
       const originalAgentName = routing.agent.name;
       routing.agent = getAgent('general');
@@ -2190,12 +2251,38 @@ async function promptWithFunctionCalling(
           originalAgentRole,
           originalAgentName,
           fallbackAgentRole: routing.agent.role,
-          requestedTool: intentDetection.specificTool,
+          unavailableTools,
+          matchedTools: intentDetection.matchedTools,
           reason: intentDetection.reason,
         },
       );
       // 追加上下文提示，让模型知道用户原意，避免重复询问
-      fcSystemPrompt += `\n\n注意：用户最初意图是调用 ${intentDetection.specificTool} 工具，请直接帮用户完成该操作。`;
+      fcSystemPrompt += `\n\n注意：用户本轮涉及以下工具意图：${intentDetection.matchedTools.join('、')}，请直接帮用户完成这些操作。`;
+    }
+    if (intentDetection.matchedTools.includes('suggest_disk_cleanup')) {
+      // general Agent 工具多，模型容易只给文字建议而不给入口；
+      // 该工具只弹一张卡片、不扫描不删除，这里明确要求调用它
+      fcSystemPrompt +=
+        '\n\n注意：用户本轮想清理、扫描或检查磁盘。请调用 suggest_disk_cleanup 工具给出「磁盘分析」入口卡片，'
+        + '并说明：开启自动打开时会直接弹窗并预选盘符，管理员权限下自动开始扫描，否则等待用户点击开始；'
+        + '不要删除任何文件；不要声称已经扫描或已经清理。';
+      // 多意图时补一条顺序约束：磁盘报告必须来自真实扫描，发送不能抢跑
+      const otherIntents = intentDetection.matchedTools.filter(
+        (tool) => tool !== 'suggest_disk_cleanup',
+      );
+      if (otherIntents.length > 0) {
+        fcSystemPrompt += `\n用户本轮还有其它诉求（${otherIntents.join('、')}）：请先给出磁盘入口卡片，`
+          + '并说明扫描完成后系统会自动基于真实扫描结果生成报告并发送到用户指定渠道；'
+          + '不要调用 send_notification 发送磁盘报告，不要编造扫描数据或报告内容，也不要声称已经发送。';
+      }
+    }
+    // 单一副作用意图（如"发到邮箱"）不再硬锁（避免误发），但要明确告知模型优先调用，
+    // 否则 tool_choice='required' 下模型可能随便挑一个工具，导致原诉求落空
+    if (
+      intentDetection.specificTool &&
+      !SAFE_LOCKABLE_TOOLS.has(intentDetection.specificTool)
+    ) {
+      fcSystemPrompt += `\n\n注意：用户本轮明确要使用 ${intentDetection.specificTool} 工具，请优先调用它完成操作。`;
     }
   }
 
@@ -2351,32 +2438,37 @@ async function promptWithFunctionCalling(
     caps.supportsToolChoice &&
     filteredToolSchemas.length > 0
   ) {
-    // 检查锁定的具体工具是否在白名单内（防止 Agent 路由删掉了该工具）
-    const targetToolAvailable = intentDetection.specificTool
-      ? filteredToolSchemas.some(
-          (s) => s?.function?.name === intentDetection.specificTool,
-        )
-      : false;
-    if (intentDetection.specificTool && targetToolAvailable) {
-      // 用户意图非常明确（如"生成一张图片"），且工具确实可用，锁定到具体工具
+    // 只有"单一意图 + 安全工具"才硬锁；副作用工具（发邮件/删文档等）永不锁死
+    const specificTool = intentDetection.specificTool;
+    const lockableTool =
+      specificTool &&
+      SAFE_LOCKABLE_TOOLS.has(specificTool) &&
+      filteredToolSchemas.some((s) => s?.function?.name === specificTool)
+        ? specificTool
+        : undefined;
+    if (lockableTool) {
+      // 用户意图非常明确（如"生成一张图片"），且工具无副作用，锁定到具体工具
       toolChoiceParam = {
         type: 'function',
-        function: { name: intentDetection.specificTool },
+        function: { name: lockableTool },
       };
-      logger.info('FC模式：检测到强烈工具意图，锁定 tool_choice 到具体工具', {
+      logger.info('FC模式：检测到强烈工具意图，锁定 tool_choice 到安全工具', {
         module: 'PromptService',
-        tool: intentDetection.specificTool,
+        tool: lockableTool,
         reason: intentDetection.reason,
       });
     } else {
-      // 用户表达了工具意图但具体工具不可用 / 意图不够精确，强制必须调用某个工具
+      // 多意图 / 工具有副作用 / 具体工具不可用：只强制"必须调工具"，由模型自选
       // 注意：'required' 在工具列表为空时会报错，所以前面已经判断 length>0
       toolChoiceParam = 'required';
       logger.info('FC模式：检测到工具意图，设置 tool_choice = required', {
         module: 'PromptService',
         reason: intentDetection.reason,
-        specificToolUnavailable:
-          !!intentDetection.specificTool && !targetToolAvailable,
+        matchedTools: intentDetection.matchedTools,
+        specificTool,
+        specificToolLockable: specificTool
+          ? SAFE_LOCKABLE_TOOLS.has(specificTool)
+          : false,
       });
     }
   } else if (intentDetection.shouldForce && !caps.supportsToolChoice) {
@@ -2550,6 +2642,11 @@ async function promptWithFunctionCalling(
   // 模型调用 generate_document 只给 title + format 时登记在这里，流式结束后用本轮回复正文落盘。
   const docIntents: GenerateDocumentIntent[] = [];
 
+  // 请求级磁盘入口卡片收集器（与 docIntents 同理，每次请求独立创建）。
+  // suggest_disk_cleanup 在执行时把卡片登记到这里；流结束时随用量上报，
+  // 由 Controller 在服务端落库——会话刷新重建消息时卡片不会丢失。
+  const diskActions: DiskActionCardPayload[] = [];
+
   // 两阶段交付：请求级交付计划收集器（与 docIntents 同理，每次请求独立创建）。
   // send_notification 在聊天链路中只登记 DeliveryPlan（不真实发送），本函数末尾
   // 统一交给 DeliveryExecutor 执行——发送前完成附件引用完整性校验 + 幂等去重。
@@ -2683,6 +2780,8 @@ async function promptWithFunctionCalling(
             imageModel,
             originalQuery: promptText,
             docIntents,
+            diskActions,
+            autoOpenDisk,
           });
           collectToolAssets(call.name, result);
           toolCallsMade.push({ name: call.name, args: call.args });
@@ -3208,6 +3307,8 @@ async function promptWithFunctionCalling(
             imageModel,
             originalQuery: promptText,
             docIntents,
+            diskActions,
+            autoOpenDisk,
             // 两阶段交付：send_notification 登记交付计划，循环收口统一发送
             deliveryPlans,
             iteration,
@@ -3777,6 +3878,8 @@ async function promptWithFunctionCalling(
                     imageModel,
                     originalQuery: promptText,
                     docIntents,
+                    diskActions,
+                    autoOpenDisk,
                     // 两阶段交付：流式阶段的 send_notification 同样只登记，
                     // 与 FC 循环共用同一收集器，由循环收口统一发送
                     deliveryPlans,
@@ -4123,6 +4226,7 @@ async function promptWithFunctionCalling(
               retrievedDocumentIds: [...fcRetrievedDocIds],
               retrievedContexts: fcRetrievedContexts,
               citations: fcCitations,
+              diskActions: diskActions.length > 0 ? diskActions : undefined,
             });
           }
         } catch (streamError: any) {
@@ -4315,6 +4419,7 @@ async function promptWithFunctionCalling(
             assistantMessage: fcAssistantContent,
             retrievedDocumentIds: [...fcRetrievedDocIds],
             retrievedContexts: fcRetrievedContexts,
+            diskActions: diskActions.length > 0 ? diskActions : undefined,
           });
         }
         return aiMessage;
@@ -4494,6 +4599,7 @@ async function promptWithFunctionCalling(
           retrievedDocumentIds: [...fcRetrievedDocIds],
           retrievedContexts: fcRetrievedContexts,
           citations: forcedCitations,
+          diskActions: diskActions.length > 0 ? diskActions : undefined,
         });
       }
     } catch (streamError: any) {
@@ -4604,6 +4710,8 @@ export const promptTemplate = async (
   sessionId?: string,
   onUsageComplete?: (usage: UsageData) => void,
   imageModel?: string,
+  /** 客户端是否已开启"识别到磁盘意图自动打开分析窗口"（仅影响工具回复措辞） */
+  autoOpenDisk?: boolean,
 ) => {
   const modelInfo = getModelInfo();
   let fcError: any = null;
@@ -4627,6 +4735,7 @@ export const promptTemplate = async (
         sessionId,
         onUsageComplete,
         imageModel,
+        autoOpenDisk,
       );
     } catch (err: any) {
       fcError = err;

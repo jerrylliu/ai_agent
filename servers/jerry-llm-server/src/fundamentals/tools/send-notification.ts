@@ -27,6 +27,7 @@ import crypto from 'crypto';
 import { z } from 'zod';
 import { logger } from '../logger';
 import { config } from '../config';
+import { matchesDiskIntent } from '../disk-intent';
 import { assertPublicHttpUrlResolvable } from '../url-guard';
 import { tryParseJsonString } from './tool-param-coerce';
 import {
@@ -1433,6 +1434,41 @@ export async function executeSendNotification(
 
   // 自动提取正文 Markdown 图片转附件（保证"图随文走"，不依赖模型主动传 attachments）
   mergeContentImagesIntoAttachments(params);
+
+  // ==================== 磁盘报告守卫 ====================
+  // 用户本轮是"扫描磁盘并出报告发飞书/邮箱"时，报告必须由客户端扫描完成后
+  // 自动生成并发送（真实数据在客户端）。模型在聊天里没有扫描结果，任何
+  // send_notification 调用都只能编造内容——直接拒绝并引导回入口卡片流程。
+  // 已带真实文档附件（fc://document/）时放行，兼容用户先手动生成报告再发送的场景。
+  const hasDocumentAttachment = (params.attachments ?? []).some((a) =>
+    a.url?.startsWith('fc://document/'),
+  );
+  if (
+    context?.originalQuery &&
+    matchesDiskIntent(context.originalQuery) &&
+    !hasDocumentAttachment
+  ) {
+    logger.warn('send_notification：磁盘报告尚未生成，拒绝发送', {
+      module: 'Tool:SendNotification',
+      channel: params.channel,
+    });
+    return {
+      success: false,
+      channel: params.channel,
+      delivered: 0,
+      errors: [
+        '磁盘报告尚未生成：扫描与报告生成在客户端完成，聊天侧没有真实扫描数据，不能发送。',
+      ],
+      suggestion: {
+        action: 'fix_params',
+        reason:
+          '本轮属于磁盘扫描/报告请求，报告需基于客户端真实扫描结果生成，聊天侧无法编造。',
+        hint:
+          '不要再次调用 send_notification。请改为调用 suggest_disk_cleanup 给出「磁盘分析」入口卡片：'
+          + '客户端会在扫描完成后自动生成报告并发送到用户指定的飞书/邮箱，无需你发送。',
+      },
+    };
+  }
 
   logger.info('send_notification：开始发送', {
     module: 'Tool:SendNotification',

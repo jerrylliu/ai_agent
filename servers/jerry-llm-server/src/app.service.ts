@@ -36,7 +36,13 @@ export class AppService {
     abortController?: AbortController,
     imageModel?: string,
     /** 流式结束后的助手完整回复回调（供 Controller 做服务端自动落库，数据完整性不依赖客户端网络） */
-    onAssistantReply?: (reply: string, citations?: unknown[]) => void,
+    onAssistantReply?: (
+      reply: string,
+      citations?: unknown[],
+      diskActions?: unknown[],
+    ) => void,
+    /** 客户端是否开启"自动打开磁盘分析窗口"：透传到工具上下文，仅影响回复措辞 */
+    autoOpenDisk?: boolean,
   ) {
     // 获取会话摘要（如果摘要功能已启用）
     let sessionSummary: string | undefined;
@@ -118,10 +124,17 @@ export class AppService {
         ) {
           // citations：3 条流式完成路径从 prompt.ts 解析点贯通而来，
           // 使服务端落库行从源头携带引用，避免前端富化保存不广播导致首渲丢失
-          onAssistantReply(usage.assistantMessage, usage.citations);
+          // diskActions 同理：卡片由 suggest_disk_cleanup 登记在请求级收集器中，
+          // 落库行从源头携带，会话刷新重建消息时卡片不会消失
+          onAssistantReply(
+            usage.assistantMessage,
+            usage.citations,
+            usage.diskActions,
+          );
         }
       },
       imageModel,
+      autoOpenDisk,
     );
   }
 

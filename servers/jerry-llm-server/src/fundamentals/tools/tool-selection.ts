@@ -66,6 +66,8 @@ export const TOOL_SEMANTIC_DESCRIPTIONS: Record<string, string> = {
   // ---------------- 设置域 / 评估 / 收藏工具（第 3 批） ----------------
   get_system_status:
     '!!系统状态 !!当前模型 !!什么模型 设置 状态 Key配置 功能开关 开着吗 用哪个模型',
+  suggest_disk_cleanup:
+    '!!清理磁盘 !!清理C盘 !!清理D盘 !!C盘满了 !!磁盘满了 !!空间不足 !!扫描磁盘 !!扫描C盘 !!检查磁盘 !!检查C盘 !!磁盘分析 清理 磁盘 硬盘 空间 占用 腾出 释放 大文件 垃圾文件 删除文件 瘦身 扫盘 扫描 检查 排查 分析',
   switch_model:
     '!!切换模型 !!换模型 !!换个模型 切换 换 模型 改用 换个大模型 用某某模型',
   toggle_feature:

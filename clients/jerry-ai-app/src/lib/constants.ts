@@ -47,6 +47,15 @@ export const API_ENDPOINTS = {
   // 抽取已从自动调度改为人工触发：全量入队 / 单篇入队（单篇需再拼 `/${documentId}`）
   KG_EXTRACT_ALL: `${API_BASE_URL}/api/kg/extract/all`,
   KG_EXTRACT_DOCUMENT: `${API_BASE_URL}/api/kg/extract/document`,
+  // 磁盘空间 AI 洞察（桌面端磁盘分析窗口：单块解释/整体报告/追问）
+  DISK_INTERPRET: `${API_BASE_URL}/api/disk/interpret`,
+  DISK_REPORT: `${API_BASE_URL}/api/disk/report`,
+  DISK_FOLLOWUP: `${API_BASE_URL}/api/disk/followup`,
+  // 目录对话：SSE 长连接（带客户端工具）+ 工具结果回传
+  DISK_CHAT: `${API_BASE_URL}/api/disk/chat`,
+  DISK_TOOL_RESULT: `${API_BASE_URL}/api/disk/tool-result`,
+  // 报告交付任务：提交扫描摘要 → 后端生成报告/PDF 并发送（状态轮询）
+  DISK_DELIVERY_TASKS: `${API_BASE_URL}/api/disk/delivery-tasks`,
 } as const;
 
 export const MAX_HISTORY_ITEMS = 10;

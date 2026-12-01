@@ -130,7 +130,11 @@ jest.mock('@langchain/core/messages', () => ({
 
 // ==================== Import 被测模块 ====================
 
-import { detectToolIntent, ToolIntentDetection } from './prompt';
+import {
+  detectToolIntent,
+  SAFE_LOCKABLE_TOOLS,
+  ToolIntentDetection,
+} from './prompt';
 import {
   routeRequest,
   getAgent,
@@ -185,6 +189,123 @@ describe('Agent 能力协商逻辑（P2）', () => {
       expect(result.shouldForce).toBe(true);
       expect(result.specificTool).toBe('generate_chart');
     });
+
+    it('"我想清理C盘" → shouldForce=true, specificTool=suggest_disk_cleanup', () => {
+      const result = detectToolIntent('我想清理C盘');
+      expect(result.shouldForce).toBe(true);
+      expect(result.specificTool).toBe('suggest_disk_cleanup');
+    });
+
+    it('"C盘空间不足，哪些能删" → shouldForce=true, specificTool=suggest_disk_cleanup', () => {
+      const result = detectToolIntent('C盘空间不足，哪些能删');
+      expect(result.shouldForce).toBe(true);
+      expect(result.specificTool).toBe('suggest_disk_cleanup');
+    });
+
+    it('"清理聊天记录" → 不触发磁盘入口（只有清理没有磁盘对象）', () => {
+      const result = detectToolIntent('清理聊天记录');
+      expect(result.specificTool).toBeUndefined();
+    });
+  });
+
+  // ==================== 多意图：全部收集、不互相遮蔽 ====================
+  describe('detectToolIntent 多意图收集', () => {
+    it('"扫描C盘并生成报告发送到飞书和QQ邮箱" → 磁盘 + 邮件都命中，且不锁单一工具', () => {
+      const result = detectToolIntent(
+        '帮我扫描或检查一下c盘，并生成报告发送到我的飞书和qq邮箱',
+      );
+      expect(result.shouldForce).toBe(true);
+      expect(result.matchedTools).toEqual(
+        expect.arrayContaining(['suggest_disk_cleanup', 'send_notification']),
+      );
+      // 多意图时不给 specificTool，避免首轮被其中一个工具锁死
+      expect(result.specificTool).toBeUndefined();
+    });
+
+    it('"生成一张图片并发送到我的邮箱" → 图片 + 邮件都命中', () => {
+      const result = detectToolIntent('生成一张图片并发送到我的邮箱');
+      expect(result.matchedTools).toEqual(
+        expect.arrayContaining(['generate_image', 'send_notification']),
+      );
+      expect(result.specificTool).toBeUndefined();
+    });
+
+    it('"帮我扫描一下C盘" → 新增"扫描"关键词也能命中磁盘', () => {
+      const result = detectToolIntent('帮我扫描一下C盘');
+      expect(result.shouldForce).toBe(true);
+      expect(result.specificTool).toBe('suggest_disk_cleanup');
+      expect(result.matchedTools).toEqual(['suggest_disk_cleanup']);
+    });
+
+    it('"检查一下C盘有没有大文件" → "检查 + 大文件"命中磁盘', () => {
+      const result = detectToolIntent('检查一下C盘有没有大文件');
+      expect(result.specificTool).toBe('suggest_disk_cleanup');
+    });
+
+    it('"C:\\Users 占用太大" → 路径形式的盘符仍能命中磁盘', () => {
+      const result = detectToolIntent('C:\\Users 占用太大，帮我清理一下');
+      expect(result.specificTool).toBe('suggest_disk_cleanup');
+    });
+  });
+
+  // ==================== 否定用例：不应误触发 ====================
+  describe('detectToolIntent 否定用例', () => {
+    it.each([
+      '清理聊天记录',
+      '扫描二维码',
+      '检查邮箱设置',
+      '删除邮件',
+      '分析这份报告',
+      // 英文语境里的 "option c:" 不应被当成盘符（配合中文诉求词才能真正验证收紧）
+      'option c: 删除这一行',
+    ])('"%s" → 不命中任何强制意图', (input) => {
+      const result = detectToolIntent(input);
+      expect(result.matchedTools).toHaveLength(0);
+      expect(result.specificTool).toBeUndefined();
+    });
+  });
+
+  // ==================== 磁盘概念提问：不应触发入口 ====================
+  describe('磁盘概念提问不触发磁盘意图', () => {
+    it.each(['C盘是什么', '磁盘是什么', 'C盘和D盘有什么区别'])(
+      '"%s" → 不命中 suggest_disk_cleanup',
+      (input) => {
+        const result = detectToolIntent(input);
+        expect(result.matchedTools).not.toContain('suggest_disk_cleanup');
+      },
+    );
+
+    it('"C盘是什么盘，帮我清理一下" → 仍按操作意图命中', () => {
+      const result = detectToolIntent('C盘是什么盘，帮我清理一下');
+      expect(result.specificTool).toBe('suggest_disk_cleanup');
+    });
+  });
+
+  // ==================== 锁定白名单：副作用工具永不硬锁 ====================
+  describe('SAFE_LOCKABLE_TOOLS 锁定策略', () => {
+    it('无副作用、可重复执行的工具才在锁定白名单内', () => {
+      expect(SAFE_LOCKABLE_TOOLS.has('generate_image')).toBe(true);
+      expect(SAFE_LOCKABLE_TOOLS.has('create_mindmap')).toBe(true);
+      expect(SAFE_LOCKABLE_TOOLS.has('generate_chart')).toBe(true);
+      expect(SAFE_LOCKABLE_TOOLS.has('suggest_disk_cleanup')).toBe(true);
+    });
+
+    it('有副作用的工具不在锁定白名单内', () => {
+      for (const tool of [
+        'send_notification',
+        'manage_session',
+        'delete_document',
+        'execute_workflow',
+      ]) {
+        expect(SAFE_LOCKABLE_TOOLS.has(tool)).toBe(false);
+      }
+    });
+
+    it('"把结果发送到我的QQ邮箱" → 单意图可给出 specificTool，但不允许硬锁', () => {
+      const result = detectToolIntent('把结果发送到我的QQ邮箱');
+      expect(result.specificTool).toBe('send_notification');
+      expect(SAFE_LOCKABLE_TOOLS.has(result.specificTool!)).toBe(false);
+    });
   });
 
   // ==================== 能力协商核心逻辑：路由 + 白名单检查 ====================
@@ -215,6 +336,7 @@ describe('Agent 能力协商逻辑（P2）', () => {
       const intent: ToolIntentDetection = {
         shouldForce: true,
         specificTool: 'generate_image',
+        matchedTools: ['generate_image'],
         reason: '匹配图片生成关键词',
       };
 
@@ -242,6 +364,7 @@ describe('Agent 能力协商逻辑（P2）', () => {
       const intent: ToolIntentDetection = {
         shouldForce: true,
         specificTool: 'generate_image',
+        matchedTools: ['generate_image'],
         reason: '匹配图片生成关键词',
       };
 
@@ -258,6 +381,7 @@ describe('Agent 能力协商逻辑（P2）', () => {
       const intent: ToolIntentDetection = {
         shouldForce: true,
         specificTool: 'generate_image',
+        matchedTools: ['generate_image'],
         reason: '匹配图片生成关键词',
       };
 

@@ -19,6 +19,7 @@
  */
 
 import type { Response } from 'express';
+import { z } from 'zod';
 import { CitationsEventSchema } from './citations.js';
 import { logger } from './logger.js';
 
@@ -140,6 +141,82 @@ export function sendSessionAction(
 }
 
 /**
+ * 发送 disk_action_card 事件（磁盘分析入口卡片）
+ *
+ * 主聊天识别到"清理磁盘/空间不足"的诉求时推送，前端渲染成一张带按钮的卡片。
+ * 卡片只是入口：真正打开窗口、扫描、清理都由用户点击后主动发起，
+ * 服务端因此不需要（也不允许）在这里触发任何磁盘操作。
+ */
+/**
+ * 磁盘分析入口卡片的数据结构
+ *
+ * 与前端 DiskActionCardEvent 保持一致：既是 SSE 事件负载，
+ * 也是随助手消息持久化到 chat_history 的内容（刷新会话后可回看）。
+ */
+export interface DiskActionCardPayload {
+  /** 用户提到的盘符（如 "C:"），未提到则不传 */
+  volume?: string;
+  /** 一句话说明为什么建议打开（来自模型，用于卡片副标题） */
+  reason: string;
+  /**
+   * 深度扫描诉求（来自用户原话的确定性解析，如"深度扫描C盘"）。
+   *
+   * 客户端收到后：窗口打开后高亮引导用户点「深度扫描」按钮（UAC 前保留
+   * 一次用户手势，Windows 不允许程序自发表起提权弹窗）。
+   */
+  deepScan?: boolean;
+  /**
+   * 扫描完成后是否要自动生成报告并发送（来自用户原话的确定性解析）
+   *
+   * 客户端拿到后：即使用户关闭了"自动打开分析窗口"，也要为报告任务打开并扫描；
+   * 扫描完成后把摘要提交给后端交付任务。
+   */
+  report?: {
+    requested: boolean;
+    channels: Array<'feishu' | 'email'>;
+    explicitEmails?: string[];
+    explicitFeishuIds?: string[];
+  };
+}
+
+/** 磁盘卡片出站校验：与前端 DiskActionCardEvent 契约同源，出口 parse 防结构异常事件 */
+const DiskActionCardPayloadSchema = z
+  .object({
+    volume: z.string().max(8).optional(),
+    reason: z.string(),
+    deepScan: z.boolean().optional(),
+    report: z
+      .object({
+        requested: z.boolean(),
+        channels: z.array(z.enum(['feishu', 'email'])).min(1),
+        explicitEmails: z.array(z.string()).optional(),
+        explicitFeishuIds: z.array(z.string()).optional(),
+      })
+      .optional(),
+  })
+  .strict();
+
+export function sendDiskActionCard(
+  res: Response | undefined,
+  data: DiskActionCardPayload,
+) {
+  if (!res || res.writableEnded) return;
+  // 出站 parse：payload 由工具层构造，结构异常（如上游塞了脏字段）在此拦截，
+  // 不让前端拿到无法识别的事件；失败记录日志并发降级卡片（仅 reason）
+  const parsed = DiskActionCardPayloadSchema.safeParse(data);
+  const payload = parsed.success
+    ? (parsed.data as DiskActionCardPayload)
+    : ({ reason: data.reason || '建议打开磁盘分析窗口' } as DiskActionCardPayload);
+  if (!parsed.success) {
+    logger.warn('disk_action_card payload 结构异常，已降级发送', {
+      module: 'SSEWriter',
+      issues: parsed.error.issues.map((i) => `${i.path.join('.')}: ${i.message}`),
+    });
+  }
+  res.write(`event: disk_action_card\ndata: ${JSON.stringify(payload)}\n\n`);
+}
+
+/**
  * 发送 content 事件（AI 回复文本）
  * 文本通过 JSON.stringify 编码，确保多行文本和特殊字符安全传输
  */
@@ -241,6 +318,22 @@ export function sendWorkflowEvent(
     | 'workflow_complete',
   data: Record<string, any>,
 ) {
+  if (!res || res.writableEnded) return;
+  res.write(`event: ${eventType}\ndata: ${JSON.stringify(data)}\n\n`);
+}
+
+/**
+ * 发送磁盘分析对话事件
+ *
+ * 事件类型：disk_tool_call / disk_activity / disk_final / disk_error
+ * 与主聊天流分离：客户端收到 disk_tool_call 后执行本地工具（Rust），
+ * 再把结果 POST 回 /api/disk/tool-result 唤醒后端。
+ */
+export function sendDiskEvent(
+  res: Response | undefined,
+  eventType: 'disk_tool_call' | 'disk_activity' | 'disk_final' | 'disk_error',
+  data: unknown,
+): void {
   if (!res || res.writableEnded) return;
   res.write(`event: ${eventType}\ndata: ${JSON.stringify(data)}\n\n`);
 }

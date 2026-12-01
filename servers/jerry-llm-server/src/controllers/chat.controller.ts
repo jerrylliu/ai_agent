@@ -112,6 +112,7 @@ export class ChatController {
       summaryEnabled?: boolean; // 摘要功能开关
       injectMemory?: boolean; // 是否注入记忆到上下文
       imageModel?: string; // 图片生成模型偏好
+      autoOpenDisk?: boolean; // 客户端已开启"识别到磁盘意图自动打开分析窗口"（仅影响工具回复措辞）
     },
     // @Res() 注入 Express 原生 Response 对象，用于手动控制流式响应
     @Res() res: Response,
@@ -215,7 +216,7 @@ export class ChatController {
         // 改为服务端内网落库后，数据完整性不再依赖客户端网络。
         // 幂等性：SessionService.saveChatHistory 对同角色同内容的重复保存会去重，
         // 旧版客户端的 /chat/history 保存与此处不会产生双写重复。
-        (reply: string, citations?: unknown[]) => {
+        (reply: string, citations?: unknown[], diskActions?: unknown[]) => {
           if (!body.sessionId) return;
           const sessionId = body.sessionId;
           const uid = req.userId;
@@ -231,6 +232,10 @@ export class ChatController {
               undefined,
               undefined,
               citations,
+              // 磁盘入口卡片：由工具在请求级收集器中登记，落库行从源头携带，
+              // 自动保存广播触发的会话刷新即可直接渲染卡片（不闪失）
+              undefined,
+              diskActions,
             )
             .then((saved) => {
               logger.info('服务端已自动落库助手回复', {
@@ -261,6 +266,8 @@ export class ChatController {
             });
           });
         },
+        // 客户端是否开启"自动打开磁盘分析窗口"：仅用于让工具回复措辞与真实行为一致
+        body.autoOpenDisk,
       );
     } finally {
       // 必须在 finally 释放：业务异常 / 客户端断开 / 正常完成都要释放锁
@@ -399,6 +406,7 @@ export class ChatController {
       workflowCards?: unknown[];
       citations?: unknown[];
       documentFailures?: unknown[];
+      diskActions?: unknown[];
     },
     @Req() req: any,
   ) {
@@ -412,6 +420,7 @@ export class ChatController {
       body.workflowCards,
       body.citations,
       body.documentFailures,
+      body.diskActions,
     );
 
     void this.syncWebMessageToFeishu(

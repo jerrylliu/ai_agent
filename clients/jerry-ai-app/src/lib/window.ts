@@ -22,6 +22,19 @@ export function isTauri(): boolean {
 }
 
 /**
+ * 当前是否为移动端视口（< 768px）
+ *
+ * 与 useIsMobile 断点一致，供非 Hook 场景使用（如 SSE 回调、事件监听）。
+ * 用途：磁盘分析是桌面端专属功能——手机聊天里不展示磁盘卡片、不自动开窗。
+ */
+export function isMobileViewport(): boolean {
+  return (
+    typeof window !== 'undefined' &&
+    window.matchMedia('(max-width: 767px)').matches
+  );
+}
+
+/**
  * 当前窗口是否是独立编辑器窗口（通过 URL query 判断）
  */
 export function isStandaloneWindow(): boolean {
@@ -107,6 +120,19 @@ export async function closeCurrentWindow(): Promise<void> {
     return;
   }
   window.close();
+}
+
+/**
+ * 打开磁盘空间分析窗口（桌面端专属）
+ *
+ * 独立窗口加载 #/disk?windowMode=standalone（Rust 侧单例：已存在则激活前置）。
+ * 非 Tauri 环境（浏览器 dev）静默忽略——磁盘扫描依赖 Rust 命令，浏览器无意义。
+ * @returns 窗口 label（Tauri）；浏览器环境返回空字符串
+ */
+export async function openDiskAnalyzerWindow(): Promise<string> {
+  if (!isTauri()) return '';
+  const { invoke } = await import('@tauri-apps/api/core');
+  return invoke<string>('open_disk_analyzer_window');
 }
 
 /**
