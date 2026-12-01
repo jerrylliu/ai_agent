@@ -9,6 +9,17 @@ export interface AppSettings {
   imageModel: 'wan2.7-image' | 'wan2.7-image-pro';
   /** 编辑器 AI 自动补全开关（关闭后不再触发幽灵补全请求） */
   autoCompleteEnabled: boolean;
+  /**
+   * 磁盘空间分析：AI 深度识别开关。
+   * 开启时目录对话可用本地工具（列目录/特征文件/版本资源）识别具体软件或游戏；
+   * 关闭后退回单次解释，成本回到现状。
+   */
+  diskDeepIdentifyEnabled: boolean;
+  /**
+   * 磁盘空间分析：主聊天识别到磁盘意图时自动打开分析窗口。
+   * 默认关闭（用户授权后才自动）；开启后自动选盘，管理员权限下才会自动开始扫描。
+   */
+  autoOpenDiskEnabled: boolean;
 }
 
 /**
@@ -61,6 +72,8 @@ export const useSettingsStore = create<SettingsState>()(
       injectMemoryOnNewSession: true,
       imageModel: 'wan2.7-image-pro',
       autoCompleteEnabled: true,
+      diskDeepIdentifyEnabled: true,
+      autoOpenDiskEnabled: false,
       customizedFeatures: [],
       // 聊天直传上限本地缓存：初始值与历史基线一致（5 万），启动后由服务端配置覆盖
       uploadExtractMaxChars: 50000,

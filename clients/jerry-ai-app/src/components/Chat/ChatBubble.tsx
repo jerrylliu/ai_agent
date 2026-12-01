@@ -3,11 +3,12 @@ import { Button } from "../ui/button";
 import { Database, ThumbsUp, ThumbsDown, Pencil, FileText, Download, FileCode, FileType, ExternalLink, Loader2, CheckCheck, RefreshCw, AlertTriangle, FileX } from "lucide-react";
 import MarkdownRenderer from "./MarkdownRenderer";
 import { FileCard } from "./FileCard";
+import { DiskActionCard } from "./DiskActionCard";
 import { PopupMenu, type PopupMenuItem } from "../ui/popup-menu";
 import { formatTime, sanitizeMessageContent } from "../../lib/utils";
 import type { Message, MessageAttachment, DocumentFailure, MessageDocumentCard, WorkflowProgress, CitationItem } from "../../types/session";
 import { submitFeedback, getDocumentVersions, exportVersion, getDocumentByTitle } from "../../lib/api";
-import { openEditorWithContent, openEditorWindow } from "../../lib/window";
+import { openEditorWithContent, openEditorWindow, isMobileViewport } from "../../lib/window";
 
 /* ============== 引用溯源锚点 ============== */
 
@@ -642,6 +643,15 @@ const ChatBubble: React.FC<ChatBubbleProps> = ({
                   <div className="mt-2 space-y-2">
                     {message.documentFailures.map((failure, failIdx) => (
                       <DocumentFailureCard key={`${failure.filename}-${failIdx}`} failure={failure} />
+                    ))}
+                  </div>
+                )}
+                {/* 磁盘分析入口卡片（disk_action_card SSE 事件归集，点击才打开窗口）
+                    移动端不渲染：磁盘分析是桌面端专属功能，手机上不出任何磁盘 UI */}
+                {!isMobileViewport() && message.diskActions && message.diskActions.length > 0 && (
+                  <div className="mt-2 space-y-2">
+                    {message.diskActions.map((card, cardIdx) => (
+                      <DiskActionCard key={`disk-action-${cardIdx}`} card={card} />
                     ))}
                   </div>
                 )}

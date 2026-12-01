@@ -1,6 +1,7 @@
 import "./new.css";
 import ChatAgent from "./pages/ChatAgent";
 import DocumentEditorPage from "./pages/DocumentEditorPage";
+import DiskAnalyzerPage from "./pages/DiskAnalyzerPage";
 import { navigateToChat, useRoute } from "./lib/router";
 import { useTheme } from "./hooks/useTheme";
 
@@ -12,17 +13,6 @@ function App() {
 
   const route = useRoute();
 
-  // 调试：打印当前 URL 信息
-  if (typeof window !== 'undefined') {
-    console.log('[App] location:', {
-      href: window.location.href,
-      hash: window.location.hash,
-      pathname: window.location.pathname,
-      search: window.location.search,
-      route,
-    });
-  }
-
   return (
     <div className="h-full w-full">
       {route.name === 'editor' ? (
@@ -31,6 +21,8 @@ function App() {
           standalone={route.standalone}
           onClose={navigateToChat}
         />
+      ) : route.name === 'disk' ? (
+        <DiskAnalyzerPage />
       ) : (
         <ChatAgent />
       )}

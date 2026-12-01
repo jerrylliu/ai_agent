@@ -1,3 +1,6 @@
+/** 磁盘分析入口卡片事件（与 lib/sse-parser 的 disk_action_card 事件同源） */
+import type { DiskActionCardEvent } from '@/lib/sse-parser';
+
 export interface Session {
   id: number;
   sessionId: string;
@@ -7,6 +10,7 @@ export interface Session {
   createdAt: string;
   updatedAt: string;
 }
+
 
 export interface MessageAttachment {
   /** 文件 key（用于拼接下载/预览 URL，与后端 fc://document/{key} 对应） */
@@ -68,6 +72,12 @@ export interface Message {
   attachments?: MessageAttachment[];
   /** AI 消息生成失败的文档（document_failed SSE 事件归集） */
   documentFailures?: DocumentFailure[];
+  /**
+   * AI 消息携带的磁盘分析入口卡片（disk_action_card SSE 事件归集）
+   * 随助手消息持久化（刷新会话/轮询重建消息后仍可回看）；
+   * 点击才打开磁盘分析窗口，不会自动扫描或删除文件
+   */
+  diskActions?: DiskActionCardEvent[];
   /**
    * 用户消息携带的文档卡片（聊天里上传文档时附加）
    * UI 渲染时把它们展示成卡片，不在 message.content 里堆全文

@@ -166,6 +166,8 @@ const ChatAgent: React.FC = () => {
     injectMemoryOnNewSession,
     imageModel,
     autoCompleteEnabled,
+    diskDeepIdentifyEnabled,
+    autoOpenDiskEnabled,
     updateSettings,
   } = useSettingsStore();
   // 传递给 useChat 的 appSettings 对象
@@ -175,6 +177,8 @@ const ChatAgent: React.FC = () => {
     injectMemoryOnNewSession,
     imageModel,
     autoCompleteEnabled,
+    diskDeepIdentifyEnabled,
+    autoOpenDiskEnabled,
   };
   const toast = useToastStore();
   const confirm = useConfirmStore();

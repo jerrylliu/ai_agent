@@ -23,6 +23,7 @@
 
 import type { ToolStatusEvent, SessionAction, ReviewResultEvent } from './api';
 import type { CitationItem } from '@/types/session';
+import type { DiskReportChannel } from '@/types/disk';
 
 export interface SSEEvent {
   eventType: string;
@@ -101,6 +102,36 @@ export interface FileCardEvent {
 }
 
 /**
+ * 磁盘分析入口卡片事件
+ *
+ * 主聊天识别到"清理磁盘 / 空间不足"的诉求时推送。
+ * 卡片只是入口：点击才打开磁盘分析窗口，不会自动扫描，也不会删除文件。
+ */
+export interface DiskActionCardEvent {
+  /** 用户提到的盘符（如 "C:"），未提到时缺省 */
+  volume?: string;
+  /** 建议理由（模型生成，展示在卡片副标题） */
+  reason: string;
+  /**
+   * 深度扫描诉求（后端确定性解析用户原话，如"深度扫描C盘"）。
+   * 窗口打开后高亮引导用户点「深度扫描」按钮（UAC 前保留一次用户手势）。
+   */
+  deepScan?: boolean;
+  /**
+   * 扫描完成后是否自动生成报告并发送（后端确定性解析用户原话）
+   *
+   * 带此字段时：即使"自动打开分析窗口"开关关闭，也要打开窗口并自动扫描；
+   * 扫描完成后由分析窗口把真实摘要提交给后端交付任务。
+   */
+  report?: {
+    requested: boolean;
+    channels: DiskReportChannel[];
+    explicitEmails?: string[];
+    explicitFeishuIds?: string[];
+  };
+}
+
+/**
  * generate_document 生成失败回执事件
  * 延迟落盘失败时后端推送，前端在 AI 消息下方展示失败提示
  * （替代"文件悄悄消失"——模型说生成但用户拿不到任何反馈）
@@ -161,6 +192,8 @@ export function handleSSEEvents(
     onConfirmationRequest?: (event: ConfirmationRequestEvent) => void;
     onConfirmationResolved?: (event: { id: string; confirmed: boolean; source: 'web' | 'feishu' }) => void;
     onFileCard?: (event: FileCardEvent) => void;
+    /** 磁盘分析入口卡片（用户点击才打开窗口） */
+    onDiskActionCard?: (event: DiskActionCardEvent) => void;
     /** generate_document 生成失败回执（延迟落盘失败时后端推送） */
     onDocumentFailed?: (event: DocumentFailedEvent) => void;
     onWorkflowEvent?: (event: WorkflowEvent) => void;
@@ -226,6 +259,15 @@ export function handleSSEEvents(
           callbacks.onFileCard?.(fileEvent);
         } catch (e) {
           console.warn('解析 file_card 事件失败:', e);
+        }
+        break;
+      }
+      case 'disk_action_card': {
+        try {
+          const cardEvent: DiskActionCardEvent = JSON.parse(event.eventData);
+          callbacks.onDiskActionCard?.(cardEvent);
+        } catch (e) {
+          console.warn('解析 disk_action_card 事件失败:', e);
         }
         break;
       }

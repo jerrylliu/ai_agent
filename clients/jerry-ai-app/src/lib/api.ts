@@ -3,11 +3,24 @@ import { API_ENDPOINTS, API_BASE_URL } from "./constants";
 import { Session, Message } from "../types/session";
 import type { CitationItem } from "../types/session";
 import type { AppVersionInfo } from "../types/update";
+import type {
+  DiskChatRequest,
+  DiskDigest,
+  DiskFollowupRequest,
+  DiskInterpretRequest,
+  DiskInterpretResult,
+  DiskRecipientInput,
+  DiskReportRequest,
+  DiskReportResult,
+  DiskReportTaskView,
+  DiskToolResultPayload,
+} from "../types/disk";
 import {
   parseSSEFrames,
   handleSSEEvents,
   type ConfirmationRequestEvent,
   type FileCardEvent,
+  type DiskActionCardEvent,
   type DocumentFailedEvent,
   type WorkflowEvent,
 } from "./sse-parser";
@@ -16,6 +29,7 @@ import {
 export type {
   ConfirmationRequestEvent,
   FileCardEvent,
+  DiskActionCardEvent,
   DocumentFailedEvent,
   WorkflowEvent,
 } from "./sse-parser";
@@ -34,6 +48,8 @@ export interface ChatHistoryItem {
   citations?: unknown[];
   /** 助手消息生成失败的文档（document_failed 回执，随消息持久化供历史恢复） */
   documentFailures?: unknown[];
+  /** 助手消息的磁盘分析入口卡片（随消息持久化，刷新会话后不丢失） */
+  diskActions?: unknown[];
 }
 
 export interface ChatHistoryRecord extends ChatHistoryItem {
@@ -403,6 +419,13 @@ export async function getAIResponse(
         }) => void)
       | null;
     onFileCard?: ((event: FileCardEvent) => void) | null;
+    /** 磁盘分析入口卡片（disk_action_card SSE 事件，用户点击才打开窗口） */
+    onDiskActionCard?: ((event: DiskActionCardEvent) => void) | null;
+    /**
+     * 客户端是否已开启「识别到磁盘意图时自动打开分析窗口」。
+     * 仅用于让工具回复措辞与真实行为一致（已打开 / 请点击卡片），不改变服务端行为。
+     */
+    autoOpenDisk?: boolean | null;
     /** generate_document 生成失败回执（document_failed SSE 事件） */
     onDocumentFailed?: ((event: DocumentFailedEvent) => void) | null;
     onCitations?: ((event: { citations: CitationItem[] }) => void) | null;
@@ -438,6 +461,7 @@ export async function getAIResponse(
   const workflowEventCallback = options?.onWorkflowEvent ?? null;
   const confirmationResolvedCallback = options?.onConfirmationResolved ?? null;
   const fileCardCallback = options?.onFileCard ?? null;
+  const diskActionCardCallback = options?.onDiskActionCard ?? null;
   const documentFailedCallback = options?.onDocumentFailed ?? null;
   const documentFailedEvents: DocumentFailedEvent[] = [];
   const citationsCallback = options?.onCitations ?? null;
@@ -499,6 +523,11 @@ export async function getAIResponse(
               fileCards.push(event);
               if (fileCardCallback) {
                 fileCardCallback(event);
+              }
+            },
+            onDiskActionCard: (event) => {
+              if (diskActionCardCallback) {
+                diskActionCardCallback(event);
               }
             },
             onDocumentFailed: (event) => {
@@ -3874,4 +3903,140 @@ export async function triggerKgExtractDocument(
     },
   );
   return handleResponse<KgTriggerResponse>(response);
+}
+
+// ==================== 磁盘空间 AI 洞察（桌面端磁盘分析窗口） ====================
+
+/**
+ * POST /api/disk/interpret：单块解释
+ * 传入文件/目录元数据，返回"这是什么/能否删/风险等级"的结构化说明（后端带缓存）。
+ */
+export async function interpretDiskItem(
+  req: DiskInterpretRequest,
+): Promise<DiskInterpretResult> {
+  const response = await fetch(API_ENDPOINTS.DISK_INTERPRET, {
+    method: "POST",
+    headers: getAuthHeaders(),
+    body: JSON.stringify(req),
+  });
+  return handleResponse<DiskInterpretResult>(response);
+}
+
+/**
+ * POST /api/disk/report：整体分析报告
+ * 传入根层 top 项，返回 markdown 报告 + 结构化清理建议。
+ */
+export async function analyzeDiskReport(
+  req: DiskReportRequest,
+): Promise<DiskReportResult> {
+  const response = await fetch(API_ENDPOINTS.DISK_REPORT, {
+    method: "POST",
+    headers: getAuthHeaders(),
+    body: JSON.stringify(req),
+  });
+  return handleResponse<DiskReportResult>(response);
+}
+
+/**
+ * POST /api/disk/followup：详情面板追问
+ * 带当前节点上下文与面板内对话历史的多轮自由问答。
+ */
+export async function askDiskFollowup(
+  req: DiskFollowupRequest,
+): Promise<{ answer: string }> {
+  const response = await fetch(API_ENDPOINTS.DISK_FOLLOWUP, {
+    method: "POST",
+    headers: getAuthHeaders(),
+    body: JSON.stringify(req),
+  });
+  return handleResponse<{ answer: string }>(response);
+}
+
+/**
+ * POST /api/disk/chat：目录对话（SSE）
+ *
+ * 返回原始 Response，由 useDiskChat 逐帧解析：
+ * disk_activity / disk_tool_call / disk_final / disk_error。
+ * 传 signal 便于切换节点或关闭面板时中断长连接。
+ */
+export async function startDiskChat(
+  req: DiskChatRequest,
+  signal?: AbortSignal,
+): Promise<Response> {
+  return fetch(API_ENDPOINTS.DISK_CHAT, {
+    method: "POST",
+    headers: getAuthHeaders(),
+    body: JSON.stringify(req),
+    signal,
+  });
+}
+
+/**
+ * POST /api/disk/tool-result：回传客户端工具执行结果，唤醒后端挂起的对话。
+ * 幂等：等待盒已消费/已超时返回 accepted=false，不重复执行副作用。
+ */
+export async function submitDiskToolResult(
+  req: DiskToolResultPayload,
+): Promise<{ accepted: boolean; reason?: string }> {
+  const response = await fetch(API_ENDPOINTS.DISK_TOOL_RESULT, {
+    method: "POST",
+    headers: getAuthHeaders(),
+    body: JSON.stringify(req),
+  });
+  return handleResponse<{ accepted: boolean; reason?: string }>(response);
+}
+
+/**
+ * POST /api/disk/delivery-tasks：提交扫描摘要，创建报告交付任务（202）。
+ *
+ * 后端异步生成报告 + PDF 并发送到飞书/邮箱；客户端只需轮询任务状态，
+ * 关闭分析窗口也不影响任务完成。clientTaskId 幂等。
+ */
+export async function createDiskDeliveryTask(
+  digest: DiskDigest,
+): Promise<DiskReportTaskView> {
+  const response = await fetch(API_ENDPOINTS.DISK_DELIVERY_TASKS, {
+    method: "POST",
+    headers: getAuthHeaders(),
+    body: JSON.stringify(digest),
+  });
+  return handleResponse<DiskReportTaskView>(response);
+}
+
+/** GET /api/disk/delivery-tasks/:id：轮询任务状态 */
+export async function getDiskDeliveryTask(
+  id: string,
+): Promise<DiskReportTaskView> {
+  const response = await fetch(
+    `${API_ENDPOINTS.DISK_DELIVERY_TASKS}/${encodeURIComponent(id)}`,
+    { headers: getAuthHeaders() },
+  );
+  return handleResponse<DiskReportTaskView>(response);
+}
+
+/** POST /api/disk/delivery-tasks/:id/retry：手动重试失败/待补充收件人的任务 */
+export async function retryDiskDeliveryTask(
+  id: string,
+): Promise<DiskReportTaskView> {
+  const response = await fetch(
+    `${API_ENDPOINTS.DISK_DELIVERY_TASKS}/${encodeURIComponent(id)}/retry`,
+    { method: "POST", headers: getAuthHeaders() },
+  );
+  return handleResponse<DiskReportTaskView>(response);
+}
+
+/** POST /api/disk/delivery-tasks/:id/recipients：补充收件人后继续发送 */
+export async function updateDiskDeliveryRecipients(
+  id: string,
+  input: DiskRecipientInput,
+): Promise<DiskReportTaskView> {
+  const response = await fetch(
+    `${API_ENDPOINTS.DISK_DELIVERY_TASKS}/${encodeURIComponent(id)}/recipients`,
+    {
+      method: "POST",
+      headers: getAuthHeaders(),
+      body: JSON.stringify(input),
+    },
+  );
+  return handleResponse<DiskReportTaskView>(response);
 }

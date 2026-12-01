@@ -14,3 +14,4 @@ export { default as ApiKeyDialog } from './ApiKeyDialog';
 export { default as KbFeedbackToast } from './KbFeedbackToast';
 export { default as MarkdownRenderer } from './MarkdownRenderer';
 export { FileCard } from './FileCard';
+export { DiskActionCard } from './DiskActionCard';

@@ -1,5 +1,9 @@
 // Learn more about Tauri commands at https://tauri.app/develop/calling-rust/
 mod commands;
+mod disk_elevate;
+mod disk_probe;
+mod disk_profile;
+mod disk_scanner;
 
 // Manager 仅桌面端 setup 使用（移动端跳过标题栏创建）
 #[cfg(desktop)]
@@ -10,6 +14,10 @@ use tauri_plugin_decorum::WebviewWindowExt;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    // 深度扫描提权子进程：命中 --disk-elevated-scan 参数时以 headless 模式
+    // 执行扫描并写交接文件，随后直接退出（不创建任何窗口/WebView）
+    disk_elevate::run_headless_scan_if_requested();
+
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
@@ -35,6 +43,23 @@ pub fn run() {
             commands::test,
             commands::open_editor_window,
             commands::get_system_stats,
+            // 磁盘空间分析（桌面端专属，移动端命令返回 Err 由前端隐藏入口）
+            commands::get_volumes,
+            commands::disk_is_elevated,
+            commands::scan_volume,
+            commands::cancel_scan,
+            // 深度扫描：提权子进程方案（UAC 弹窗 → headless 扫描 → 文件交接回主进程）
+            disk_elevate::start_elevated_scan,
+            commands::get_scan_status,
+            commands::get_children,
+            commands::get_node_path,
+            // 磁盘探测（AI 客户端工具：由前端在收到 disk_tool_call 后 invoke）
+            commands::disk_list_dir,
+            commands::disk_profile_dir,
+            commands::disk_find_signatures,
+            commands::disk_read_version,
+            commands::disk_probe_bundle,
+            commands::open_disk_analyzer_window,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
