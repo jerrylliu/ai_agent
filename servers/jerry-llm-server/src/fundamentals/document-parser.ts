@@ -346,14 +346,17 @@ async function parsePdfWithMineru(filePath: string): Promise<ParsedDocument> {
   // 从 MinerU 结果中提取图片资源（含图注、章节、前后文等上下文信息）
   const images = extractImagesFromMineru(result.markdown, result.images);
 
-  // 替换 MinerU markdown 中的图片引用为占位符
+  // 替换 MinerU markdown 中的图片引用为占位符（同时记录占位符↔图片路径配对）
   // 原因：MinerU 返回的 ![](images/xxx.jpg) 是内部相对路径，前端无法访问，
   // 且 LLM 看到后会原样复制到回复中导致图片裂图。图片详情已通过独立的图片描述块提供。
-  let text = replaceMineruImageRefs(result.markdown);
+  const { markdown: replacedMd, refPaths } = replaceMineruImageRefs(
+    result.markdown,
+  );
 
   // 公式解释：MinerU 已将公式转为 LaTeX，启用后追加自然语言描述
   // 失败不阻塞主流程，仅影响公式检索质量
   // S3-1 修复：传入 text（已替换图片引用）而非 result.markdown，避免公式解释覆盖图片替换结果
+  let text = replacedMd;
   if (config.formula.enabled) {
     try {
       const formulaResult = await explainFormulas(text, fileName);
@@ -391,6 +394,8 @@ async function parsePdfWithMineru(filePath: string): Promise<ParsedDocument> {
   return {
     text,
     images,
+    // 占位符↔图片路径配对表：供 image-placeholder 把 [图片 N] 还原为可访问 URL
+    imageRefPaths: refPaths,
   };
 }
 
@@ -550,8 +555,16 @@ async function parsePdfWithPdfjs(filePath: string): Promise<ParsedDocument> {
  */
 async function parseWordFile(filePath: string): Promise<ParsedDocument> {
   try {
-    const { text, images } = await extractFromWord(filePath);
-    return { text, images };
+    const { text, images, html } = await extractFromWord(filePath);
+    return {
+      text,
+      images,
+      // Word 占位符 [图片] 无编号，按 DOM 顺序与 images 一一对应（word.ts
+      // 按文档顺序提取），配对表直接用 originalPath 顺序
+      imageRefPaths: images.map((img) => img.originalPath),
+      // 结构化 HTML：编辑器 contentJson 优先走 html-to-tiptap 直转
+      html,
+    };
   } catch (err: any) {
     // convertToHtml 失败时降级到 extractRawText（至少保证文本可用）
     logger.warn('convertToHtml 解析失败，降级到 extractRawText', {
@@ -1158,17 +1171,30 @@ export function sheetTextToXlsx(
  * 替换为 `[图片 N]` 占位符，图片详情通过独立的图片描述块（VLM 生成）提供。
  * 只替换相对路径引用，不影响合法的网络图片 URL（http/https 开头）。
  *
+ * 同时按替换顺序记录每个占位符对应的图片原始路径（refPaths）：
+ * 占位符编号 N ↔ refPaths[N-1] ↔ images 中 originalPath 匹配项——
+ * MinerU images 数组顺序是 API 返回顺序，与文中出现顺序不一定一致，
+ * 消费方（image-placeholder.ts）必须靠 path 精确配对而非位置索引。
+ *
  * @param markdown MinerU 返回的原始 markdown
- * @returns 替换后的 markdown（图片引用变为 [图片 N] 占位符）
+ * @returns markdown（图片引用变为 [图片 N] 占位符）与按序引用路径
  */
-function replaceMineruImageRefs(markdown: string): string {
+function replaceMineruImageRefs(markdown: string): {
+  markdown: string;
+  refPaths: string[];
+} {
   let imgIdx = 0;
+  const refPaths: string[] = [];
   // 匹配 ![alt](path) 格式，排除 http:// 和 https:// 开头的完整 URL
   // MinerU 图片引用都是相对路径（如 images/abc.jpg 或 abc.jpg）
-  return markdown.replace(
+  const replaced = markdown.replace(
     /!\[[^\]]*\]\((?!https?:\/\/)([^)]+)\)/g,
-    () => `[图片 ${++imgIdx}]`,
+    (_full, refPath: string) => {
+      refPaths.push(refPath.trim());
+      return `[图片 ${++imgIdx}]`;
+    },
   );
+  return { markdown: replaced, refPaths };
 }
 
 /**

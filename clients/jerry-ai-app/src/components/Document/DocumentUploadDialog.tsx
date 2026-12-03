@@ -16,7 +16,11 @@ interface DocumentUploadDialogProps {
   onClose: () => void;
 }
 
-export function DocumentUploadDialog({ documents, onSuccess, onClose }: DocumentUploadDialogProps) {
+export function DocumentUploadDialog({
+  documents,
+  onSuccess,
+  onClose,
+}: DocumentUploadDialogProps) {
   const [mode, setMode] = useState<'new' | 'existing'>('new');
   const [selectedDocId, setSelectedDocId] = useState<number | null>(null);
   const [title, setTitle] = useState('');
@@ -71,8 +75,8 @@ export function DocumentUploadDialog({ documents, onSuccess, onClose }: Document
     try {
       const tags = tagsInput
         .split(',')
-        .map(t => t.trim())
-        .filter(t => t.length > 0);
+        .map((t) => t.trim())
+        .filter((t) => t.length > 0);
 
       await uploadDocument(file, {
         documentId: mode === 'existing' ? selectedDocId! : undefined,
@@ -95,10 +99,12 @@ export function DocumentUploadDialog({ documents, onSuccess, onClose }: Document
   };
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
-      <div className="bg-card rounded-xl shadow-2xl w-full max-w-lg border border-border">
+    <div className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-4">
+      {/* 磨砂玻璃面板：半透明底 + backdrop-blur，透出页面轮廓与光晕（与其他
+          浮层半透明底 + backdrop-blur 约定一致）；内层边框高光增强玻璃层次 */}
+      <div className="bg-card/80 dark:bg-slate-900/70 backdrop-blur-xl rounded-xl shadow-2xl w-full max-w-lg border border-white/15 dark:border-white/10 ring-1 ring-black/5">
         {/* 头部 */}
-        <div className="flex items-center justify-between p-4 border-b border-border">
+        <div className="flex items-center justify-between p-4 border-b border-border/70">
           <h3 className="font-semibold flex items-center gap-2">
             <Upload className="h-5 w-5" />
             上传文档
@@ -171,9 +177,11 @@ export function DocumentUploadDialog({ documents, onSuccess, onClose }: Document
               <Label className="text-sm">选择目标文档</Label>
               <div className="mt-1 max-h-40 overflow-y-auto border rounded-lg">
                 {documents.length === 0 ? (
-                  <div className="p-3 text-center text-sm text-muted-foreground">暂无文档</div>
+                  <div className="p-3 text-center text-sm text-muted-foreground">
+                    暂无文档
+                  </div>
                 ) : (
-                  documents.map(doc => (
+                  documents.map((doc) => (
                     <div
                       key={doc.id}
                       className={`p-2.5 cursor-pointer border-b last:border-0 transition-colors ${
@@ -185,7 +193,9 @@ export function DocumentUploadDialog({ documents, onSuccess, onClose }: Document
                     >
                       <div className="font-medium text-sm">{doc.title}</div>
                       {doc.description && (
-                        <div className="text-xs text-muted-foreground truncate">{doc.description}</div>
+                        <div className="text-xs text-muted-foreground truncate">
+                          {doc.description}
+                        </div>
                       )}
                     </div>
                   ))
@@ -215,13 +225,17 @@ export function DocumentUploadDialog({ documents, onSuccess, onClose }: Document
                   <FileText className="h-5 w-5 text-primary" />
                   <div className="text-sm">
                     <span className="font-medium">{file.name}</span>
-                    <span className="text-muted-foreground ml-2">({formatFileSize(file.size)})</span>
+                    <span className="text-muted-foreground ml-2">
+                      ({formatFileSize(file.size)})
+                    </span>
                   </div>
                 </div>
               ) : (
                 <div>
                   <Upload className="h-8 w-8 mx-auto mb-2 text-muted-foreground" />
-                  <p className="text-sm text-muted-foreground">点击选择文件或拖拽到此处</p>
+                  <p className="text-sm text-muted-foreground">
+                    点击选择文件或拖拽到此处
+                  </p>
                   <p className="text-xs text-muted-foreground mt-1">
                     支持 TXT, MD, PDF, DOC, DOCX, CSV, JSON, HTML
                   </p>

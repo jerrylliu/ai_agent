@@ -70,7 +70,15 @@ import {
   computeImageHashExport,
 } from '../fundamentals/vision-translator';
 import { markdownToDocx } from '../fundamentals/document-generator';
-import { runtimePaths } from '../fundamentals/config';
+import { markdownToTiptapJson } from '../fundamentals/markdown-to-tiptap';
+import { runtimePaths, config } from '../fundamentals/config';
+import {
+  substituteImagePlaceholders,
+  createUploadsAssetSaver,
+} from '../fundamentals/image-placeholder';
+import { htmlToTiptapJson } from '../fundamentals/html-to-tiptap';
+import { tiptapToMarkdown } from '../fundamentals/tiptap-to-markdown';
+import { markdownToPdf } from '../fundamentals/pdf-export';
 
 // ==================== 全量重建进度 ====================
 
@@ -154,23 +162,15 @@ export interface ReindexProgress {
 }
 
 /**
- * 把纯文本转换为 Tiptap JSONContent 格式
- * 按行拆分为 paragraph 节点（空行也保留）
- * 与前端 extractDocument 接口的转换逻辑保持一致
+ * 把提取文本（markdown 子集）转换为 Tiptap JSONContent 格式。
+ *
+ * 2026-11-29 由"按空行拆段落"升级为结构化转换：表格/图片/标题/列表/代码块
+ * 现在会产出对应 Tiptap 节点（此前表格变竖线文本、图片变普通文字）。
+ * 实现集中在 fundamentals/markdown-to-tiptap.ts（与 upload.controller 共享，
+ * 纯函数便于测试）；图片节点 type:'image' 由客户端自定义 ImageNode 扩展渲染。
  */
 function textToTiptapJson(text: string): unknown {
-  // 与 upload.controller 的段落拆分逻辑保持一致：
-  // 按空行分段（\n{2,}），每段一个 paragraph 节点
-  const paragraphs = text
-    .split(/\n{2,}/)
-    .map((p) => p.trim())
-    .filter((p) => p.length > 0)
-    .slice(0, 500); // 最多 500 段，防止恶意大文档
-  const content = paragraphs.map((p) => ({
-    type: 'paragraph',
-    content: [{ type: 'text', text: p }],
-  }));
-  return { type: 'doc', content };
+  return markdownToTiptapJson(text);
 }
 
 @Injectable()
@@ -360,8 +360,10 @@ export class DocumentService implements OnApplicationBootstrap {
 
       // 3. 写入 contentJson / contentText（用已解析的全文，不截断）
       if (parsedText) {
+        // 转换器对空内容返回 null：存库保持 null 而非字面量 "null"
+        //（读回端 JSON.parse("null") 虽有兜底，但存库形态应干净）
         const contentJson = textToTiptapJson(parsedText);
-        document.contentJson = JSON.stringify(contentJson);
+        document.contentJson = contentJson ? JSON.stringify(contentJson) : null;
         document.contentText = parsedText;
         // 内容级去重键：所有 contentText 写入点都必须同步重算
         document.contentHash = computeContentHash(parsedText);
@@ -1518,12 +1520,49 @@ export class DocumentService implements OnApplicationBootstrap {
         }
 
         if (fullText) {
-          // 不截断：存储全文供向量库分块索引
-          // 向量库的 addDocuments 会用 RecursiveCharacterTextSplitter 自动分块
-          // 截断会导致 RAG 检索丢失后半部分内容
-          const contentJson = textToTiptapJson(fullText);
+          // 编辑器 contentJson 双路径（方案三第一步）：Word 结构化 HTML 直转
+          // （表格/标题/列表完整保留）；其他格式 [图片 N] 占位符还原为可访问
+          // URL（落盘 uploads）。contentText/contentHash 保持 fullText 占位符
+          // 原样——AI/RAG 上下文无 URL 噪音，内容去重键不受落盘文件名影响
+          const assetSaver = createUploadsAssetSaver(
+            runtimePaths.uploads,
+            config.serverBaseUrl,
+          );
+          let contentJson: unknown;
+          if (parsed.html) {
+            contentJson = htmlToTiptapJson(parsed.html, {
+              images: parsedImages,
+              saveAsset: assetSaver,
+            });
+            logger.info('Word 结构化 HTML 直转完成', {
+              module: 'DocumentService',
+              documentId: document.id,
+              imagesCount: parsedImages.length,
+            });
+          } else {
+            const subst = substituteImagePlaceholders(
+              fullText,
+              parsedImages,
+              parsed.imageRefPaths,
+              assetSaver,
+            );
+            if (subst.placeholderCount > 0) {
+              logger.info('图片占位符还原完成', {
+                module: 'DocumentService',
+                documentId: document.id,
+                placeholderCount: subst.placeholderCount,
+                replacedCount: subst.replacedCount,
+              });
+            }
+            // 不截断：存储全文供向量库分块索引
+            // 向量库的 addDocuments 会用 RecursiveCharacterTextSplitter 自动分块
+            // 截断会导致 RAG 检索丢失后半部分内容
+            contentJson = textToTiptapJson(subst.markdown);
+          }
 
-          document.contentJson = JSON.stringify(contentJson);
+          document.contentJson = contentJson
+            ? JSON.stringify(contentJson)
+            : null;
           document.contentText = fullText;
           // 内容级去重键：所有 contentText 写入点都必须同步重算（见 entity 注释）
           document.contentHash = computeContentHash(fullText);
@@ -2161,7 +2200,7 @@ export class DocumentService implements OnApplicationBootstrap {
    */
   async exportVersion(
     versionId: number,
-    format: 'md' | 'txt' | 'docx' | 'xlsx',
+    format: 'md' | 'txt' | 'docx' | 'xlsx' | 'pdf',
     // xlsx 专用 opt-in：表格含 LookupFill 关联填充声明时，导出改写为 INDEX/MATCH
     // 真实公式（Excel 中可验证/续算）；缺省 false 保持纯值导出
     options?: { withFormulas?: boolean },
@@ -2199,13 +2238,49 @@ export class DocumentService implements OnApplicationBootstrap {
       };
     }
 
-    if (format === 'docx') {
-      // 纯文本按段落用空行分隔，转成 markdown 再生成 docx
-      const markdown = text
-        .split('\n')
-        .filter((l) => l.trim())
-        .join('\n\n');
-      const buffer = await markdownToDocx(markdown, { title: document?.title });
+    if (format === 'docx' || format === 'pdf') {
+      // markdown 来源双轨：contentJson（编辑器保存的结构化内容）反序列化回
+      // markdown——保留标题层级，withToc 静态目录才有真实条目；无 contentJson
+      // 的旧文档回退 contentText 原路径（按段落拼接，无标题结构）。
+      // docx 与 pdf 两个出口共用同一份 markdown（同源内容、统一模板风格）
+      let markdown: string | null = null;
+      if (document?.contentJson) {
+        try {
+          const parsedJson = JSON.parse(document.contentJson);
+          markdown = tiptapToMarkdown(parsedJson);
+        } catch (err: any) {
+          logger.warn(
+            `导出 ${format}：contentJson 解析失败，回退 contentText`,
+            {
+              module: 'DocumentService',
+              versionId,
+              error: err.message,
+            },
+          );
+        }
+      }
+      if (!markdown) {
+        markdown = text
+          .split('\n')
+          .filter((l) => l.trim())
+          .join('\n\n');
+      }
+      if (format === 'pdf') {
+        // PDF 出口：固定样式 HTML 模板 + headless Chrome 打印（pdf-export.ts）。
+        // 与 docx 同源内容、风格统一；排版由模板写死，编辑前后零样式漂移
+        const buffer = await markdownToPdf(markdown, {
+          title: document?.title,
+        });
+        return {
+          buffer,
+          fileName: `${baseName}.pdf`,
+          mimeType: 'application/pdf',
+        };
+      }
+      const buffer = await markdownToDocx(markdown, {
+        title: document?.title,
+        withToc: true,
+      });
       return {
         buffer,
         fileName: `${baseName}.docx`,

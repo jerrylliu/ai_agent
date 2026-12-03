@@ -25,3 +25,23 @@ Object.defineProperty(globalThis, 'localStorage', {
   writable: true,
   configurable: true,
 });
+
+/**
+ * jsdom 未实现 matchMedia：ChatBubble 等组件经 useIsMobile → isMobileViewport
+ * 调用它，缺失会在渲染 AI 消息时直接 TypeError（14 个用例崩）。提供最小 mock：
+ * 默认桌面视口（不匹配任何 query），组件内逻辑走桌面分支
+ */
+Object.defineProperty(globalThis, 'matchMedia', {
+  writable: true,
+  configurable: true,
+  value: (query: string) => ({
+    matches: false,
+    media: query,
+    onchange: null,
+    addListener: () => {},
+    removeListener: () => {},
+    addEventListener: () => {},
+    removeEventListener: () => {},
+    dispatchEvent: () => false,
+  }),
+});

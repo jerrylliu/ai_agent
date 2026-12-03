@@ -74,16 +74,18 @@ const MIN_IMAGE_SIZE = 1024;
  * 1. mammoth 将 .docx 转为 HTML
  * 2. cheerio 加载 HTML
  * 3. 遍历 <img>，提取 >= 1KB 的大图片（记录 buffer、sourceIndex）
- * 4. 替换 <img> 为 [图片] 占位符（只替换 >= 1KB 的，小图标移除）
- * 5. 转换为纯文本
+ * 4. 大图 <img> 替换为 <img data-asset-index="N">（结构化 HTML 直转用），
+ *    小图标移除；同时纯文本路径仍用 [图片] 占位符
+ * 5. 转换为纯文本（contentText/AI 用）
  * 6. 按 [图片] 分割纯文本，为每张图片分配精确的、不重叠的前后文
  *
  * @param filePath .docx 文件路径
- * @returns { text: 纯文本, images: 图片资源数组 }
+ * @returns { text, images, html } —— html 保留结构（含 data-asset-index 图片
+ *          引用），供 html-to-tiptap 生成编辑器 contentJson
  */
 export async function extractFromWord(
   filePath: string,
-): Promise<{ text: string; images: ImageAsset[] }> {
+): Promise<{ text: string; images: ImageAsset[]; html: string }> {
   // 动态 import mammoth 避免在非 Word 路径下加载
   const mammoth = await import('mammoth');
 
@@ -132,22 +134,34 @@ export async function extractFromWord(
     });
   });
 
-  // 2. 替换 <img> 为 [图片] 占位符（只替换 >= 1KB 的，小图标移除）
-  // 保持占位符数量与提取的图片数量一致，避免索引错位
+  // 2. 替换 <img>：大图 → <img data-asset-index="N">（HTML 直转时经落盘换
+  // URL，与 images 数组下标精确对应）；小图标移除。纯文本路径的 [图片] 占位符
+  // 由 htmlToText 前的后处理完成（见下方），两路径图片数量天然一致
+  let assetIdx = 0;
   $('img').each((_, elem) => {
     const src = $(elem).attr('src') || '';
     const parsed = parseDataUrl(src);
     if (parsed && parsed.buffer.length >= MIN_IMAGE_SIZE) {
-      $(elem).replaceWith('[图片]');
+      $(elem).replaceWith(`<img data-asset-index="${assetIdx}">`);
+      assetIdx++;
     } else {
       $(elem).remove();
     }
   });
 
-  // 3. 转换为纯文本（保留段落结构）
+  // 3a. 先取结构化 HTML（含 data-asset-index 图片引用）——必须在修改 DOM 前取，
+  // 供 html-to-tiptap 生成编辑器 contentJson
+  const structuredHtml = $.html();
+
+  // 3b. 文本路径：data-asset-index 图片引用 → [图片] 占位符（与 images 数量一致）
+  $('img[data-asset-index]').each((_, elem) => {
+    $(elem).replaceWith('[图片]');
+  });
+
+  // 4. 转换为纯文本（保留段落结构）
   const text = htmlToText($);
 
-  // 4. 按 [图片] 分割纯文本，为每张图片分配精确的、不重叠的前后文
+  // 5. 按 [图片] 分割纯文本，为每张图片分配精确的、不重叠的前后文
   assignImageContextFromText(text, images);
 
   logger.info('Word 文档解析完成', {
@@ -157,7 +171,7 @@ export async function extractFromWord(
     imagesCount: images.length,
   });
 
-  return { text, images };
+  return { text, images, html: structuredHtml };
 }
 
 /**
