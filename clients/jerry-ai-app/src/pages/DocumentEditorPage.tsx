@@ -656,9 +656,6 @@ export default function DocumentEditorPage({
 
   // ==================== 表格（Excel 网格化）支持 ====================
 
-  /** 文档是否含表格：决定"下载 Excel"入口显隐（顶层遍历，开销可忽略） */
-  const hasTable = docContainsTable(content);
-
   /** 表格行数性能提示（非阻塞浮层，手动关闭后本次会话不再打扰） */
   const [tableNotice, setTableNotice] = useState<string | null>(null);
   const [tableNoticeDismissed, setTableNoticeDismissed] = useState(false);
@@ -783,7 +780,6 @@ export default function DocumentEditorPage({
     if (isTauri()) {
       const { save } = await import('@tauri-apps/plugin-dialog');
       const { writeFile } = await import('@tauri-apps/plugin-fs');
-      const ext = fileName.split('.').pop() || 'bin';
       const filePath = await save({ defaultPath: fileName });
       if (!filePath) return; // 用户取消保存
       const buf = new Uint8Array(await blob.arrayBuffer());
