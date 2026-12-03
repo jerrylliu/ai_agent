@@ -22,6 +22,12 @@ import { parseDocument, getMimeType } from '../fundamentals/document-parser';
 import { getUploadExtractLimits } from '../fundamentals/runtime-config';
 import { getModelCapabilities } from '../fundamentals/model-provider';
 import { logger } from '../fundamentals/logger';
+import { markdownToTiptapJson } from '../fundamentals/markdown-to-tiptap';
+import {
+  substituteImagePlaceholders,
+  createUploadsAssetSaver,
+} from '../fundamentals/image-placeholder';
+import { htmlToTiptapJson } from '../fundamentals/html-to-tiptap';
 
 // @Controller('upload') 声明该类为 NestJS 控制器，路由前缀为 /upload
 @Controller('upload')
@@ -117,35 +123,71 @@ export class UploadController {
       const truncated = maxChars > 0 && text.length > maxChars;
       const safeText = truncated ? text.slice(0, maxChars) : text;
 
-      // 将纯文本转换为 Tiptap JSONContent 结构
-      // 按段落拆分，每段一个 paragraph 节点
-      const allParagraphs = safeText
-        .split(/\n{2,}/)
-        .map((p) => p.trim())
-        .filter((p) => p.length > 0);
+      // 编辑器 contentJson 双路径（方案三第一步）：
+      // - Word（结构化 HTML）：html-to-tiptap 直转——表格/标题/列表/加粗完整
+      //   保留，图片经 data-asset-index 落盘换 URL；
+      // - 其他格式：markdown 路径——[图片 N] 占位符还原为可访问 URL（落盘
+      //   uploads），MinerU 内嵌 <table> HTML 块由转换器委托表格解析。
+      // contentText（AI 读的全文）两条路径都保持占位符原文，零 URL 噪音
+      const assetSaver = createUploadsAssetSaver(
+        runtimePaths.uploads,
+        config.serverBaseUrl,
+      );
+      let doc: unknown;
+      if (parsed.html) {
+        doc = htmlToTiptapJson(parsed.html, {
+          images: parsed.images,
+          saveAsset: assetSaver,
+        });
+        logger.info('Word 结构化 HTML 直转完成', {
+          module: 'UploadController',
+          fileName,
+          imagesCount: parsed.images.length,
+        });
+      } else {
+        const subst = substituteImagePlaceholders(
+          text,
+          parsed.images,
+          parsed.imageRefPaths,
+          assetSaver,
+        );
+        if (subst.placeholderCount > 0) {
+          logger.info('图片占位符还原完成', {
+            module: 'UploadController',
+            fileName,
+            placeholderCount: subst.placeholderCount,
+            replacedCount: subst.replacedCount,
+          });
+        }
+        const editorMd =
+          maxChars > 0 && subst.markdown.length > maxChars
+            ? subst.markdown.slice(0, maxChars)
+            : subst.markdown;
+        doc = markdownToTiptapJson(editorMd);
+      }
+
+      // 结构化转换（表格/图片/标题/列表/代码块），与 document.service 共享实现
       // maxParagraphs = 0（不限）时不再截段；该上限只影响编辑器预览，
-      // AI 实际读到的是 safeText 全文（受 maxChars 控制）
-      const paragraphs =
-        maxParagraphs > 0
-          ? allParagraphs.slice(0, maxParagraphs)
-          : allParagraphs;
+      // AI 实际读到的是 safeText 全文（受 maxChars 控制）——结构化转换后
+      // 节点数 ≠ 段落数，按顶层节点数近似执行同上限
+      const docContent =
+        doc && typeof doc === 'object'
+          ? // eslint-disable-next-line @typescript-eslint/no-explicit-any
+            ((doc as any).content as any[])
+          : [];
+      const limitedContent =
+        maxParagraphs > 0 ? docContent.slice(0, maxParagraphs) : docContent;
+      const contentJson = {
+        type: 'doc',
+        content:
+          limitedContent.length > 0 ? limitedContent : [{ type: 'paragraph' }],
+      };
 
       // 模型窗口物理天花板（功能 6）：上下文窗口 token 数按 ≈4 字符/token 估算，
       // 前端据此在发送前判断文档是否超出模型可读范围（真"无限"不存在）
       const modelWindowChars = Math.floor(
         getModelCapabilities().contextLength * 4,
       );
-
-      const contentJson = {
-        type: 'doc',
-        content:
-          paragraphs.length > 0
-            ? paragraphs.map((p) => ({
-                type: 'paragraph',
-                content: [{ type: 'text', text: p }],
-              }))
-            : [{ type: 'paragraph' }],
-      };
 
       // 同时保留文件 URL 供下载
       const fileUrl = `${config.serverBaseUrl}/files/${safeFilename}`;
@@ -158,7 +200,7 @@ export class UploadController {
         sizeBytes,
         textLength: safeText.length,
         truncated,
-        paragraphs: paragraphs.length,
+        paragraphs: limitedContent.length,
       });
 
       return {

@@ -905,7 +905,7 @@ export class DocumentController {
   }
 
   /**
-   * GET /documents/:id/versions/:versionId/export?format=md|txt|docx|xlsx&withFormulas=1
+   * GET /documents/:id/versions/:versionId/export?format=md|txt|docx|xlsx|pdf&withFormulas=1
    * 导出指定版本内容到指定格式（包含编辑后的最新内容）。
    * xlsx 专用 withFormulas=1：LookupFill 关联填充改写为 INDEX/MATCH 真实公式
    */
@@ -913,15 +913,15 @@ export class DocumentController {
   async exportVersion(
     @Param('id', ParseIntPipe) id: number,
     @Param('versionId', ParseIntPipe) versionId: number,
-    @Query('format') format: 'md' | 'txt' | 'docx' | 'xlsx',
+    @Query('format') format: 'md' | 'txt' | 'docx' | 'xlsx' | 'pdf',
     @Query('withFormulas') withFormulas: string | undefined,
     @Res() res: Response,
   ) {
     try {
-      if (!['md', 'txt', 'docx', 'xlsx'].includes(format)) {
+      if (!['md', 'txt', 'docx', 'xlsx', 'pdf'].includes(format)) {
         return res.status(400).json({
           success: false,
-          message: 'format 仅支持 md / txt / docx / xlsx',
+          message: 'format 仅支持 md / txt / docx / xlsx / pdf',
         });
       }
 

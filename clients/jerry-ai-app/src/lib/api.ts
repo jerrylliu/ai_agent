@@ -1,8 +1,8 @@
 // API 端点常量导入
-import { API_ENDPOINTS, API_BASE_URL } from "./constants";
-import { Session, Message } from "../types/session";
-import type { CitationItem } from "../types/session";
-import type { AppVersionInfo } from "../types/update";
+import { API_ENDPOINTS, API_BASE_URL } from './constants';
+import { Session, Message } from '../types/session';
+import type { CitationItem } from '../types/session';
+import type { AppVersionInfo } from '../types/update';
 import type {
   DiskChatRequest,
   DiskDigest,
@@ -14,7 +14,7 @@ import type {
   DiskReportResult,
   DiskReportTaskView,
   DiskToolResultPayload,
-} from "../types/disk";
+} from '../types/disk';
 import {
   parseSSEFrames,
   handleSSEEvents,
@@ -23,7 +23,7 @@ import {
   type DiskActionCardEvent,
   type DocumentFailedEvent,
   type WorkflowEvent,
-} from "./sse-parser";
+} from './sse-parser';
 
 // 重新导出 SSE 类型，供其他模块使用
 export type {
@@ -32,12 +32,12 @@ export type {
   DiskActionCardEvent,
   DocumentFailedEvent,
   WorkflowEvent,
-} from "./sse-parser";
+} from './sse-parser';
 
 // 类型定义
 export interface ChatHistoryItem {
   sessionId: string;
-  role: "user" | "assistant";
+  role: 'user' | 'assistant';
   content: string;
   images?: string[];
   /** 用户消息携带的文档卡片（聊天上传文档时附加） */
@@ -79,24 +79,24 @@ export interface UploadResponse {
 async function handleResponse<T>(response: Response): Promise<T> {
   if (!response.ok) {
     const errorData = await response.json().catch(() => ({
-      message: "请求失败",
+      message: '请求失败',
     }));
     const msg = Array.isArray(errorData.message)
-      ? errorData.message.join("; ")
+      ? errorData.message.join('; ')
       : errorData.message || `请求失败: ${response.status}`;
     // 后端 ZodValidationPipe 的 400 响应体带 errors 数组（字段级失败原因），
     // 拼进 message 用户才能看到「具体哪个字段不合法」，而不是笼统的「校验失败」
     const details = Array.isArray(errorData.errors)
       ? errorData.errors
           .map((e: { path?: string; message?: string }) =>
-            e?.path ? `${e.path}: ${e.message ?? ""}` : (e?.message ?? ""),
+            e?.path ? `${e.path}: ${e.message ?? ''}` : (e?.message ?? ''),
           )
           .filter(Boolean)
-          .join("; ")
-      : "";
-    const error = new Error(
-      details ? `${msg}（${details}）` : msg,
-    ) as Error & { status: number };
+          .join('; ')
+      : '';
+    const error = new Error(details ? `${msg}（${details}）` : msg) as Error & {
+      status: number;
+    };
     error.status = response.status;
     throw error;
   }
@@ -105,7 +105,7 @@ async function handleResponse<T>(response: Response): Promise<T> {
 
 // ==================== 认证相关辅助函数 ====================
 
-const TOKEN_KEY = "miaoma_auth_token";
+const TOKEN_KEY = 'miaoma_auth_token';
 
 /**
  * 获取认证请求头
@@ -113,11 +113,11 @@ const TOKEN_KEY = "miaoma_auth_token";
  */
 function getAuthHeaders(): Record<string, string> {
   const headers: Record<string, string> = {
-    "Content-Type": "application/json",
+    'Content-Type': 'application/json',
   };
   const token = localStorage.getItem(TOKEN_KEY);
   if (token) {
-    headers["Authorization"] = `Bearer ${token}`;
+    headers['Authorization'] = `Bearer ${token}`;
   }
   return headers;
 }
@@ -129,7 +129,7 @@ export interface ChatHistoryRealtimeEvent {
   ownerUserId: string;
   sessionId: string;
   role: string;
-  source: "web" | "feishu";
+  source: 'web' | 'feishu';
   at: number;
 }
 
@@ -178,54 +178,54 @@ export function subscribeChatEvents(
   },
 ): () => void {
   const token = localStorage.getItem(TOKEN_KEY);
-  const url = `${API_ENDPOINTS.BASE_URL}/chat/events${token ? `?token=${encodeURIComponent(token)}` : ""}`;
+  const url = `${API_ENDPOINTS.BASE_URL}/chat/events${token ? `?token=${encodeURIComponent(token)}` : ''}`;
   const source = new EventSource(url);
 
-  source.addEventListener("open", () => onStatusChange?.(true));
-  source.addEventListener("ready", () => onStatusChange?.(true));
-  source.addEventListener("chat_history", (e) => {
+  source.addEventListener('open', () => onStatusChange?.(true));
+  source.addEventListener('ready', () => onStatusChange?.(true));
+  source.addEventListener('chat_history', (e) => {
     try {
-      onEvent(JSON.parse((e).data));
+      onEvent(JSON.parse(e.data));
     } catch {
       /* 单条事件解析失败忽略，等待下一条 */
     }
   });
-  source.addEventListener("confirmation_request", (e) => {
+  source.addEventListener('confirmation_request', (e) => {
     try {
-      options?.onConfirmationRequest?.(JSON.parse((e).data));
+      options?.onConfirmationRequest?.(JSON.parse(e.data));
     } catch {
       /* 单条事件解析失败忽略 */
     }
   });
-  source.addEventListener("confirmation_resolved", (e) => {
+  source.addEventListener('confirmation_resolved', (e) => {
     try {
-      options?.onConfirmationResolved?.(JSON.parse((e).data));
+      options?.onConfirmationResolved?.(JSON.parse(e.data));
     } catch {
       /* 单条事件解析失败忽略 */
     }
   });
   source.addEventListener('document_changed', (e) => {
     try {
-      options?.onDocumentChanged?.(JSON.parse((e).data));
+      options?.onDocumentChanged?.(JSON.parse(e.data));
     } catch {
       /* 单条事件解析失败忽略 */
     }
   });
   source.addEventListener('knowledge_source_changed', (e) => {
     try {
-      options?.onKnowledgeSourceChanged?.(JSON.parse((e).data));
+      options?.onKnowledgeSourceChanged?.(JSON.parse(e.data));
     } catch {
       /* 单条事件解析失败忽略 */
     }
   });
   source.addEventListener('settings_changed', (e) => {
     try {
-      options?.onSettingsChanged?.(JSON.parse((e).data));
+      options?.onSettingsChanged?.(JSON.parse(e.data));
     } catch {
       /* 单条事件解析失败忽略 */
     }
   });
-  source.addEventListener("error", () => {
+  source.addEventListener('error', () => {
     // EventSource 会自动重连；这里只同步状态，交给轮询兜底
     onStatusChange?.(false);
   });
@@ -252,7 +252,7 @@ export interface FeatureDefaults {
 export async function fetchFeatureDefaults(): Promise<FeatureDefaults | null> {
   try {
     const response = await fetch(API_ENDPOINTS.SETTINGS_FEATURES, {
-      method: "GET",
+      method: 'GET',
       headers: getAuthHeaders(),
     });
     if (!response.ok) return null;
@@ -285,7 +285,7 @@ export interface UploadExtractSettings {
 export async function fetchUploadExtractSettings(): Promise<UploadExtractSettings | null> {
   try {
     const response = await fetch(API_ENDPOINTS.SETTINGS_UPLOAD_EXTRACT, {
-      method: "GET",
+      method: 'GET',
       headers: getAuthHeaders(),
     });
     if (!response.ok) return null;
@@ -307,8 +307,8 @@ export async function updateUploadExtractSettings(
   maxChars: number,
 ): Promise<UploadExtractSettings> {
   const response = await fetch(API_ENDPOINTS.SETTINGS_UPLOAD_EXTRACT, {
-    method: "PUT",
-    headers: { ...getAuthHeaders(), "Content-Type": "application/json" },
+    method: 'PUT',
+    headers: { ...getAuthHeaders(), 'Content-Type': 'application/json' },
     body: JSON.stringify({ maxChars }),
   });
   const data = (await response.json()) as {
@@ -316,12 +316,12 @@ export async function updateUploadExtractSettings(
     message?: string;
   };
   if (!response.ok || !data.success) {
-    throw new Error(data.message || "保存失败");
+    throw new Error(data.message || '保存失败');
   }
   // 保存成功后重新拉取完整配置（含段数上限与模型窗口估算）
   const settings = await fetchUploadExtractSettings();
   if (!settings) {
-    throw new Error("已保存，但刷新配置失败");
+    throw new Error('已保存，但刷新配置失败');
   }
   return settings;
 }
@@ -335,12 +335,12 @@ export async function saveChatHistory(
   data: ChatHistoryItem,
 ): Promise<{ id: number }> {
   const response = await fetch(API_ENDPOINTS.CHAT_HISTORY, {
-    method: "POST",
+    method: 'POST',
     headers: getAuthHeaders(),
     body: JSON.stringify(data),
   });
   if (!response.ok) {
-    throw new Error("保存聊天记录失败");
+    throw new Error('保存聊天记录失败');
   }
   return response.json();
 }
@@ -348,17 +348,17 @@ export async function saveChatHistory(
 export interface ToolStatusEvent {
   toolName: string;
   label: string;
-  status: "calling" | "executing" | "done";
+  status: 'calling' | 'executing' | 'done';
   iteration?: number;
   error?: boolean;
 }
 
 export interface SessionAction {
   type:
-    | "switch_session"
-    | "create_session"
-    | "delete_session"
-    | "refresh_sessions";
+    | 'switch_session'
+    | 'create_session'
+    | 'delete_session'
+    | 'refresh_sessions';
   payload: any;
 }
 
@@ -382,7 +382,7 @@ export interface AIStreamResponse {
  * revised=重写完成（reviewPassed 标记二审是否通过）；review_error=审核流程自身失败（fail-open 放行）
  */
 export interface ReviewResultEvent {
-  status: "passed" | "revising" | "revised" | "review_error";
+  status: 'passed' | 'revising' | 'revised' | 'review_error';
   /** 不通过原因（revising 时携带） */
   reason?: string;
   /** revised 时的二审结果：true=重写后通过，false=重写后仍未通过 */
@@ -415,7 +415,7 @@ export async function getAIResponse(
       | ((event: {
           id: string;
           confirmed: boolean;
-          source: "web" | "feishu";
+          source: 'web' | 'feishu';
         }) => void)
       | null;
     onFileCard?: ((event: FileCardEvent) => void) | null;
@@ -443,13 +443,13 @@ export async function getAIResponse(
   },
 ): Promise<AIStreamResponse> {
   const response = await fetch(`${API_ENDPOINTS.PROMPT}`, {
-    method: "POST",
+    method: 'POST',
     headers: getAuthHeaders(),
     body: JSON.stringify({ message, images, history, sessionId, ...options }),
     signal,
   });
   if (!response.ok) {
-    throw new Error("获取 AI 响应失败");
+    throw new Error('获取 AI 响应失败');
   }
 
   const stream = response.body!.pipeThrough(new TextDecoderStream());
@@ -473,12 +473,12 @@ export async function getAIResponse(
   // 重写热替换缓冲：同一网络 chunk 内可能连续到达 [content, content_reset, content]，
   // 若 content 立即 enqueue，reset 无法撤回已入队文本，旧尾巴会拼在重写文本前。
   // 先攒后发：每个网络 chunk 的事件全部处理完再统一 enqueue，reset 天然丢弃缓冲旧文本
-  let pendingText = "";
+  let pendingText = '';
 
   const modifiedStream = new ReadableStream<string>({
     async start(controller) {
       const reader = stream.getReader();
-      let buffer = "";
+      let buffer = '';
 
       try {
         while (true) {
@@ -548,7 +548,7 @@ export async function getAIResponse(
             },
             onContentReset: () => {
               // 丢弃缓冲中的旧文本，并通知上层清空已累计的流式内容（跨 chunk 场景）
-              pendingText = "";
+              pendingText = '';
               if (contentResetCallback) {
                 contentResetCallback();
               }
@@ -562,7 +562,7 @@ export async function getAIResponse(
           // 本网络 chunk 处理完毕，缓冲文本统一入队（reset 后缓冲已清空）
           if (pendingText) {
             controller.enqueue(pendingText);
-            pendingText = "";
+            pendingText = '';
           }
         }
         controller.close();
@@ -636,7 +636,7 @@ export async function createSession(
   title: string,
 ): Promise<Session> {
   const response = await fetch(`${API_ENDPOINTS.BASE_URL}/chat/sessions`, {
-    method: "POST",
+    method: 'POST',
     headers: getAuthHeaders(),
     body: JSON.stringify({ sessionId, title }),
   });
@@ -671,13 +671,13 @@ export async function updateSessionTitle(
   const response = await fetch(
     `${API_ENDPOINTS.BASE_URL}/chat/sessions/${sessionId}`,
     {
-      method: "PUT",
+      method: 'PUT',
       headers: getAuthHeaders(),
       body: JSON.stringify({ title }),
     },
   );
   if (!response.ok) {
-    throw new Error("更新会话标题失败");
+    throw new Error('更新会话标题失败');
   }
 }
 
@@ -690,12 +690,12 @@ export async function deleteSession(sessionId: string): Promise<void> {
   const response = await fetch(
     `${API_ENDPOINTS.BASE_URL}/chat/sessions/${sessionId}`,
     {
-      method: "DELETE",
+      method: 'DELETE',
       headers: getAuthHeaders(),
     },
   );
   if (!response.ok) {
-    throw new Error("删除会话失败");
+    throw new Error('删除会话失败');
   }
 }
 
@@ -708,12 +708,12 @@ export async function toggleSessionPin(sessionId: string): Promise<void> {
   const response = await fetch(
     `${API_ENDPOINTS.BASE_URL}/chat/sessions/${sessionId}/pin`,
     {
-      method: "PATCH",
+      method: 'PATCH',
       headers: getAuthHeaders(),
     },
   );
   if (!response.ok) {
-    throw new Error("切换会话置顶状态失败");
+    throw new Error('切换会话置顶状态失败');
   }
 }
 
@@ -726,7 +726,7 @@ export async function duplicateSession(sessionId: string): Promise<Session> {
   const response = await fetch(
     `${API_ENDPOINTS.BASE_URL}/chat/sessions/${sessionId}/duplicate`,
     {
-      method: "POST",
+      method: 'POST',
       headers: getAuthHeaders(),
     },
   );
@@ -741,7 +741,7 @@ export async function duplicateSession(sessionId: string): Promise<Session> {
  */
 export async function exportSession(
   sessionId: string,
-  format: "json" | "markdown" | "text" = "json",
+  format: 'json' | 'markdown' | 'text' = 'json',
 ): Promise<{
   content?: string;
   filename: string;
@@ -786,9 +786,9 @@ export async function getSessionMessages(
  */
 export async function uploadFile(file: File): Promise<UploadResponse> {
   const formData = new FormData();
-  formData.append("file", file);
+  formData.append('file', file);
   const response = await fetch(`${API_ENDPOINTS.BASE_URL}/upload`, {
-    method: "POST",
+    method: 'POST',
     body: formData,
   });
   return handleResponse<UploadResponse>(response);
@@ -833,9 +833,9 @@ export async function extractDocument(
   file: File,
 ): Promise<ExtractDocumentResponse> {
   const formData = new FormData();
-  formData.append("file", file);
+  formData.append('file', file);
   const response = await fetch(`${API_ENDPOINTS.BASE_URL}/upload/extract`, {
-    method: "POST",
+    method: 'POST',
     body: formData,
   });
   return handleResponse<ExtractDocumentResponse>(response);
@@ -854,13 +854,13 @@ export async function updateMessage(
   const response = await fetch(
     `${API_ENDPOINTS.BASE_URL}/chat/messages/${id}`,
     {
-      method: "PUT",
+      method: 'PUT',
       headers: getAuthHeaders(),
       body: JSON.stringify({ content }),
     },
   );
   if (!response.ok) {
-    throw new Error("更新消息失败");
+    throw new Error('更新消息失败');
   }
 }
 
@@ -873,11 +873,11 @@ export async function deleteMessage(id: string): Promise<void> {
   const response = await fetch(
     `${API_ENDPOINTS.BASE_URL}/chat/messages/${id}`,
     {
-      method: "DELETE",
+      method: 'DELETE',
     },
   );
   if (!response.ok) {
-    throw new Error("删除消息失败");
+    throw new Error('删除消息失败');
   }
 }
 
@@ -896,10 +896,10 @@ export async function uploadToKnowledgeBase(file: File): Promise<{
   documentCount?: number;
 }> {
   const formData = new FormData();
-  formData.append("file", file);
+  formData.append('file', file);
 
   const response = await fetch(API_ENDPOINTS.KNOWLEDGE_UPLOAD, {
-    method: "POST",
+    method: 'POST',
     body: formData,
   });
 
@@ -916,7 +916,7 @@ export async function uploadToKnowledgeBase(file: File): Promise<{
 
 export interface AvailableModel {
   id: string;
-  provider: "ollama" | "deepseek" | "zhipu";
+  provider: 'ollama' | 'deepseek' | 'zhipu';
   name: string;
   description: string;
   requiresApiKey: boolean;
@@ -945,7 +945,7 @@ export async function switchModel(modelId: string): Promise<{
   currentModel?: any;
 }> {
   const response = await fetch(API_ENDPOINTS.MODELS_SWITCH, {
-    method: "POST",
+    method: 'POST',
     headers: getAuthHeaders(),
     body: JSON.stringify({ modelId }),
   });
@@ -964,7 +964,7 @@ export async function setModelApiKey(
   message: string;
 }> {
   const response = await fetch(API_ENDPOINTS.MODELS_APIKEY, {
-    method: "POST",
+    method: 'POST',
     headers: getAuthHeaders(),
     body: JSON.stringify({ provider, apiKey }),
   });
@@ -995,7 +995,7 @@ export async function probeModelCapabilities(): Promise<{
   log?: string[];
 }> {
   const response = await fetch(API_ENDPOINTS.MODELS_PROBE, {
-    method: "POST",
+    method: 'POST',
     headers: getAuthHeaders(),
   });
   return handleResponse<{
@@ -1036,7 +1036,7 @@ export async function register(body: {
   username?: string;
 }): Promise<AuthResponse> {
   const response = await fetch(API_ENDPOINTS.AUTH_REGISTER, {
-    method: "POST",
+    method: 'POST',
     headers: getAuthHeaders(),
     body: JSON.stringify(body),
   });
@@ -1048,7 +1048,7 @@ export async function login(body: {
   password: string;
 }): Promise<AuthResponse> {
   const response = await fetch(API_ENDPOINTS.AUTH_LOGIN, {
-    method: "POST",
+    method: 'POST',
     headers: getAuthHeaders(),
     body: JSON.stringify(body),
   });
@@ -1057,9 +1057,9 @@ export async function login(body: {
 
 export async function getProfile(token: string): Promise<UserInfo> {
   const headers = getAuthHeaders();
-  headers["Authorization"] = `Bearer ${token}`;
+  headers['Authorization'] = `Bearer ${token}`;
   const response = await fetch(API_ENDPOINTS.AUTH_PROFILE, {
-    method: "GET",
+    method: 'GET',
     headers,
   });
   return handleResponse<UserInfo>(response);
@@ -1070,9 +1070,9 @@ export async function updateProfile(
   body: { username?: string; avatar?: string },
 ): Promise<{ success: boolean; message: string; user: UserInfo }> {
   const headers = getAuthHeaders();
-  headers["Authorization"] = `Bearer ${token}`;
+  headers['Authorization'] = `Bearer ${token}`;
   const response = await fetch(API_ENDPOINTS.AUTH_PROFILE, {
-    method: "PUT",
+    method: 'PUT',
     headers,
     body: JSON.stringify(body),
   });
@@ -1087,9 +1087,9 @@ export async function verifyToken(token: string): Promise<{
   user: UserInfo;
 }> {
   const headers = getAuthHeaders();
-  headers["Authorization"] = `Bearer ${token}`;
+  headers['Authorization'] = `Bearer ${token}`;
   const response = await fetch(API_ENDPOINTS.AUTH_VERIFY, {
-    method: "GET",
+    method: 'GET',
     headers,
   });
   return handleResponse<{ success: boolean; valid: boolean; user: UserInfo }>(
@@ -1102,9 +1102,9 @@ export async function changePassword(
   body: { oldPassword: string; newPassword: string },
 ): Promise<{ success: boolean; message: string }> {
   const headers = getAuthHeaders();
-  headers["Authorization"] = `Bearer ${token}`;
+  headers['Authorization'] = `Bearer ${token}`;
   const response = await fetch(API_ENDPOINTS.AUTH_CHANGE_PASSWORD, {
-    method: "PUT",
+    method: 'PUT',
     headers,
     body: JSON.stringify(body),
   });
@@ -1117,7 +1117,7 @@ export async function changePassword(
 
 export interface TranscribeResult {
   taskId: string;
-  status: "pending" | "success" | "failed";
+  status: 'pending' | 'success' | 'failed';
   text?: string;
   segments?: Array<{ start: number; end: number; text: string }>;
   message?: string;
@@ -1129,15 +1129,15 @@ export async function submitTranscribe(
   format?: string,
 ): Promise<{ taskId: string; status: string }> {
   const formData = new FormData();
-  formData.append("file", file);
-  if (format) formData.append("format", format);
+  formData.append('file', file);
+  if (format) formData.append('format', format);
 
-  const token = localStorage.getItem("miaoma_auth_token");
+  const token = localStorage.getItem('miaoma_auth_token');
   const headers: Record<string, string> = {};
-  if (token) headers["Authorization"] = `Bearer ${token}`;
+  if (token) headers['Authorization'] = `Bearer ${token}`;
 
   const response = await fetch(API_ENDPOINTS.SPEECH_TRANSCRIBE, {
-    method: "POST",
+    method: 'POST',
     headers,
     body: formData,
   });
@@ -1165,7 +1165,7 @@ export async function deleteGeneratedDocument(
   key: string,
 ): Promise<{ success: boolean; message?: string }> {
   const response = await fetch(`${API_BASE_URL}/chat/documents/${key}`, {
-    method: "DELETE",
+    method: 'DELETE',
     headers: getAuthHeaders(),
   });
   return handleResponse<{ success: boolean; message?: string }>(response);
@@ -1182,7 +1182,7 @@ export async function setDocumentFavorite(
   const response = await fetch(
     `${API_BASE_URL}/chat/documents/${key}/favorite`,
     {
-      method: "PATCH",
+      method: 'PATCH',
       headers: getAuthHeaders(),
       body: JSON.stringify({ favorited }),
     },
@@ -1212,7 +1212,7 @@ export interface FavoriteDocument {
  */
 export async function fetchFavoriteDocuments(): Promise<FavoriteDocument[]> {
   const response = await fetch(`${API_BASE_URL}/chat/documents/favorites`, {
-    method: "GET",
+    method: 'GET',
     headers: getAuthHeaders(),
   });
   const result = await handleResponse<{
@@ -1227,9 +1227,9 @@ export async function uploadAvatar(
   file: File,
 ): Promise<{ success: boolean; message: string; user: UserInfo }> {
   const formData = new FormData();
-  formData.append("file", file);
+  formData.append('file', file);
   const response = await fetch(API_ENDPOINTS.AUTH_AVATAR, {
-    method: "POST",
+    method: 'POST',
     headers: {
       Authorization: `Bearer ${token}`,
     },
@@ -1245,7 +1245,7 @@ export async function uploadAvatar(
  * @returns 知识库状态信息
  */
 export async function getKnowledgeBaseStatus(): Promise<{
-  status: "ready" | "empty" | "error";
+  status: 'ready' | 'empty' | 'error';
   message: string;
   hasContentUpdate?: boolean;
   stats?: {
@@ -1260,7 +1260,7 @@ export async function getKnowledgeBaseStatus(): Promise<{
   };
 }> {
   const response = await fetch(API_ENDPOINTS.KNOWLEDGE_STATUS, {
-    method: "GET",
+    method: 'GET',
   });
 
   const data = await handleResponse<any>(response);
@@ -1271,14 +1271,14 @@ export async function getKnowledgeBaseStatus(): Promise<{
   const isEmpty = documentCount === 0;
 
   return {
-    status: isEmpty ? "empty" : data.status || "ready",
-    message: data.message || "",
+    status: isEmpty ? 'empty' : data.status || 'ready',
+    message: data.message || '',
     hasContentUpdate: data.hasContentUpdate || false,
     stats: {
       documentCount,
       uploadedDocumentCount,
       knowledgeSourcePageCount,
-      collectionName: data.collectionName || data.stats?.collectionName || "",
+      collectionName: data.collectionName || data.stats?.collectionName || '',
       activeVersionCount: data.activeVersionCount,
       totalVersionCount: data.totalVersionCount,
       totalChunkCount: data.totalChunkCount,
@@ -1311,7 +1311,7 @@ export async function searchKnowledgeBase(
   context: string;
 }> {
   const response = await fetch(API_ENDPOINTS.KNOWLEDGE_SEARCH, {
-    method: "POST",
+    method: 'POST',
     headers: getAuthHeaders(),
     body: JSON.stringify({ query, topK, filter }),
     signal,
@@ -1334,9 +1334,9 @@ export async function clearKnowledgeBase(): Promise<{
   message: string;
 }> {
   const response = await fetch(
-    API_ENDPOINTS.KNOWLEDGE_SEARCH.replace("/search", "/clear"),
+    API_ENDPOINTS.KNOWLEDGE_SEARCH.replace('/search', '/clear'),
     {
-      method: "DELETE",
+      method: 'DELETE',
     },
   );
 
@@ -1388,7 +1388,7 @@ export async function generateSessionSummary(
   const response = await fetch(
     `${API_ENDPOINTS.BASE_URL}/memory/sessions/${sessionId}/summary`,
     {
-      method: "POST",
+      method: 'POST',
       headers: getAuthHeaders(),
     },
   );
@@ -1445,11 +1445,11 @@ export async function getUserMemories(
  */
 export async function addUserMemory(
   content: string,
-  category: string = "fact",
+  category: string = 'fact',
   importance: number = 3,
 ): Promise<{ success: boolean; memory: UserMemoryData }> {
   const response = await fetch(`${API_ENDPOINTS.BASE_URL}/memory/memories`, {
-    method: "POST",
+    method: 'POST',
     headers: getAuthHeaders(),
     body: JSON.stringify({ content, category, importance }),
   });
@@ -1466,7 +1466,7 @@ export async function deleteUserMemory(
   const response = await fetch(
     `${API_ENDPOINTS.BASE_URL}/memory/memories/${id}`,
     {
-      method: "DELETE",
+      method: 'DELETE',
       headers: getAuthHeaders(),
     },
   );
@@ -1489,7 +1489,7 @@ export async function updateUserMemory(
   const response = await fetch(
     `${API_ENDPOINTS.BASE_URL}/memory/memories/${id}`,
     {
-      method: "PUT",
+      method: 'PUT',
       headers: getAuthHeaders(),
       body: JSON.stringify({ content, category, importance }),
     },
@@ -1508,7 +1508,7 @@ export async function clearUserMemories(
     ? `${API_ENDPOINTS.BASE_URL}/memory/memories?userId=${userId}`
     : `${API_ENDPOINTS.BASE_URL}/memory/memories`;
   const response = await fetch(url, {
-    method: "DELETE",
+    method: 'DELETE',
     headers: getAuthHeaders(),
   });
   return handleResponse<{ success: boolean; message: string }>(response);
@@ -1524,7 +1524,7 @@ export async function extractMemories(
   const response = await fetch(
     `${API_ENDPOINTS.BASE_URL}/memory/memories/extract/${sessionId}`,
     {
-      method: "POST",
+      method: 'POST',
       headers: getAuthHeaders(),
     },
   );
@@ -1543,7 +1543,7 @@ export async function rebuildMemoryVectors(): Promise<{
   const response = await fetch(
     `${API_ENDPOINTS.BASE_URL}/memory/memories/rebuild-vectors`,
     {
-      method: "POST",
+      method: 'POST',
       headers: getAuthHeaders(),
     },
   );
@@ -1564,7 +1564,7 @@ export async function syncMemoryVector(
   const response = await fetch(
     `${API_ENDPOINTS.BASE_URL}/memory/memories/${id}/sync-vector`,
     {
-      method: "POST",
+      method: 'POST',
       headers: getAuthHeaders(),
     },
   );
@@ -1588,9 +1588,9 @@ export interface DocumentItem {
 /** 注入扫描发现项（与后端 ScanFinding 对应） */
 export interface ScanFindingItem {
   /** 产生阶段：静态签名扫描 / LLM chunk 级判定 */
-  stage: "static" | "llm";
+  stage: 'static' | 'llm';
   /** 严重级别：拦截（直接拒绝）/ 可疑（需人工复核）/ 仅记录 */
-  severity: "blocked" | "suspicious" | "info";
+  severity: 'blocked' | 'suspicious' | 'info';
   /** 发现项类型标识（如 block-pattern / zero-width / llm-judge） */
   type: string;
   /** 发现项描述（中文） */
@@ -1603,12 +1603,12 @@ export interface ScanFindingItem {
 
 /** 版本注入扫描状态 */
 export type VersionScanStatus =
-  | "pending"
-  | "scanning"
-  | "passed"
-  | "needs_review"
-  | "approved"
-  | "rejected";
+  | 'pending'
+  | 'scanning'
+  | 'passed'
+  | 'needs_review'
+  | 'approved'
+  | 'rejected';
 
 export interface DocumentVersionItem {
   id: number;
@@ -1618,8 +1618,8 @@ export interface DocumentVersionItem {
   fileSize: number;
   fileType: string;
   checksum: string | null;
-  status: "draft" | "active" | "archived";
-  parsingStatus: "pending" | "parsing" | "success" | "failed";
+  status: 'draft' | 'active' | 'archived';
+  parsingStatus: 'pending' | 'parsing' | 'success' | 'failed';
   /** 注入扫描门禁状态 */
   scanStatus: VersionScanStatus;
   /** 扫描发现项明细（复核界面展示） */
@@ -1633,7 +1633,7 @@ export interface DocumentVersionItem {
 
 /** 发布接口的扫描门禁结果（扫描关闭时为 null） */
 export interface ScanGateResult {
-  verdict: "passed" | "needs_review" | "blocked";
+  verdict: 'passed' | 'needs_review' | 'blocked';
   findings: ScanFindingItem[];
 }
 
@@ -1648,15 +1648,15 @@ export interface DocumentAuditLogItem {
   documentId: number;
   versionId: number | null;
   action:
-    | "upload"
-    | "activate"
-    | "archive"
-    | "rollback"
-    | "delete"
-    | "scan_hold"
-    | "scan_reject"
-    | "review_approve"
-    | "review_reject";
+    | 'upload'
+    | 'activate'
+    | 'archive'
+    | 'rollback'
+    | 'delete'
+    | 'scan_hold'
+    | 'scan_reject'
+    | 'review_approve'
+    | 'review_reject';
   operator: string;
   detail: string | null;
   createdAt: string;
@@ -1690,8 +1690,8 @@ export async function updateDocumentMeta(
   meta: { title?: string; description?: string; tags?: string[] },
 ): Promise<void> {
   const response = await fetch(`${API_ENDPOINTS.DOCUMENTS}/${id}`, {
-    method: "PUT",
-    headers: { ...getAuthHeaders(), "Content-Type": "application/json" },
+    method: 'PUT',
+    headers: { ...getAuthHeaders(), 'Content-Type': 'application/json' },
     body: JSON.stringify(meta),
   });
   await handleResponse<{ success: boolean }>(response);
@@ -1747,8 +1747,8 @@ export async function saveDocumentContent(
   payload: { contentJson: unknown; contentText: string },
 ): Promise<{ success: boolean; contentUpdatedAt: string | null }> {
   const response = await fetch(`${API_ENDPOINTS.DOCUMENTS}/${id}/content`, {
-    method: "PUT",
-    headers: { "Content-Type": "application/json", ...getAuthHeaders() },
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json', ...getAuthHeaders() },
     body: JSON.stringify(payload),
   });
   return handleResponse<{ success: boolean; contentUpdatedAt: string | null }>(
@@ -1779,8 +1779,8 @@ export async function saveDocumentDraft(
   isNew: boolean;
 }> {
   const response = await fetch(`${API_ENDPOINTS.DOCUMENTS}/save-draft`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json", ...getAuthHeaders() },
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...getAuthHeaders() },
     body: JSON.stringify({ fileName, contentJson, contentText }),
   });
   return handleResponse<{
@@ -1809,8 +1809,8 @@ export async function publishToVectorStore(
   const response = await fetch(
     `${API_ENDPOINTS.DOCUMENTS}/${documentId}/versions/${versionId}/publish`,
     {
-      method: "POST",
-      headers: { "Content-Type": "application/json", ...getAuthHeaders() },
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...getAuthHeaders() },
     },
   );
   return handleResponse<{
@@ -1844,9 +1844,9 @@ export async function approveScanReview(
   const response = await fetch(
     `${API_ENDPOINTS.DOCUMENTS}/scan/${versionId}/approve`,
     {
-      method: "POST",
-      headers: { "Content-Type": "application/json", ...getAuthHeaders() },
-      body: JSON.stringify({ operator: "reviewer" }),
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...getAuthHeaders() },
+      body: JSON.stringify({ operator: 'reviewer' }),
     },
   );
   return handleResponse<{ success: boolean; version: DocumentVersionItem }>(
@@ -1862,9 +1862,9 @@ export async function rejectScanReview(
   const response = await fetch(
     `${API_ENDPOINTS.DOCUMENTS}/scan/${versionId}/reject`,
     {
-      method: "POST",
-      headers: { "Content-Type": "application/json", ...getAuthHeaders() },
-      body: JSON.stringify({ operator: "reviewer", reason }),
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...getAuthHeaders() },
+      body: JSON.stringify({ operator: 'reviewer', reason }),
     },
   );
   return handleResponse<{ success: boolean; version: DocumentVersionItem }>(
@@ -1887,15 +1887,15 @@ export async function uploadDocument(
   version: DocumentVersionItem;
 }> {
   const formData = new FormData();
-  formData.append("file", file);
+  formData.append('file', file);
   if (options?.documentId)
-    formData.append("documentId", String(options.documentId));
-  if (options?.title) formData.append("title", options.title);
-  if (options?.description) formData.append("description", options.description);
-  if (options?.tags) formData.append("tags", JSON.stringify(options.tags));
+    formData.append('documentId', String(options.documentId));
+  if (options?.title) formData.append('title', options.title);
+  if (options?.description) formData.append('description', options.description);
+  if (options?.tags) formData.append('tags', JSON.stringify(options.tags));
 
   const response = await fetch(`${API_ENDPOINTS.DOCUMENTS}/upload`, {
-    method: "POST",
+    method: 'POST',
     body: formData,
   });
   return handleResponse<{
@@ -1926,10 +1926,14 @@ export async function getDocumentVersions(
 export async function exportVersion(
   documentId: number,
   versionId: number,
-  format: "md" | "txt" | "docx" | "xlsx",
+  format: 'md' | 'txt' | 'docx' | 'xlsx' | 'pdf',
+  /** xlsx 专用：传 true 时服务端把 LookupFill 关联填充改写为 INDEX/MATCH 真实公式 */
+  options?: { withFormulas?: boolean },
 ): Promise<Blob> {
+  const withFormulas =
+    format === 'xlsx' && options?.withFormulas ? '&withFormulas=1' : '';
   const response = await fetch(
-    `${API_ENDPOINTS.DOCUMENTS}/${documentId}/versions/${versionId}/export?format=${format}`,
+    `${API_ENDPOINTS.DOCUMENTS}/${documentId}/versions/${versionId}/export?format=${format}${withFormulas}`,
     { headers: getAuthHeaders() },
   );
   if (!response.ok) {
@@ -1972,12 +1976,12 @@ export interface TableOpsRunResponse {
 
 /** clarify 场景类型（与后端 ClarifyKindSchema 同构） */
 export type ClarifyKind =
-  | "fill-source"
-  | "join-key"
-  | "condition"
-  | "aggregate-scope"
-  | "formula-preview"
-  | "destructive-preview";
+  | 'fill-source'
+  | 'join-key'
+  | 'condition'
+  | 'aggregate-scope'
+  | 'formula-preview'
+  | 'destructive-preview';
 
 /**
  * 用户选定策略（与后端 StrategySchema 同构）。选项自带的 strategy 原样回传；
@@ -1985,7 +1989,7 @@ export type ClarifyKind =
  */
 export type ClarifyStrategy =
   | {
-      type: "cross-sheet-lookup";
+      type: 'cross-sheet-lookup';
       targetSheet?: string;
       targetColumn: string;
       targetKeyColumn: string;
@@ -1995,20 +1999,24 @@ export type ClarifyStrategy =
       keyMappings?: Array<{ targetKeyColumn: string; sourceKeyColumn: string }>;
     }
   | {
-      type: "ai-mapping-preview";
+      type: 'ai-mapping-preview';
       targetSheet?: string;
       targetColumn: string;
       basisColumns?: string[];
     }
   | {
-      type: "fill-constant";
+      type: 'fill-constant';
       targetSheet?: string;
       targetColumn: string;
       value: string;
     }
-  | { type: "keep-empty" }
+  | { type: 'keep-empty' }
   | {
-      type: "condition-op" | "aggregate-op" | "formula-confirm" | "confirm-pending";
+      type:
+        | 'condition-op'
+        | 'aggregate-op'
+        | 'formula-confirm'
+        | 'confirm-pending';
       /** 后端编译/内嵌的确定性操作（前端不修改，原样回传） */
       op: Record<string, unknown>;
     };
@@ -2074,7 +2082,7 @@ export interface ClarifyPayload {
 export interface TableOpsProgressEvent {
   seq: number;
   /** thought=模型的判断打算 / action=正在执行的操作 / observation=执行结果观察 */
-  phase: "thought" | "action" | "observation";
+  phase: 'thought' | 'action' | 'observation';
   text: string;
 }
 
@@ -2089,10 +2097,10 @@ async function consumeTableOpsStream(
 ): Promise<TableOpsRunResponse> {
   const reader = response.body?.getReader();
   if (!reader) {
-    return { ok: false, message: "当前环境不支持流式响应，请更新应用" };
+    return { ok: false, message: '当前环境不支持流式响应，请更新应用' };
   }
   const decoder = new TextDecoder();
-  let buffer = "";
+  let buffer = '';
   let finalResult: TableOpsRunResponse | null = null;
   for (;;) {
     const { done, value } = await reader.read();
@@ -2101,24 +2109,24 @@ async function consumeTableOpsStream(
     const { events, remainingBuffer } = parseSSEFrames(buffer);
     buffer = remainingBuffer;
     for (const ev of events) {
-      if (ev.eventType === "progress") {
+      if (ev.eventType === 'progress') {
         try {
           onProgress?.(JSON.parse(ev.eventData) as TableOpsProgressEvent);
         } catch (e) {
-          console.warn("[api] 表格指令进度事件解析失败:", e);
+          console.warn('[api] 表格指令进度事件解析失败:', e);
         }
-      } else if (ev.eventType === "result") {
+      } else if (ev.eventType === 'result') {
         try {
           finalResult = JSON.parse(ev.eventData) as TableOpsRunResponse;
         } catch (e) {
-          console.warn("[api] 表格指令结果事件解析失败:", e);
+          console.warn('[api] 表格指令结果事件解析失败:', e);
         }
       }
       // [DONE] 帧无 eventType（裸 data），parseSSEFrames 已跳过，循环靠 reader.done 收尾
     }
   }
   return (
-    finalResult ?? { ok: false, message: "连接中断，未收到执行结果，请重试" }
+    finalResult ?? { ok: false, message: '连接中断，未收到执行结果，请重试' }
   );
 }
 
@@ -2143,14 +2151,14 @@ export async function runTableOps(
   onProgress?: (event: TableOpsProgressEvent) => void,
 ): Promise<TableOpsRunResponse> {
   const response = await fetch(`${API_ENDPOINTS.DOCUMENTS}/table-ops`, {
-    method: "POST",
+    method: 'POST',
     headers: getAuthHeaders(),
     body: JSON.stringify(params),
   });
 
   // 双保险：非 SSE 响应（后端旧版本 / 网关降级为 JSON）按旧协议解析
-  const contentType = response.headers.get("content-type") ?? "";
-  if (!contentType.includes("text/event-stream")) {
+  const contentType = response.headers.get('content-type') ?? '';
+  if (!contentType.includes('text/event-stream')) {
     return handleResponse<TableOpsRunResponse>(response);
   }
   return consumeTableOpsStream(response, onProgress);
@@ -2181,13 +2189,13 @@ export async function confirmTableOps(
   onProgress?: (event: TableOpsProgressEvent) => void,
 ): Promise<TableOpsRunResponse> {
   const response = await fetch(`${API_ENDPOINTS.DOCUMENTS}/table-ops/confirm`, {
-    method: "POST",
+    method: 'POST',
     headers: getAuthHeaders(),
     body: JSON.stringify(params),
   });
 
-  const contentType = response.headers.get("content-type") ?? "";
-  if (!contentType.includes("text/event-stream")) {
+  const contentType = response.headers.get('content-type') ?? '';
+  if (!contentType.includes('text/event-stream')) {
     return handleResponse<TableOpsRunResponse>(response);
   }
   return consumeTableOpsStream(response, onProgress);
@@ -2209,7 +2217,7 @@ export interface SemanticFillSuggestRule {
  * 应用走通用确认流），本对象用于展示映射明细与规则提议卡片。
  */
 export interface SemanticFillMappingResult {
-  path: "mapping";
+  path: 'mapping';
   ok: true;
   targetColumn: string;
   /** 实际使用的依据列 */
@@ -2224,7 +2232,7 @@ export interface SemanticFillMappingResult {
 
 /** 分批报价：去重值太多无法一次映射，需任务模式分批处理（未执行，等用户确认） */
 export interface SemanticFillBatchQuote {
-  path: "batch";
+  path: 'batch';
   ok: true;
   targetColumn: string;
   hintColumns: string[];
@@ -2240,7 +2248,9 @@ export interface SemanticFillBatchQuote {
   referenceSheet?: string;
 }
 
-export type SemanticFillInfo = SemanticFillMappingResult | SemanticFillBatchQuote;
+export type SemanticFillInfo =
+  | SemanticFillMappingResult
+  | SemanticFillBatchQuote;
 
 /** start 创建任务的回执 */
 export interface SemanticFillStartResult {
@@ -2255,7 +2265,7 @@ export interface SemanticFillStartResult {
 /** 任务状态（GET status 响应体；与后端 SemanticFillTaskStatus 同构） */
 export interface SemanticFillTaskStatus {
   taskId: string;
-  status: "running" | "done" | "failed" | "cancelled";
+  status: 'running' | 'done' | 'failed' | 'cancelled';
   targetColumn: string;
   hintColumns: string[];
   emptyCount: number;
@@ -2293,16 +2303,21 @@ export async function startSemanticFillTask(params: {
   referenceSheet?: string;
   documentId?: number;
 }): Promise<SemanticFillStartResult> {
-  const response = await fetch(`${API_ENDPOINTS.DOCUMENTS}/table-ops/semantic-fill/start`, {
-    method: "POST",
-    headers: getAuthHeaders(),
-    body: JSON.stringify(params),
-  });
+  const response = await fetch(
+    `${API_ENDPOINTS.DOCUMENTS}/table-ops/semantic-fill/start`,
+    {
+      method: 'POST',
+      headers: getAuthHeaders(),
+      body: JSON.stringify(params),
+    },
+  );
   return handleResponse<SemanticFillStartResult>(response);
 }
 
 /** 查询分批填充任务的进度与结果 */
-export async function getSemanticFillStatus(taskId: string): Promise<SemanticFillStatusResponse> {
+export async function getSemanticFillStatus(
+  taskId: string,
+): Promise<SemanticFillStatusResponse> {
   const response = await fetch(
     `${API_ENDPOINTS.DOCUMENTS}/table-ops/semantic-fill/status/${encodeURIComponent(taskId)}`,
     { headers: getAuthHeaders() },
@@ -2316,7 +2331,7 @@ export async function cancelSemanticFillTask(
 ): Promise<{ cancelled: boolean; message: string }> {
   const response = await fetch(
     `${API_ENDPOINTS.DOCUMENTS}/table-ops/semantic-fill/cancel/${encodeURIComponent(taskId)}`,
-    { method: "POST", headers: getAuthHeaders() },
+    { method: 'POST', headers: getAuthHeaders() },
   );
   return handleResponse<{ cancelled: boolean; message: string }>(response);
 }
@@ -2325,17 +2340,47 @@ export async function cancelSemanticFillTask(
 
 /** 修复动作（与后端 FixActionSchema 同构）；规则未配置 = 只标记不修复 */
 export type TableRuleFixAction =
-  | { kind: "fixedValue"; value: string }
-  | { kind: "formula"; expression: string }
-  | { kind: "deleteRow" };
+  | { kind: 'fixedValue'; value: string }
+  | { kind: 'formula'; expression: string }
+  | { kind: 'deleteRow' };
 
 /** 规则定义（与后端 TableRuleSchema discriminatedUnion 同构，type 与 params 联动） */
 export type TableRuleInput =
-  | { name: string; type: "notEmpty"; params: { column: string }; fixAction?: TableRuleFixAction; targetSheet?: string }
-  | { name: string; type: "allowedValues"; params: { column: string; values: string[] }; fixAction?: TableRuleFixAction; targetSheet?: string }
-  | { name: string; type: "numericRange"; params: { column: string; min?: number; max?: number }; fixAction?: TableRuleFixAction; targetSheet?: string }
-  | { name: string; type: "unique"; params: { column: string }; fixAction?: TableRuleFixAction; targetSheet?: string }
-  | { name: string; type: "formula"; params: { targetColumn: string; expression: string }; fixAction?: TableRuleFixAction; targetSheet?: string };
+  | {
+      name: string;
+      type: 'notEmpty';
+      params: { column: string };
+      fixAction?: TableRuleFixAction;
+      targetSheet?: string;
+    }
+  | {
+      name: string;
+      type: 'allowedValues';
+      params: { column: string; values: string[] };
+      fixAction?: TableRuleFixAction;
+      targetSheet?: string;
+    }
+  | {
+      name: string;
+      type: 'numericRange';
+      params: { column: string; min?: number; max?: number };
+      fixAction?: TableRuleFixAction;
+      targetSheet?: string;
+    }
+  | {
+      name: string;
+      type: 'unique';
+      params: { column: string };
+      fixAction?: TableRuleFixAction;
+      targetSheet?: string;
+    }
+  | {
+      name: string;
+      type: 'formula';
+      params: { targetColumn: string; expression: string };
+      fixAction?: TableRuleFixAction;
+      targetSheet?: string;
+    };
 
 /** 后端返回的规则（含元数据；脏数据兜底时 params 可能回显原始 JSON） */
 export type TableRuleDto = TableRuleInput & {
@@ -2352,7 +2397,7 @@ export type TableRuleDto = TableRuleInput & {
 export interface TableRuleViolation {
   ruleId: number;
   ruleName: string;
-  ruleType: TableRuleInput["type"];
+  ruleType: TableRuleInput['type'];
   /** 违规所在工作表名（规则绑定了 targetSheet 时前端据此区分展示） */
   sheetName: string;
   /** 数据行号（1 起，不含表头），与编辑器"第 N 行"口径一致 */
@@ -2428,7 +2473,9 @@ export interface TableRuleUpdatePatch {
 }
 
 /** 拉取文档的全部规则（含停用） */
-export async function listTableRules(documentId: number): Promise<TableRuleDto[]> {
+export async function listTableRules(
+  documentId: number,
+): Promise<TableRuleDto[]> {
   const response = await fetch(
     `${API_ENDPOINTS.DOCUMENTS}/${documentId}/table-rules`,
     { headers: getAuthHeaders() },
@@ -2446,8 +2493,8 @@ export async function createTableRule(
   const response = await fetch(
     `${API_ENDPOINTS.DOCUMENTS}/${documentId}/table-rules`,
     {
-      method: "POST",
-      headers: { ...getAuthHeaders(), "Content-Type": "application/json" },
+      method: 'POST',
+      headers: { ...getAuthHeaders(), 'Content-Type': 'application/json' },
       body: JSON.stringify(rule),
     },
   );
@@ -2458,18 +2505,22 @@ export async function createTableRule(
 export async function batchCreateTableRules(
   documentId: number,
   rules: TableRuleInput[],
-): Promise<{ created: TableRuleDto[]; failed: { name: string; reason: string }[] }> {
+): Promise<{
+  created: TableRuleDto[];
+  failed: { name: string; reason: string }[];
+}> {
   const response = await fetch(
     `${API_ENDPOINTS.DOCUMENTS}/${documentId}/table-rules/batch`,
     {
-      method: "POST",
-      headers: { ...getAuthHeaders(), "Content-Type": "application/json" },
+      method: 'POST',
+      headers: { ...getAuthHeaders(), 'Content-Type': 'application/json' },
       body: JSON.stringify({ rules }),
     },
   );
-  return handleResponse<{ created: TableRuleDto[]; failed: { name: string; reason: string }[] }>(
-    response,
-  );
+  return handleResponse<{
+    created: TableRuleDto[];
+    failed: { name: string; reason: string }[];
+  }>(response);
 }
 
 /** 更新规则（改名/启停/改参数/改修复动作；fixAction 传 null 清除） */
@@ -2478,17 +2529,19 @@ export async function updateTableRule(
   patch: TableRuleUpdatePatch,
 ): Promise<TableRuleDto> {
   const response = await fetch(`${API_ENDPOINTS.TABLE_RULES}/${ruleId}`, {
-    method: "PUT",
-    headers: { ...getAuthHeaders(), "Content-Type": "application/json" },
+    method: 'PUT',
+    headers: { ...getAuthHeaders(), 'Content-Type': 'application/json' },
     body: JSON.stringify(patch),
   });
   return handleResponse<TableRuleDto>(response);
 }
 
 /** 删除单条规则 */
-export async function deleteTableRule(ruleId: number): Promise<{ success: boolean }> {
+export async function deleteTableRule(
+  ruleId: number,
+): Promise<{ success: boolean }> {
   const response = await fetch(`${API_ENDPOINTS.TABLE_RULES}/${ruleId}`, {
-    method: "DELETE",
+    method: 'DELETE',
     headers: getAuthHeaders(),
   });
   return handleResponse<{ success: boolean }>(response);
@@ -2502,8 +2555,8 @@ export async function checkTableRules(
   const response = await fetch(
     `${API_ENDPOINTS.DOCUMENTS}/${documentId}/table-rules/check`,
     {
-      method: "POST",
-      headers: { ...getAuthHeaders(), "Content-Type": "application/json" },
+      method: 'POST',
+      headers: { ...getAuthHeaders(), 'Content-Type': 'application/json' },
       body: JSON.stringify({ sheetText }),
     },
   );
@@ -2519,8 +2572,8 @@ export async function fixTableRules(
   const response = await fetch(
     `${API_ENDPOINTS.DOCUMENTS}/${documentId}/table-rules/fix`,
     {
-      method: "POST",
-      headers: { ...getAuthHeaders(), "Content-Type": "application/json" },
+      method: 'POST',
+      headers: { ...getAuthHeaders(), 'Content-Type': 'application/json' },
       body: JSON.stringify({ sheetText, items }),
     },
   );
@@ -2535,8 +2588,8 @@ export async function getTableRuleStats(
   const response = await fetch(
     `${API_ENDPOINTS.DOCUMENTS}/${documentId}/table-rules/stats`,
     {
-      method: "POST",
-      headers: { ...getAuthHeaders(), "Content-Type": "application/json" },
+      method: 'POST',
+      headers: { ...getAuthHeaders(), 'Content-Type': 'application/json' },
       body: JSON.stringify({ sheetText }),
     },
   );
@@ -2551,8 +2604,8 @@ export async function suggestTableRules(
   const response = await fetch(
     `${API_ENDPOINTS.DOCUMENTS}/${documentId}/table-rules/suggest`,
     {
-      method: "POST",
-      headers: { ...getAuthHeaders(), "Content-Type": "application/json" },
+      method: 'POST',
+      headers: { ...getAuthHeaders(), 'Content-Type': 'application/json' },
       body: JSON.stringify({ sheetText }),
     },
   );
@@ -2567,9 +2620,9 @@ export async function activateVersion(
   const response = await fetch(
     `${API_ENDPOINTS.DOCUMENTS}/${documentId}/versions/${versionId}`,
     {
-      method: "PATCH",
-      headers: { ...getAuthHeaders(), "Content-Type": "application/json" },
-      body: JSON.stringify({ status: "active" }),
+      method: 'PATCH',
+      headers: { ...getAuthHeaders(), 'Content-Type': 'application/json' },
+      body: JSON.stringify({ status: 'active' }),
     },
   );
   return handleResponse<{ success: boolean; version: DocumentVersionItem }>(
@@ -2585,9 +2638,9 @@ export async function archiveVersion(
   const response = await fetch(
     `${API_ENDPOINTS.DOCUMENTS}/${documentId}/versions/${versionId}`,
     {
-      method: "PATCH",
-      headers: { ...getAuthHeaders(), "Content-Type": "application/json" },
-      body: JSON.stringify({ status: "archived" }),
+      method: 'PATCH',
+      headers: { ...getAuthHeaders(), 'Content-Type': 'application/json' },
+      body: JSON.stringify({ status: 'archived' }),
     },
   );
   return handleResponse<{ success: boolean; version: DocumentVersionItem }>(
@@ -2607,8 +2660,8 @@ export async function rollbackVersion(
   const response = await fetch(
     `${API_ENDPOINTS.DOCUMENTS}/${documentId}/rollback`,
     {
-      method: "POST",
-      headers: { ...getAuthHeaders(), "Content-Type": "application/json" },
+      method: 'POST',
+      headers: { ...getAuthHeaders(), 'Content-Type': 'application/json' },
       body: JSON.stringify({ versionId }),
     },
   );
@@ -2627,7 +2680,7 @@ export async function deleteVersion(
   const response = await fetch(
     `${API_ENDPOINTS.DOCUMENTS}/${documentId}/versions/${versionId}`,
     {
-      method: "DELETE",
+      method: 'DELETE',
       headers: getAuthHeaders(),
     },
   );
@@ -2639,7 +2692,7 @@ export async function deleteDocument(
   id: number,
 ): Promise<{ success: boolean; message: string }> {
   const response = await fetch(`${API_ENDPOINTS.DOCUMENTS}/${id}`, {
-    method: "DELETE",
+    method: 'DELETE',
     headers: getAuthHeaders(),
   });
   return handleResponse<{ success: boolean; message: string }>(response);
@@ -2680,8 +2733,8 @@ export async function getDocumentAuditLogs(
 export interface PendingVectorOpItem {
   id: number;
   versionId: number;
-  operation: "remove" | "update_status" | "reindex";
-  status: "pending" | "processing" | "completed" | "failed";
+  operation: 'remove' | 'update_status' | 'reindex';
+  status: 'pending' | 'processing' | 'completed' | 'failed';
   retryCount: number;
   errorMessage: string | null;
   params: Record<string, any> | null;
@@ -2705,7 +2758,7 @@ export async function retrySingleVectorOp(
   const response = await fetch(
     `${API_ENDPOINTS.DOCUMENTS}/pending-ops/${opId}/retry`,
     {
-      method: "POST",
+      method: 'POST',
       headers: getAuthHeaders(),
     },
   );
@@ -2718,7 +2771,7 @@ export async function deletePendingVectorOp(
   const response = await fetch(
     `${API_ENDPOINTS.DOCUMENTS}/pending-ops/${opId}`,
     {
-      method: "DELETE",
+      method: 'DELETE',
       headers: getAuthHeaders(),
     },
   );
@@ -2733,7 +2786,7 @@ export async function retryAllFailedOps(): Promise<{
   const response = await fetch(
     `${API_ENDPOINTS.DOCUMENTS}/scheduler/retry-failed-ops`,
     {
-      method: "POST",
+      method: 'POST',
       headers: getAuthHeaders(),
     },
   );
@@ -2749,10 +2802,10 @@ export async function retryAllFailedOps(): Promise<{
 export interface KnowledgeSourceItem {
   id: number;
   name: string;
-  type: "web" | "feishu";
+  type: 'web' | 'feishu';
   config: Record<string, any>;
   syncInterval: number;
-  lastSyncStatus: "idle" | "syncing" | "success" | "failed";
+  lastSyncStatus: 'idle' | 'syncing' | 'success' | 'failed';
   lastSyncAt: string | null;
   lastSyncError: string | null;
   enabled: boolean;
@@ -2776,7 +2829,7 @@ export interface KnowledgeSourceStats {
 export interface KnowledgeSourceSyncLog {
   id: number;
   sourceId: number;
-  status: "running" | "success" | "failed";
+  status: 'running' | 'success' | 'failed';
   pagesFetched: number;
   chunksAdded: number;
   chunksUpdated: number;
@@ -2825,7 +2878,7 @@ export async function createKnowledgeSource(body: {
   enableJsRendering?: boolean;
 }): Promise<KnowledgeSourceItem> {
   const response = await fetch(API_ENDPOINTS.KNOWLEDGE_SOURCES, {
-    method: "POST",
+    method: 'POST',
     headers: getAuthHeaders(),
     body: JSON.stringify(body),
   });
@@ -2850,7 +2903,7 @@ export async function updateKnowledgeSource(
   }>,
 ): Promise<KnowledgeSourceItem> {
   const response = await fetch(`${API_ENDPOINTS.KNOWLEDGE_SOURCES}/${id}`, {
-    method: "PUT",
+    method: 'PUT',
     headers: getAuthHeaders(),
     body: JSON.stringify(body),
   });
@@ -2863,7 +2916,7 @@ export async function updateKnowledgeSource(
 
 export async function deleteKnowledgeSource(id: number): Promise<void> {
   await fetch(`${API_ENDPOINTS.KNOWLEDGE_SOURCES}/${id}`, {
-    method: "DELETE",
+    method: 'DELETE',
     headers: getAuthHeaders(),
   });
 }
@@ -2874,7 +2927,7 @@ export async function syncKnowledgeSource(
   const response = await fetch(
     `${API_ENDPOINTS.KNOWLEDGE_SOURCES}/${id}/sync`,
     {
-      method: "POST",
+      method: 'POST',
       headers: getAuthHeaders(),
     },
   );
@@ -2887,7 +2940,7 @@ export async function syncKnowledgeSource(
 
 export async function resetKnowledgeSourceStatus(id: number): Promise<void> {
   await fetch(`${API_ENDPOINTS.KNOWLEDGE_SOURCES}/${id}/reset-status`, {
-    method: "POST",
+    method: 'POST',
     headers: getAuthHeaders(),
   });
 }
@@ -2896,7 +2949,7 @@ export async function acknowledgeKnowledgeSourceUpdate(
   id: number,
 ): Promise<void> {
   await fetch(`${API_ENDPOINTS.KNOWLEDGE_SOURCES}/${id}/acknowledge-update`, {
-    method: "POST",
+    method: 'POST',
     headers: getAuthHeaders(),
   });
 }
@@ -2933,7 +2986,7 @@ export async function batchSyncKnowledgeSources(
   const response = await fetch(
     `${API_ENDPOINTS.KNOWLEDGE_SOURCES}/batch/sync`,
     {
-      method: "POST",
+      method: 'POST',
       headers: getAuthHeaders(),
       body: JSON.stringify({ sourceIds }),
     },
@@ -3003,18 +3056,18 @@ export async function submitFeedback(params: {
   sessionId: string;
   userMessage: string;
   assistantMessage: string;
-  rating: "positive" | "negative";
+  rating: 'positive' | 'negative';
   comment?: string;
   modelId?: string;
   usedKnowledgeBase?: boolean;
-}): Promise<{ action: "created" | "updated" | "removed"; rating?: string }> {
+}): Promise<{ action: 'created' | 'updated' | 'removed'; rating?: string }> {
   const response = await fetch(`${API_ENDPOINTS.BASE_URL}/chat/feedback`, {
-    method: "POST",
+    method: 'POST',
     headers: getAuthHeaders(),
     body: JSON.stringify(params),
   });
   return handleResponse<{
-    action: "created" | "updated" | "removed";
+    action: 'created' | 'updated' | 'removed';
     rating?: string;
   }>(response);
 }
@@ -3031,7 +3084,7 @@ export interface EvaluationStats {
       sessionId: string;
       userMessage: string;
       assistantMessage: string;
-      rating: "positive" | "negative";
+      rating: 'positive' | 'negative';
       comment: string;
       modelId: string;
       usedKnowledgeBase: boolean;
@@ -3154,7 +3207,7 @@ export async function respondToConfirmation(
   confirmed: boolean,
 ): Promise<{ success: boolean; confirmationId: string }> {
   const response = await fetch(`${API_ENDPOINTS.BASE_URL}/chat/confirm`, {
-    method: "POST",
+    method: 'POST',
     headers: getAuthHeaders(),
     body: JSON.stringify({ confirmationId, confirmed }),
   });
@@ -3264,7 +3317,7 @@ export async function updateCacheConfig(
   config: Partial<CacheConfig>,
 ): Promise<{ success: boolean; message: string }> {
   const response = await fetch(API_ENDPOINTS.CACHE_CONFIG, {
-    method: "POST",
+    method: 'POST',
     headers: getAuthHeaders(),
     body: JSON.stringify(config),
   });
@@ -3276,7 +3329,7 @@ export async function updateCacheConfig(
 // ============================================
 
 /** 补全模式 */
-export type CompletionMode = "autocomplete" | "continue" | "rewrite";
+export type CompletionMode = 'autocomplete' | 'continue' | 'rewrite';
 
 /**
  * 请求 AI 写作补全（SSE 流式）
@@ -3295,7 +3348,7 @@ export async function requestCompletionStream(
   signal?: AbortSignal,
 ): Promise<void> {
   const response = await fetch(`${API_BASE_URL}/ai/completion`, {
-    method: "POST",
+    method: 'POST',
     headers: getAuthHeaders(),
     body: JSON.stringify(payload),
     signal,
@@ -3307,14 +3360,14 @@ export async function requestCompletionStream(
 
   const stream = response.body!.pipeThrough(new TextDecoderStream());
   const reader = stream.getReader();
-  let buffer = "";
+  let buffer = '';
 
   // 监听 abort 信号：主动 cancel reader 中断流读取
   // 仅靠 fetch signal 无法中断已开始的流式读取，必须手动 cancel
   const onAbort = () => {
     reader.cancel().catch(() => {});
   };
-  signal?.addEventListener("abort", onAbort);
+  signal?.addEventListener('abort', onAbort);
 
   // 超时保护：12 秒无数据视为连接 hang，自动中断
   // 后端心跳间隔 5 秒，正常情况每 5 秒内有数据；12 秒 = 2 个心跳周期 + 余量
@@ -3326,7 +3379,7 @@ export async function requestCompletionStream(
     let timeoutId: ReturnType<typeof setTimeout>;
     const timeout = new Promise<never>((_, reject) => {
       timeoutId = setTimeout(
-        () => reject(new Error("AI 补全超时（30秒无响应）")),
+        () => reject(new Error('AI 补全超时（30秒无响应）')),
         IDLE_TIMEOUT_MS,
       );
     });
@@ -3342,7 +3395,7 @@ export async function requestCompletionStream(
   try {
     while (true) {
       // 保险：abort 后即使 reader.read() 没立即 reject 也主动跳出
-      if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
+      if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
       const { done, value } = await readWithIdleTimeout();
       if (done) break;
 
@@ -3351,27 +3404,27 @@ export async function requestCompletionStream(
       buffer = remainingBuffer;
 
       for (const event of events) {
-        if (event.eventType === "content") {
+        if (event.eventType === 'content') {
           try {
             const text = JSON.parse(event.eventData);
             onDelta(text);
           } catch {
             onDelta(event.eventData);
           }
-        } else if (event.eventType === "error") {
+        } else if (event.eventType === 'error') {
           try {
             const data = JSON.parse(event.eventData);
-            throw new Error(data.message || "AI 补全出错");
+            throw new Error(data.message || 'AI 补全出错');
           } catch (e) {
-            if (e instanceof Error && e.message !== "Unexpected") throw e;
-            throw new Error("AI 补全出错");
+            if (e instanceof Error && e.message !== 'Unexpected') throw e;
+            throw new Error('AI 补全出错');
           }
         }
         // done / heartbeat 事件忽略
       }
     }
   } finally {
-    signal?.removeEventListener("abort", onAbort);
+    signal?.removeEventListener('abort', onAbort);
     reader.releaseLock();
   }
 }
@@ -3392,7 +3445,7 @@ export async function requestCompletion(
   signal?: AbortSignal,
 ): Promise<string> {
   const response = await fetch(`${API_BASE_URL}/ai/complete`, {
-    method: "POST",
+    method: 'POST',
     headers: getAuthHeaders(),
     body: JSON.stringify(payload),
     signal,
@@ -3404,9 +3457,9 @@ export async function requestCompletion(
 
   const data = await response.json();
   if (!data.success) {
-    throw new Error(data.message || "AI 补全失败");
+    throw new Error(data.message || 'AI 补全失败');
   }
-  return data.suggestion || "";
+  return data.suggestion || '';
 }
 
 /** 清空缓存 */
@@ -3415,7 +3468,7 @@ export async function clearCache(): Promise<{
   message: string;
 }> {
   const response = await fetch(API_ENDPOINTS.CACHE_CLEAR, {
-    method: "POST",
+    method: 'POST',
     headers: getAuthHeaders(),
   });
   return handleResponse<{ success: boolean; message: string }>(response);
@@ -3442,7 +3495,7 @@ export async function updateRateLimiterConfig(
   config: Partial<RateLimiterConfig>,
 ): Promise<{ success: boolean; message: string }> {
   const response = await fetch(API_ENDPOINTS.RATE_LIMITER_CONFIG, {
-    method: "POST",
+    method: 'POST',
     headers: getAuthHeaders(),
     body: JSON.stringify(config),
   });
@@ -3454,10 +3507,10 @@ export async function updateRateLimiterConfig(
 // ============================================
 
 /** 嵌入生效模式：本地 Ollama 或云端（运行时解析结果，不持久化） */
-export type EmbeddingMode = "ollama" | "cloud";
+export type EmbeddingMode = 'ollama' | 'cloud';
 
 /** 云端嵌入供应商（与后端 CloudEmbeddingProviderSchema 对应） */
-export type CloudEmbeddingProvider = "siliconflow" | "custom";
+export type CloudEmbeddingProvider = 'siliconflow' | 'custom';
 
 /** 本地 Ollama 嵌入配置 */
 export interface EmbeddingOllamaConfig {
@@ -3485,7 +3538,7 @@ export interface EmbeddingProviderPreset {
 
 // ==================== MinerU PDF 解析配置（运行时可配） ====================
 
-export type MineruTokenSource = "runtime" | "env" | "none";
+export type MineruTokenSource = 'runtime' | 'env' | 'none';
 
 export interface MineruConfigResponse {
   success: boolean;
@@ -3504,7 +3557,7 @@ export interface MineruConfigResponse {
  */
 export async function getMineruConfig(): Promise<MineruConfigResponse> {
   const response = await fetch(API_ENDPOINTS.MINERU_CONFIG, {
-    method: "GET",
+    method: 'GET',
     headers: getAuthHeaders(),
   });
   return handleResponse<MineruConfigResponse>(response);
@@ -3521,8 +3574,8 @@ export async function updateMineruConfig(payload: {
   modelVersion?: string;
 }): Promise<MineruConfigResponse> {
   const response = await fetch(API_ENDPOINTS.MINERU_CONFIG, {
-    method: "PUT",
-    headers: { ...getAuthHeaders(), "Content-Type": "application/json" },
+    method: 'PUT',
+    headers: { ...getAuthHeaders(), 'Content-Type': 'application/json' },
     body: JSON.stringify(payload),
   });
   return handleResponse<MineruConfigResponse>(response);
@@ -3581,13 +3634,13 @@ export interface EmbeddingSwitchResult {
   success: boolean;
   message?: string;
   error?: string;
-  config?: EmbeddingConfigResponse["config"];
+  config?: EmbeddingConfigResponse['config'];
 }
 
 /** 获取当前嵌入配置（模式 / Ollama / 云端 / 供应商预设） */
 export async function getEmbeddingConfig(): Promise<EmbeddingConfigResponse> {
   const response = await fetch(API_ENDPOINTS.EMBEDDING_CONFIG, {
-    method: "GET",
+    method: 'GET',
     headers: getAuthHeaders(),
   });
   return handleResponse<EmbeddingConfigResponse>(response);
@@ -3600,11 +3653,11 @@ export async function getEmbeddingConfig(): Promise<EmbeddingConfigResponse> {
  */
 export async function testEmbeddingConfig(payload: {
   mode: EmbeddingMode;
-  ollama?: SaveEmbeddingConfigPayload["ollama"];
-  cloud?: SaveEmbeddingConfigPayload["cloud"];
+  ollama?: SaveEmbeddingConfigPayload['ollama'];
+  cloud?: SaveEmbeddingConfigPayload['cloud'];
 }): Promise<EmbeddingTestResult> {
   const response = await fetch(API_ENDPOINTS.EMBEDDING_TEST, {
-    method: "POST",
+    method: 'POST',
     headers: getAuthHeaders(),
     body: JSON.stringify(payload),
   });
@@ -3620,7 +3673,7 @@ export async function saveEmbeddingConfig(
   payload: SaveEmbeddingConfigPayload,
 ): Promise<EmbeddingSwitchResult> {
   const response = await fetch(API_ENDPOINTS.EMBEDDING_CONFIG, {
-    method: "POST",
+    method: 'POST',
     headers: getAuthHeaders(),
     body: JSON.stringify(payload),
   });
@@ -3635,7 +3688,7 @@ export async function toggleLocalEmbedding(
   localEnabled: boolean,
 ): Promise<EmbeddingSwitchResult> {
   const response = await fetch(API_ENDPOINTS.EMBEDDING_SWITCH, {
-    method: "POST",
+    method: 'POST',
     headers: getAuthHeaders(),
     body: JSON.stringify({ localEnabled }),
   });
@@ -3705,7 +3758,7 @@ export async function rebuildEmbeddingIndex(): Promise<{
   progress?: ReindexProgress;
 }> {
   const response = await fetch(API_ENDPOINTS.EMBEDDING_REBUILD, {
-    method: "POST",
+    method: 'POST',
     headers: getAuthHeaders(),
   });
   return handleResponse<{
@@ -3725,7 +3778,7 @@ export async function getRebuildProgress(): Promise<{
   progress: ReindexProgress | null;
 }> {
   const response = await fetch(API_ENDPOINTS.EMBEDDING_REBUILD_STATUS, {
-    method: "GET",
+    method: 'GET',
     headers: getAuthHeaders(),
   });
   return handleResponse<{
@@ -3749,7 +3802,7 @@ export async function fetchLatestVersion(): Promise<AppVersionInfo | null> {
     if (!response.ok) return null;
     const data = (await response.json()) as AppVersionInfo;
     // 基本结构防呆：版本号或下载地址缺失视为无效文件
-    if (!data || typeof data.version !== "string" || !data.downloads) {
+    if (!data || typeof data.version !== 'string' || !data.downloads) {
       return null;
     }
     return data;
@@ -3839,7 +3892,9 @@ export interface KgStatsResponse {
 }
 
 /** 拉取全局聚合图谱（limit 为节点数上限，超限按 hub 优先截断） */
-export async function getKgGraph(limit: number = 300): Promise<KgGraphResponse> {
+export async function getKgGraph(
+  limit: number = 300,
+): Promise<KgGraphResponse> {
   const response = await fetch(`${API_ENDPOINTS.KG_GRAPH}?limit=${limit}`, {
     headers: getAuthHeaders(),
   });
@@ -3885,7 +3940,7 @@ export interface KgTriggerResponse {
 /** 全量提取：把所有「当前生效版本尚未成功抽取」的文档入队并后台执行 */
 export async function triggerKgExtractAll(): Promise<KgTriggerResponse> {
   const response = await fetch(API_ENDPOINTS.KG_EXTRACT_ALL, {
-    method: "POST",
+    method: 'POST',
     headers: getAuthHeaders(),
   });
   return handleResponse<KgTriggerResponse>(response);
@@ -3898,7 +3953,7 @@ export async function triggerKgExtractDocument(
   const response = await fetch(
     `${API_ENDPOINTS.KG_EXTRACT_DOCUMENT}/${documentId}`,
     {
-      method: "POST",
+      method: 'POST',
       headers: getAuthHeaders(),
     },
   );
@@ -3915,7 +3970,7 @@ export async function interpretDiskItem(
   req: DiskInterpretRequest,
 ): Promise<DiskInterpretResult> {
   const response = await fetch(API_ENDPOINTS.DISK_INTERPRET, {
-    method: "POST",
+    method: 'POST',
     headers: getAuthHeaders(),
     body: JSON.stringify(req),
   });
@@ -3930,7 +3985,7 @@ export async function analyzeDiskReport(
   req: DiskReportRequest,
 ): Promise<DiskReportResult> {
   const response = await fetch(API_ENDPOINTS.DISK_REPORT, {
-    method: "POST",
+    method: 'POST',
     headers: getAuthHeaders(),
     body: JSON.stringify(req),
   });
@@ -3945,7 +4000,7 @@ export async function askDiskFollowup(
   req: DiskFollowupRequest,
 ): Promise<{ answer: string }> {
   const response = await fetch(API_ENDPOINTS.DISK_FOLLOWUP, {
-    method: "POST",
+    method: 'POST',
     headers: getAuthHeaders(),
     body: JSON.stringify(req),
   });
@@ -3964,7 +4019,7 @@ export async function startDiskChat(
   signal?: AbortSignal,
 ): Promise<Response> {
   return fetch(API_ENDPOINTS.DISK_CHAT, {
-    method: "POST",
+    method: 'POST',
     headers: getAuthHeaders(),
     body: JSON.stringify(req),
     signal,
@@ -3979,7 +4034,7 @@ export async function submitDiskToolResult(
   req: DiskToolResultPayload,
 ): Promise<{ accepted: boolean; reason?: string }> {
   const response = await fetch(API_ENDPOINTS.DISK_TOOL_RESULT, {
-    method: "POST",
+    method: 'POST',
     headers: getAuthHeaders(),
     body: JSON.stringify(req),
   });
@@ -3996,7 +4051,7 @@ export async function createDiskDeliveryTask(
   digest: DiskDigest,
 ): Promise<DiskReportTaskView> {
   const response = await fetch(API_ENDPOINTS.DISK_DELIVERY_TASKS, {
-    method: "POST",
+    method: 'POST',
     headers: getAuthHeaders(),
     body: JSON.stringify(digest),
   });
@@ -4020,7 +4075,7 @@ export async function retryDiskDeliveryTask(
 ): Promise<DiskReportTaskView> {
   const response = await fetch(
     `${API_ENDPOINTS.DISK_DELIVERY_TASKS}/${encodeURIComponent(id)}/retry`,
-    { method: "POST", headers: getAuthHeaders() },
+    { method: 'POST', headers: getAuthHeaders() },
   );
   return handleResponse<DiskReportTaskView>(response);
 }
@@ -4033,7 +4088,7 @@ export async function updateDiskDeliveryRecipients(
   const response = await fetch(
     `${API_ENDPOINTS.DISK_DELIVERY_TASKS}/${encodeURIComponent(id)}/recipients`,
     {
-      method: "POST",
+      method: 'POST',
       headers: getAuthHeaders(),
       body: JSON.stringify(input),
     },

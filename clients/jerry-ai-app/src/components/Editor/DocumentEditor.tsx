@@ -14,7 +14,12 @@
  */
 
 import { useEffect, useState } from 'react';
-import { useEditor, EditorContent, type Editor, type JSONContent } from '@tiptap/react';
+import {
+  useEditor,
+  EditorContent,
+  type Editor,
+  type JSONContent,
+} from '@tiptap/react';
 import StarterKit from '@tiptap/starter-kit';
 import Placeholder from '@tiptap/extension-placeholder';
 import TaskList from '@tiptap/extension-task-list';
@@ -28,6 +33,7 @@ import {
   clearGhostSuggestion,
 } from './extensions/GhostSuggestion';
 import { CalloutExtension } from './extensions/CalloutExtension';
+import { ImageNode } from './extensions/ImageNode';
 import { AnchorHighlight } from './extensions/AnchorHighlight';
 import { useSettingsStore } from '@/stores/settings-store';
 import { useIsMobile } from '@/hooks/useMediaQuery';
@@ -102,6 +108,9 @@ export function DocumentEditor({
       }),
       // Callout 提示块节点
       CalloutExtension,
+      // 图片块节点：文档导入链路（markdown-to-tiptap）产出的 image 节点
+      // 需要 parseHTML 才能渲染；没有它图片会被当未知节点丢弃
+      ImageNode,
       // 引用锚点定位命中后的段落高亮
       AnchorHighlight,
     ],

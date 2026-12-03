@@ -472,8 +472,44 @@ describe('runReactiveOps', () => {
     expect(outcome.reason).toContain('tool_choice');
   });
 
-  it('轮次耗尽兜底：已执行的部分保留，summary 说明上限', async () => {
-    // 每轮都执行一个合法 op 且从不 done → MAX_REACT_TURNS 轮后被强制收束
+  it('决策返回 undefined（本地端点空 tool_calls）→ 降级旧路径，不崩溃', async () => {
+    // 回归：llama.cpp 兼容层对空 tool_calls 返回空参，LangChain 解析为 undefined
+    // 不抛错——曾导致主循环 'fallback' in undefined 直接 TypeError
+    const outcome = await runReactiveOps({
+      instruction: '任意',
+      sheetText: SHEET_TEXT,
+      overview: '概览',
+      llm: makeLLM([undefined, { thought: '完成', done: true, summary: 'x' }]),
+      modelId: 'test-model',
+      rules: [],
+    });
+    expect(outcome.kind).toBe('fallback');
+    if (outcome.kind !== 'fallback') return;
+    expect(outcome.reason).toContain('空决策');
+  });
+
+  it('上下文溢出 400 → 立即降级且不纠正重试（重试只会让上下文更大）', async () => {
+    // 第二个决策是合法 done——若实现错误地走了纠正重试，本轮会成功 done 而非 fallback，
+    // 用此差异断言溢出错误必须跳过重试直接降级
+    const outcome = await runReactiveOps({
+      instruction: '任意',
+      sheetText: SHEET_TEXT,
+      overview: '概览',
+      llm: makeLLM([
+        new Error(
+          '{"error":{"code":400,"message":"request (4207 tokens) exceeds the available context size (4096 tokens)","type":"exceed_context_size_error","n_ctx":4096}}',
+        ),
+        { thought: '完成', done: true, summary: 'x' },
+      ]),
+      modelId: 'test-model',
+      rules: [],
+    });
+    expect(outcome.kind).toBe('fallback');
+    if (outcome.kind !== 'fallback') return;
+    expect(outcome.reason).toContain('exceed_context_size_error');
+  });
+
+  it('轮次耗尽兜底：已执行的部分保留，summary 说明上限', async () => {    // 每轮都执行一个合法 op 且从不 done → MAX_REACT_TURNS 轮后被强制收束
     const decisions = Array.from({ length: MAX_REACT_TURNS + 2 }, () => ({
       thought: '继续追加',
       done: false,

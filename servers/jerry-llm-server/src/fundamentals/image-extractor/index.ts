@@ -66,4 +66,23 @@ export interface ParsedDocument {
 
   /** Excel 各 sheet 名称（仅 sourceFormat='xlsx' 时有值，供前端展示/校验） */
   sheetNames?: string[];
+
+  /**
+   * 图片占位符与 ImageAsset 的配对表（可选，按占位符出现顺序）。
+   *
+   * 为什么需要：占位符编号 N = 正文中第 N 个图片引用的出现顺序，而 images
+   * 数组顺序 = 提取器遍历顺序（MinerU 是 API 返回顺序）——两者不一定一致，
+   * 按 N-1 直接索引 images 会图错位。此数组的第 N-1 项是第 N 个占位符对应
+   * 图片的 originalPath，消费方用它精确匹配 images（见 image-placeholder.ts）。
+   * Word 路径占位符无编号，按顺序对应本数组顺序（DOM 顺序，天然一致）。
+   */
+  imageRefPaths?: string[];
+
+  /**
+   * 结构化 HTML（可选，仅 Word 路径填充）：mammoth 语义 HTML，图片引用为
+   * <img data-asset-index="N">。存在时编辑器 contentJson 优先走
+   * html-to-tiptap 直转（表格/标题/列表/加粗完整保留），markdown 路径仅作
+   * 其他格式的转换器。
+   */
+  html?: string;
 }

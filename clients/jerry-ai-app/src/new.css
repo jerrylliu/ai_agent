@@ -1191,6 +1191,21 @@ button.decorum-tb-btn {
   box-shadow: 0 0 6px #5FF6FF22, inset 0 0 12px #5FF6FF08;
 }
 
+/* 编辑器图片块（ImageNode 导入）：不撑破编辑区、跟随圆角，选中态高亮 */
+.editor-image {
+  max-width: 100%;
+  height: auto;
+  border-radius: 6px;
+  display: block;
+  margin: 8px auto;
+}
+
+.ProseMirror img.ProseMirror-selectednode {
+  outline: 2px solid #5FF6FF66;
+  outline-offset: 2px;
+  border-radius: 6px;
+}
+
 .cyberpunk .cyberpunk-editor-content .ProseMirror pre code {
   color: #5FF6FF;
   background-color: transparent;

@@ -17,16 +17,35 @@
  */
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowLeft, Save, Loader2, CheckCircle2, UploadCloud, BookOpen, Sparkles, PanelRightClose, Download, ShieldCheck } from 'lucide-react';
+import {
+  ArrowLeft,
+  Save,
+  Loader2,
+  CheckCircle2,
+  UploadCloud,
+  BookOpen,
+  Sparkles,
+  PanelRightClose,
+  Download,
+  ShieldCheck,
+  ListTree,
+  Eye,
+  PencilLine,
+} from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { PopupMenu } from '@/components/ui/popup-menu';
-import { DocumentEditor, type Editor, type JSONContent } from '@/components/Editor/DocumentEditor';
+import {
+  DocumentEditor,
+  type Editor,
+  type JSONContent,
+} from '@/components/Editor/DocumentEditor';
 import { EditorToolbar } from '@/components/Editor/EditorToolbar';
 import { SelectionToolbar } from '@/components/Editor/SelectionToolbar';
 import { SheetHeaderBar } from '@/components/Editor/SheetHeaderBar';
 import { KnowledgePanel } from '@/components/Editor/panels/KnowledgePanel';
 import { AIWritingPanel } from '@/components/Editor/panels/AIWritingPanel';
 import { TableRulesPanel } from '@/components/Editor/panels/TableRulesPanel';
+import { TocPanel } from '@/components/Editor/panels/TocPanel';
 import { Tabs, TabsList, TabsTrigger, TabsContent } from '@/components/ui/tabs';
 import { cn } from '@/utils/index';
 import {
@@ -40,8 +59,17 @@ import {
   exportVersion,
   type DocumentItem,
 } from '@/lib/api';
-import { consumeTransientContent, isTauri, readHashQueryValue } from '@/lib/window';
-import { ANCHOR_NOT_FOUND, findAnchorBlockIndex, normalizeAnchorText } from '@/lib/anchor-match';
+import { PreviewPane } from '@/components/Editor/PreviewPane';
+import {
+  consumeTransientContent,
+  isTauri,
+  readHashQueryValue,
+} from '@/lib/window';
+import {
+  ANCHOR_NOT_FOUND,
+  findAnchorBlockIndex,
+  normalizeAnchorText,
+} from '@/lib/anchor-match';
 import { highlightAnchor } from '@/components/Editor/extensions/AnchorHighlight';
 import {
   docContainsTable,
@@ -52,6 +80,7 @@ import {
   tableDocToSheetText,
   TABLE_SOFT_ROW_LIMIT,
 } from '@/lib/table-convert';
+import { API_BASE_URL } from '@/lib/constants';
 
 export interface DocumentEditorPageProps {
   /** 要编辑的文档 ID；不传则进入草稿模式 */
@@ -84,7 +113,10 @@ const EMPTY_DOC: JSONContent = {
  * @param xlsxHint 明确的 Excel 来源信号（sourceFormat 或扩展名），放宽判定条件
  * @returns 表格化后的 doc；不需要/不能转换时返回 null（调用方用原内容）
  */
-function tryConvertSheetContent(json: JSONContent, xlsxHint = false): JSONContent | null {
+function tryConvertSheetContent(
+  json: JSONContent,
+  xlsxHint = false,
+): JSONContent | null {
   try {
     if (docContainsTable(json)) return null;
     // 带换行恢复的提取：块级边界补 '\n'，否则 sheet 边界行会与下一个 Sheet 标题粘连
@@ -102,7 +134,8 @@ function tryConvertSheetContent(json: JSONContent, xlsxHint = false): JSONConten
 }
 
 /** 锚点未命中提示文案 */
-const ANCHOR_MISS_NOTICE = '未能定位到该引用片段，已打开全文（文档可能已被修改，或引用来自图片说明）';
+const ANCHOR_MISS_NOTICE =
+  '未能定位到该引用片段，已打开全文（文档可能已被修改，或引用来自图片说明）';
 
 /** 高亮动画总时长（ms），= new.css 中 1s × 5 次，需与 .citation-anchor-highlight 动画时长一致 */
 const ANCHOR_HIGHLIGHT_MS = 5000;
@@ -131,17 +164,52 @@ export default function DocumentEditorPage({
 
   /** 右侧面板：是否展开 + 当前 Tab */
   const [rightPanelOpen, setRightPanelOpen] = useState(false);
-  const [rightPanelTab, setRightPanelTab] = useState<'knowledge' | 'aiwriting' | 'rules'>('knowledge');
+  const [rightPanelTab, setRightPanelTab] = useState<
+    'toc' | 'knowledge' | 'aiwriting' | 'rules'
+  >('knowledge');
+
+  /** 主区视图：edit 编辑 | preview 预览（方案三第二步：原模原样查看） */
+  const [mainView, setMainView] = useState<'edit' | 'preview'>('edit');
+  /**
+   * 预览类型与渲染源（业界惯例：预览渲染活内容，编辑后点预览即见新内容）。
+   * 类型判定按「最新非 txt 版本」（原始上传格式），不能按最新版本判断——
+   * 编辑器保存会追加 txt 快照版本，会污染类型判定。
+   * - docx 文档：exportVersion 走 document.contentJson（活内容）重造，编辑保存后即所见；
+   * - pdf 文档：双视图——编辑过（存在 txt 快照）默认「编辑后内容」（同 docx 活内容
+   *   链路），可切回「原样 PDF」（原始上传字节，不含编辑内容）；未编辑过直接原样 PDF；
+   * - xlsx 不进入预览态（网格视图即原样）。
+   */
+  const [previewInfo, setPreviewInfo] = useState<{
+    /** 当前视图：docx = 编辑后内容（活内容重造）；pdf = 原样 PDF */
+    kind: 'docx' | 'pdf';
+    /** 当前视图渲染所用版本 id */
+    versionId: number;
+    /** 编辑后内容视图的版本 id（仅 PDF 文档存在，切回时使用） */
+    editedVersionId?: number;
+    /** 原始 PDF 文件地址（仅 PDF 文档存在，经 /files/ 静态服务） */
+    pdfUrl?: string;
+    /** 原始 PDF 版本 id（仅 PDF 文档存在，切回原样时使用） */
+    pdfVersionId?: number;
+  } | null>(null);
 
   /** 当前文档 ID（草稿保存后更新，后续保存走已有文档逻辑） */
-  const [currentDocId, setCurrentDocId] = useState<number | undefined>(documentId);
+  const [currentDocId, setCurrentDocId] = useState<number | undefined>(
+    documentId,
+  );
 
   // 同步 documentId prop → currentDocId state
   // useState 只在首次挂载取初始值，切换文档时 prop 变化不会自动更新 state
   // 不同步会导致 KnowledgePanel 的 filter 用旧 documentId，搜出旧文档的内容
   useEffect(() => {
     setCurrentDocId(documentId);
-    console.log('[DocumentEditorPage] documentId 变化，同步 currentDocId', { old: currentDocId, new: documentId });
+    // 切换文档必须重置预览态：previewInfo 里的 versionId / pdfUrl 指向
+    // 旧文档的版本文件，不重置会把上一个文档的内容原样渲染出来
+    setMainView('edit');
+    setPreviewInfo(null);
+    console.log('[DocumentEditorPage] documentId 变化，同步 currentDocId', {
+      old: currentDocId,
+      new: documentId,
+    });
   }, [documentId]);
 
   /**
@@ -190,7 +258,9 @@ export default function DocumentEditorPage({
         }
         unlisten = fn;
       })
-      .catch((err) => console.warn('[DocumentEditorPage] 注册 editor-anchor 监听失败', err));
+      .catch((err) =>
+        console.warn('[DocumentEditorPage] 注册 editor-anchor 监听失败', err),
+      );
     return () => {
       disposed = true;
       unlisten?.();
@@ -205,48 +275,64 @@ export default function DocumentEditorPage({
    * ProseMirror 的 DOM 观察机制回滚，表现为"定位成功但高亮看不见"。
    * @returns 'hit' 成功 / 'miss' 未命中（降级普通打开，由调用方提示） / 'stale' 内容尚未同步（需重试）
    */
-  const scrollToAnchorInEditor = useCallback((editor: Editor, anchor: string): AnchorScrollResult => {
-    try {
-      // 编辑器还是空文档：value→setContent 同步可能尚未完成，此时匹配会误报未命中
-      if (!editor.state.doc.textContent.trim()) return 'stale';
+  const scrollToAnchorInEditor = useCallback(
+    (editor: Editor, anchor: string): AnchorScrollResult => {
+      try {
+        // 编辑器还是空文档：value→setContent 同步可能尚未完成，此时匹配会误报未命中
+        if (!editor.state.doc.textContent.trim()) return 'stale';
 
-      // 单次遍历收集全部文本块（节点位置 + 节点长度 + 归一化文本），阶梯匹配在内存中完成，
-      // 避免每一档都重新遍历全文档
-      const blocks: Array<{ pos: number; size: number; text: string }> = [];
-      editor.state.doc.descendants((node, pos) => {
-        // 只收含文本的块级节点（段落/标题/列表项等），空块无匹配价值
-        if (node.isTextblock && node.textContent) {
-          blocks.push({ pos, size: node.nodeSize, text: normalizeAnchorText(node.textContent) });
+        // 单次遍历收集全部文本块（节点位置 + 节点长度 + 归一化文本），阶梯匹配在内存中完成，
+        // 避免每一档都重新遍历全文档
+        const blocks: Array<{ pos: number; size: number; text: string }> = [];
+        editor.state.doc.descendants((node, pos) => {
+          // 只收含文本的块级节点（段落/标题/列表项等），空块无匹配价值
+          if (node.isTextblock && node.textContent) {
+            blocks.push({
+              pos,
+              size: node.nodeSize,
+              text: normalizeAnchorText(node.textContent),
+            });
+          }
+          return true;
+        });
+
+        const hitIndex = findAnchorBlockIndex(
+          blocks.map((block) => block.text),
+          anchor,
+        );
+        if (hitIndex === ANCHOR_NOT_FOUND) {
+          console.warn(
+            '[DocumentEditorPage] 引用锚点未命中（文档可能已被编辑，或为图片描述类引用）',
+          );
+          return 'miss';
         }
-        return true;
-      });
 
-      const hitIndex = findAnchorBlockIndex(
-        blocks.map((block) => block.text),
-        anchor,
-      );
-      if (hitIndex === ANCHOR_NOT_FOUND) {
-        console.warn('[DocumentEditorPage] 引用锚点未命中（文档可能已被编辑，或为图片描述类引用）');
+        const hit = blocks[hitIndex];
+        const dom = editor.view.nodeDOM(hit.pos);
+        if (dom instanceof HTMLElement) {
+          dom.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        } else {
+          console.warn(
+            '[DocumentEditorPage] 引用锚点命中但无法取得 DOM 节点，跳过滚动',
+          );
+        }
+
+        // 高亮动画总长 5s，远覆盖平滑滚动的 ~0.45s，随滚动同步启动即可
+        highlightAnchor(
+          editor.view,
+          hit.pos,
+          hit.pos + hit.size,
+          ANCHOR_HIGHLIGHT_MS,
+        );
+        return 'hit';
+      } catch (err) {
+        // 定位异常同样降级为普通打开，由调用方给出可观察提示
+        console.warn('[DocumentEditorPage] 引用锚点定位失败', err);
         return 'miss';
       }
-
-      const hit = blocks[hitIndex];
-      const dom = editor.view.nodeDOM(hit.pos);
-      if (dom instanceof HTMLElement) {
-        dom.scrollIntoView({ behavior: 'smooth', block: 'center' });
-      } else {
-        console.warn('[DocumentEditorPage] 引用锚点命中但无法取得 DOM 节点，跳过滚动');
-      }
-
-      // 高亮动画总长 5s，远覆盖平滑滚动的 ~0.45s，随滚动同步启动即可
-      highlightAnchor(editor.view, hit.pos, hit.pos + hit.size, ANCHOR_HIGHLIGHT_MS);
-      return 'hit';
-    } catch (err) {
-      // 定位异常同样降级为普通打开，由调用方给出可观察提示
-      console.warn('[DocumentEditorPage] 引用锚点定位失败', err);
-      return 'miss';
-    }
-  }, []);
+    },
+    [],
+  );
 
   // 消费锚点：编辑器实例就绪后定位一次；内容尚未同步（stale）时限次重试
   const anchorAttemptsRef = useRef(0);
@@ -259,7 +345,10 @@ export default function DocumentEditorPage({
     const anchor = pendingAnchor;
     const timer = window.setTimeout(() => {
       const result = scrollToAnchorInEditor(editorInstance, anchor);
-      if (result === 'stale' && anchorAttemptsRef.current < ANCHOR_MAX_ATTEMPTS) {
+      if (
+        result === 'stale' &&
+        anchorAttemptsRef.current < ANCHOR_MAX_ATTEMPTS
+      ) {
         // 内容还没到位：保留 pendingAnchor，通过 tick 变化触发本 effect 下一次重试
         anchorAttemptsRef.current += 1;
         setAnchorRetryTick((t) => t + 1);
@@ -271,7 +360,13 @@ export default function DocumentEditorPage({
       if (result === 'miss') setAnchorNotice(ANCHOR_MISS_NOTICE);
     }, 0);
     return () => window.clearTimeout(timer);
-  }, [pendingAnchor, editorInstance, loading, anchorRetryTick, scrollToAnchorInEditor]);
+  }, [
+    pendingAnchor,
+    editorInstance,
+    loading,
+    anchorRetryTick,
+    scrollToAnchorInEditor,
+  ]);
 
   // 锚点未命中提示 5 秒后自动消失，避免长期占据顶部空间
   useEffect(() => {
@@ -334,11 +429,15 @@ export default function DocumentEditorPage({
         } else {
           // 草稿模式：优先读取跨窗口传递的临时内容（聊天里"在编辑器中打开"）
           const transient = consumeTransientContent();
-          console.log('[Editor] 草稿模式启动，临时内容:', transient ? `命中(${transient.fileName})` : '未命中');
+          console.log(
+            '[Editor] 草稿模式启动，临时内容:',
+            transient ? `命中(${transient.fileName})` : '未命中',
+          );
           if (transient) {
             // Excel 来源信号：sourceFormat 标记或扩展名（旧消息卡片无 sourceFormat，靠扩展名兜底）
             const xlsxHint =
-              transient.sourceFormat === 'xlsx' || /\.(xlsx|xls)$/i.test(transient.fileName);
+              transient.sourceFormat === 'xlsx' ||
+              /\.(xlsx|xls)$/i.test(transient.fileName);
             // 先按文件名查后端，找到则走已有文档模式加载最新内容
             // （聊天卡片的 documentId 可能缺失，但后端可能已通过编辑器保存创建了同名文档）
             const title = transient.fileName.replace(/\.[^/.]+$/, '');
@@ -423,6 +522,12 @@ export default function DocumentEditorPage({
   const extractText = useCallback((node: JSONContent): string => {
     if (!node) return '';
     if (node.type === 'text') return node.text ?? '';
+    // image 块节点（文档导入还原的可访问图片）：输出 alt 文本占位，
+    // 保证重存后 contentText 仍标注图片位置（AI/RAG 可见图注语义）
+    if (node.type === 'image') {
+      const alt = (node.attrs?.alt as string | null)?.trim() ?? '';
+      return alt ? `[图片: ${alt}]` : '[图片]';
+    }
     if (node.type === 'table') {
       const rows = (node.content ?? []).filter((r) => r.type === 'tableRow');
       if (rows.length === 0) return '';
@@ -433,7 +538,14 @@ export default function DocumentEditorPage({
       );
       return lines.join('\n') + '\n';
     }
-    const blockTypes = new Set(['paragraph', 'heading', 'blockquote', 'codeBlock', 'listItem', 'taskItem']);
+    const blockTypes = new Set([
+      'paragraph',
+      'heading',
+      'blockquote',
+      'codeBlock',
+      'listItem',
+      'taskItem',
+    ]);
     const childTexts = (node.content ?? []).map(extractText);
     const joined = childTexts.join('');
     return blockTypes.has(node.type ?? '') ? joined + '\n' : joined;
@@ -491,7 +603,9 @@ export default function DocumentEditorPage({
       } catch {
         // 存储满 / 隐私模式忽略
       }
-      setError(err instanceof Error ? err.message : '保存失败，已暂存到本地草稿');
+      setError(
+        err instanceof Error ? err.message : '保存失败，已暂存到本地草稿',
+      );
     } finally {
       setSaving(false);
     }
@@ -510,7 +624,10 @@ export default function DocumentEditorPage({
       // 先保存未保存的修改
       if (dirty) {
         const contentText = buildContentText(content);
-        await saveDocumentContent(currentDocId, { contentJson: content, contentText });
+        await saveDocumentContent(currentDocId, {
+          contentJson: content,
+          contentText,
+        });
         setDirty(false);
         setSavedAt(new Date());
       }
@@ -522,7 +639,7 @@ export default function DocumentEditorPage({
       }
       // 取最新版本（按 versionNumber 降序）
       const latestVersion = versions.reduce((a, b) =>
-        a.versionNumber > b.versionNumber ? a : b
+        a.versionNumber > b.versionNumber ? a : b,
       );
 
       await publishToVectorStore(currentDocId, latestVersion.id);
@@ -559,18 +676,169 @@ export default function DocumentEditorPage({
   const [downloading, setDownloading] = useState(false);
 
   /**
-   * 下载 Excel：取最新版本导出 .xlsx（编辑后的内容随保存进入最新版本）。
-   * 服务端把版本的 sheet 结构化文本还原为工作簿。
-   * 下载方式按环境分流（与 DocumentManager.handleExportVersion 同一模式）：
+   * 切换编辑/预览视图（方案三第二步）。
+   * 进入预览前先自动保存未保存修改（预览要反映最新内容），再解析预览方式。
+   *
+   * 文档类型判定必须用「最早版本（原始上传）」的 fileType，不能用最新版本：
+   * 编辑器每次保存都会追加一个 txt 内容快照版本（原始 pdf/docx 版本原封不动），
+   * PDF/Word 文档编辑保存后最新版本是 txt，按最新版本判断会把 PDF 误判成 txt。
+   *
+   * 预览方式：
+   *   - pdf：渲染原始 pdf 版本的 fileUrl（编辑不改动 PDF 原始字节）；
+   *   - docx：按最新版本文件重造 Blob（exportVersion 语义），所见即编辑后内容；
+   *   - xlsx：网格视图即原样，无需预览；
+   *   - txt/md 等纯文本：同 docx 走 Blob 重造。
+   */
+  const handleTogglePreview = useCallback(async () => {
+    if (!currentDocId) {
+      setError('草稿尚未保存，请先保存后再预览');
+      return;
+    }
+    if (mainView === 'edit') {
+      try {
+        if (dirty) {
+          const contentText = buildContentText(content);
+          await saveDocumentContent(currentDocId, {
+            contentJson: content,
+            contentText,
+          });
+          setDirty(false);
+          setSavedAt(new Date());
+        }
+        const versions = await getDocumentVersions(currentDocId);
+        if (!versions || versions.length === 0) {
+          throw new Error('未找到可预览的版本，请先保存文档');
+        }
+        const latest = versions.reduce((a, b) =>
+          a.versionNumber > b.versionNumber ? a : b,
+        );
+        // 预览类型跟随「最近一次上传的原始文件」= 最新非 txt 版本：
+        // 编辑器每次保存追加的 txt 快照不参与类型判定（根因修复，不再被 txt 污染）；
+        // 用「最新非 txt」而非「最早版本」，是因为"新增版本"可能换格式
+        // （pdf v1 → docx v2），预览应跟随最新格式
+        const originalFile = versions
+          .slice()
+          .sort((a, b) => b.versionNumber - a.versionNumber)
+          .find((v) => v.fileType !== 'txt');
+        if (!originalFile) {
+          throw new Error('未找到原始文件版本，无法原样预览');
+        }
+        if (originalFile.fileType === 'pdf') {
+          // 原始 PDF 文件地址：版本 fileUrl 在库里存的是相对 uploads 根目录的
+          // 路径（documents/{id}/v{n}/document.pdf），经 main.ts 的 /files 静态
+          // 服务对外暴露，完整地址 = API基址 + /files/ + fileUrl。
+          // 必须用 constants 的 API_BASE_URL（带 localhost:3000 兜底）：
+          // import.meta.env.VITE_API_BASE_URL 在前端构建中是 undefined，
+          // 拼出相对路径会让 pdfjs 报 Invalid PDF url data
+          const raw = originalFile.fileUrl;
+          const absolute =
+            raw.startsWith('http') || raw.startsWith('blob:')
+              ? raw
+              : raw.startsWith('/')
+                ? `${API_BASE_URL}${raw}`
+                : `${API_BASE_URL}/files/${raw}`;
+          // 双视图（业界惯例：预览渲染活内容）——编辑过（存在 txt 快照版本）的
+          // PDF 默认「编辑后内容」，点预览直接看到修改；未编辑过直接原样 PDF
+          const hasEdits = versions.some((v) => v.fileType === 'txt');
+          setPreviewInfo(
+            hasEdits
+              ? {
+                  kind: 'docx',
+                  versionId: latest.id,
+                  editedVersionId: latest.id,
+                  pdfUrl: absolute,
+                  pdfVersionId: originalFile.id,
+                }
+              : {
+                  kind: 'pdf',
+                  versionId: originalFile.id,
+                  pdfUrl: absolute,
+                  pdfVersionId: originalFile.id,
+                },
+          );
+        } else if (originalFile.fileType === 'xlsx') {
+          setError('Excel 网格视图即为原样内容，无需预览');
+          return;
+        } else {
+          // docx / txt / md 等：按最新版本文件重造 Blob（编辑保存后即所见）
+          setPreviewInfo({ kind: 'docx', versionId: latest.id });
+        }
+        setMainView('preview');
+      } catch (err: unknown) {
+        setError(err instanceof Error ? err.message : '进入预览失败');
+        return;
+      }
+    } else {
+      setMainView('edit');
+    }
+  }, [mainView, currentDocId, dirty, content, buildContentText]);
+
+  /**
+   * 通用 Blob 下载：按环境分流（与 DocumentManager.handleExportVersion 同一模式）：
    *   - Tauri：系统保存对话框 + fs 写文件（WebView 默认拒绝 <a download>，
    *     纯浏览器方案在桌面端点击无反应）；
    *   - 浏览器：Blob URL + 临时 <a> 触发下载。
    */
-  const handleDownloadXlsx = useCallback(async () => {
+  const downloadBlob = useCallback(async (blob: Blob, fileName: string) => {
+    if (isTauri()) {
+      const { save } = await import('@tauri-apps/plugin-dialog');
+      const { writeFile } = await import('@tauri-apps/plugin-fs');
+      const ext = fileName.split('.').pop() || 'bin';
+      const filePath = await save({ defaultPath: fileName });
+      if (!filePath) return; // 用户取消保存
+      const buf = new Uint8Array(await blob.arrayBuffer());
+      await writeFile(filePath, buf);
+      return;
+    }
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = fileName;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+  }, []);
+
+  /**
+   * 下载文档：取最新版本导出（编辑后的内容随保存进入最新版本）。
+   * 格式按**原始上传类型**决定（最新非 txt 版本的 fileType）：
+   *   - xlsx 来源 → Excel（服务端把 sheet 结构化文本还原为工作簿，LookupFill
+   *     导出为 INDEX/MATCH 真实公式）；
+   *   - 其他（docx/pdf/txt/md 来源）→ Word（服务端从活内容 contentJson 重造，
+   *     含静态目录）。
+   * 注意不能用"当前内容是否含表格"（hasTable）分流：PDF/Word 文档里解析出的
+   * 表格不代表这是 Excel 文档，按内容分流会把 PDF 导成 xlsx。
+   * 文件名兜底：title 若带扩展名（老数据）先去掉，避免 xxx.xlsx.xlsx。
+   */
+  /**
+   * 下载文档：取最新版本导出（编辑后的内容随保存进入最新版本）。
+   * 格式按**原始上传类型**决定（最新非 txt 版本的 fileType），与预览类型判定同一规则：
+   *   - xlsx 来源 → Excel（服务端把 sheet 结构化文本还原为工作簿，LookupFill
+   *     导出为 INDEX/MATCH 真实公式）；
+   *   - pdf 来源 → PDF（服务端从活内容重造，固定模板排版，编辑前后零样式漂移）；
+   *   - 其他（docx/txt/md 来源）→ Word（服务端从活内容 contentJson 重造，
+   *     含静态目录）。
+   * 注意不能用"当前内容是否含表格"（hasTable）分流：PDF/Word 文档里解析出的
+   * 表格不代表这是 Excel 文档，按内容分流会把 PDF 导成 xlsx。
+   * 文件名兜底：title 若带扩展名（老数据）先去掉，避免 xxx.pdf.pdf。
+   */
+  const handleDownloadDocument = useCallback(async () => {
     if (!currentDocId) return;
     setDownloading(true);
     setError(null);
     try {
+      // 先保存未保存修改：导出走最新版本，未保存的内容不进版本就会缺失
+      // （与预览/发布入口同一守卫——三个出口都必须保证"所见即所得"）
+      if (dirty) {
+        const contentText = buildContentText(content);
+        await saveDocumentContent(currentDocId, {
+          contentJson: content,
+          contentText,
+        });
+        setDirty(false);
+        setSavedAt(new Date());
+      }
       const versions = await getDocumentVersions(currentDocId);
       if (!versions || versions.length === 0) {
         throw new Error('未找到可下载的版本，请先保存文档');
@@ -578,37 +846,31 @@ export default function DocumentEditorPage({
       const latestVersion = versions.reduce((a, b) =>
         a.versionNumber > b.versionNumber ? a : b,
       );
-      const blob = await exportVersion(currentDocId, latestVersion.id, 'xlsx');
-      // 文件名兜底：title 若带扩展名（老数据）先去掉，避免 xxx.xlsx.xlsx
-      const fileName = `${title.replace(/\.(xlsx|xls)$/i, '')}.xlsx`;
-
-      if (isTauri()) {
-        const { save } = await import('@tauri-apps/plugin-dialog');
-        const { writeFile } = await import('@tauri-apps/plugin-fs');
-        const filePath = await save({
-          defaultPath: fileName,
-          filters: [{ name: 'Excel 工作簿', extensions: ['xlsx'] }],
-        });
-        if (!filePath) return; // 用户取消保存
-        const buf = new Uint8Array(await blob.arrayBuffer());
-        await writeFile(filePath, buf);
-        return;
-      }
-
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = fileName;
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
-      URL.revokeObjectURL(url);
+      // 与预览类型判定同一规则：最新非 txt 版本 = 最近一次上传的原始文件
+      const original = versions
+        .slice()
+        .sort((a, b) => b.versionNumber - a.versionNumber)
+        .find((v) => v.fileType !== 'txt');
+      const format: 'xlsx' | 'docx' | 'pdf' =
+        original?.fileType === 'xlsx'
+          ? 'xlsx'
+          : original?.fileType === 'pdf'
+            ? 'pdf'
+            : 'docx';
+      const blob = await exportVersion(
+        currentDocId,
+        latestVersion.id,
+        format,
+        format === 'xlsx' ? { withFormulas: true } : undefined,
+      );
+      const baseName = title.replace(/\.(xlsx|xls|docx|doc|pdf|md|txt)$/i, '');
+      await downloadBlob(blob, `${baseName}.${format}`);
     } catch (err) {
       setError(err instanceof Error ? err.message : '下载失败');
     } finally {
       setDownloading(false);
     }
-  }, [currentDocId, title]);
+  }, [currentDocId, dirty, content, buildContentText, title, downloadBlob]);
 
   // 快捷键：Ctrl/Cmd + S 保存
   useEffect(() => {
@@ -662,7 +924,9 @@ export default function DocumentEditorPage({
             </Button>
           )}
           <div className="flex flex-col min-w-0">
-            <h1 className="text-sm font-medium truncate cyberpunk-editor-title">{title}</h1>
+            <h1 className="text-sm font-medium truncate cyberpunk-editor-title">
+              {title}
+            </h1>
             <span className="text-xs text-muted-foreground flex items-center gap-1 cyberpunk-editor-status">
               {saving && <Loader2 className="h-3 w-3 animate-spin" />}
               {!saving && !dirty && savedAt && (
@@ -681,15 +945,53 @@ export default function DocumentEditorPage({
               - 面板已打开但当前 Tab 不同 → 切换到对应 Tab（保持打开） */}
           <Button
             variant="ghost"
+            size="sm"
+            onClick={() => void handleTogglePreview()}
+            title="预览 / 编辑切换（预览渲染最新编辑内容，PDF 可切回原样视图）"
+          >
+            {mainView === 'preview' ? (
+              <PencilLine className="h-4 w-4" />
+            ) : (
+              <Eye className="h-4 w-4" />
+            )}
+            {mainView === 'preview' ? '编辑' : '预览'}
+          </Button>
+          <Button
+            variant="ghost"
+            size="icon-sm"
+            onClick={() => {
+              const isSameTab = rightPanelOpen && rightPanelTab === 'toc';
+              setRightPanelTab('toc');
+              setRightPanelOpen(!isSameTab);
+            }}
+            title="目录面板"
+            className={cn(
+              'shrink-0',
+              rightPanelOpen &&
+                rightPanelTab === 'toc' &&
+                'bg-accent text-accent-foreground',
+            )}
+          >
+            <ListTree className="h-4 w-4" />
+          </Button>
+          <Button
+            variant="ghost"
             size="icon-sm"
             onClick={() => {
               const isSameTab = rightPanelOpen && rightPanelTab === 'knowledge';
-              console.log('[DocumentEditorPage] 切换知识库面板', { willOpen: !isSameTab });
+              console.log('[DocumentEditorPage] 切换知识库面板', {
+                willOpen: !isSameTab,
+              });
               setRightPanelTab('knowledge');
               setRightPanelOpen(!isSameTab);
             }}
             title="知识库面板"
-            className={cn('shrink-0', rightPanelOpen && rightPanelTab === 'knowledge' && 'bg-accent text-accent-foreground')}
+            className={cn(
+              'shrink-0',
+              rightPanelOpen &&
+                rightPanelTab === 'knowledge' &&
+                'bg-accent text-accent-foreground',
+            )}
           >
             <BookOpen className="h-4 w-4" />
           </Button>
@@ -698,12 +1000,19 @@ export default function DocumentEditorPage({
             size="icon-sm"
             onClick={() => {
               const isSameTab = rightPanelOpen && rightPanelTab === 'aiwriting';
-              console.log('[DocumentEditorPage] 切换 AI 写作面板', { willOpen: !isSameTab });
+              console.log('[DocumentEditorPage] 切换 AI 写作面板', {
+                willOpen: !isSameTab,
+              });
               setRightPanelTab('aiwriting');
               setRightPanelOpen(!isSameTab);
             }}
             title="AI 写作面板"
-            className={cn('shrink-0', rightPanelOpen && rightPanelTab === 'aiwriting' && 'bg-accent text-accent-foreground')}
+            className={cn(
+              'shrink-0',
+              rightPanelOpen &&
+                rightPanelTab === 'aiwriting' &&
+                'bg-accent text-accent-foreground',
+            )}
           >
             <Sparkles className="h-4 w-4" />
           </Button>
@@ -712,12 +1021,19 @@ export default function DocumentEditorPage({
             size="icon-sm"
             onClick={() => {
               const isSameTab = rightPanelOpen && rightPanelTab === 'rules';
-              console.log('[DocumentEditorPage] 切换表格规则面板', { willOpen: !isSameTab });
+              console.log('[DocumentEditorPage] 切换表格规则面板', {
+                willOpen: !isSameTab,
+              });
               setRightPanelTab('rules');
               setRightPanelOpen(!isSameTab);
             }}
             title="表格规则面板"
-            className={cn('shrink-0', rightPanelOpen && rightPanelTab === 'rules' && 'bg-accent text-accent-foreground')}
+            className={cn(
+              'shrink-0',
+              rightPanelOpen &&
+                rightPanelTab === 'rules' &&
+                'bg-accent text-accent-foreground',
+            )}
           >
             <ShieldCheck className="h-4 w-4" />
           </Button>
@@ -735,27 +1051,25 @@ export default function DocumentEditorPage({
             )}
             保存
           </Button>
-          {/* 更多操作下拉：低频动作（下载 Excel / 发布知识库）收纳进 ⋮ 菜单，
-              避免移动端与"保存"并排过挤；进行中任务以禁用项展示 */}
+          {/* 更多操作下拉：低频动作（下载文档 / 发布知识库）收纳进 ⋮ 菜单，
+              避免移动端与"保存"并排过挤；进行中任务以禁用项展示。
+              统一入口「下载文档」：点按时按原始上传类型自动选格式
+              （xlsx→Excel、pdf→PDF、其他→Word），均导出最新编辑内容 */}
           {currentDocId && (
             <PopupMenu
               label="更多操作"
               items={[
-                ...(hasTable
-                  ? [
-                      {
-                        id: 'download-xlsx',
-                        label: downloading ? '导出中...' : '下载 Excel',
-                        icon: downloading ? (
-                          <Loader2 className="h-4 w-4 animate-spin" />
-                        ) : (
-                          <Download className="h-4 w-4" />
-                        ),
-                        disabled: downloading || saving,
-                        onClick: () => void handleDownloadXlsx(),
-                      },
-                    ]
-                  : []),
+                {
+                  id: 'download-doc',
+                  label: downloading ? '导出中...' : '下载文档',
+                  icon: downloading ? (
+                    <Loader2 className="h-4 w-4 animate-spin" />
+                  ) : (
+                    <Download className="h-4 w-4" />
+                  ),
+                  disabled: downloading || saving,
+                  onClick: () => void handleDownloadDocument(),
+                },
                 {
                   id: 'publish-knowledge',
                   label: publishing ? '发布中...' : '发布到知识库',
@@ -820,88 +1134,214 @@ export default function DocumentEditorPage({
       {/* 选中文字浮动工具栏（润色/翻译/改写）— 浮动定位，不受面板布局影响 */}
       {!loading && <SelectionToolbar editor={editorInstance} />}
 
-      {/* 主内容区：编辑器 + 右侧面板（知识库 / AI 写作） */}
+      {/* 主内容区：预览（原样渲染）/ 编辑器 + 右侧面板（知识库 / AI 写作）
+          注意：切换预览用 CSS 隐藏编辑器而不是条件卸载——Tiptap 的 useEditor
+          会在组件卸载时销毁 editor 实例，而页面的 editorInstance 仍持有已销毁
+          的旧实例，切回编辑时 EditorToolbar/SelectionToolbar 拿销毁实例渲染
+          会抛错导致页面空白（"返回编辑打不开"的根因）。保持挂载还顺带保留了
+          光标与滚动位置，切换零成本。 */}
       <main className="flex-1 min-h-0 overflow-hidden">
         {loading ? (
           <div className="flex items-center justify-center h-full text-muted-foreground gap-2">
             <Loader2 className="h-4 w-4 animate-spin" />
             正在加载文档...
           </div>
-        ) : rightPanelOpen ? (
-           <div className="flex h-full">
-             {/* 左侧：工具栏 + 编辑器 */}
-             <div className="flex-1 min-w-0 flex flex-col">
-               <EditorToolbar editor={editorInstance} />
-               <div className="flex-1 min-h-0">
-                 <DocumentEditor
-                   value={content}
-                   onChange={handleChange}
-                   onReady={editor => {
-                     editorRef.current = editor;
-                     setEditorInstance(editor);
-                   }}
-                   placeholder="在这里开始你的创作..."
-                 />
-               </div>
-             </div>
-
-             {/* 右侧：知识库 / AI 写作面板 */}
-             <div className="w-80 shrink-0 border-l border-border">
-               <Tabs
-                 value={rightPanelTab}
-                 onValueChange={(v) => setRightPanelTab(v as 'knowledge' | 'aiwriting' | 'rules')}
-                 className="h-full flex flex-col"
-               >
-                 <TabsList className="w-full rounded-none border-b border-border">
-                   <TabsTrigger value="knowledge" className="flex-1 gap-1">
-                     <BookOpen className="h-3.5 w-3.5" />
-                     知识库
-                   </TabsTrigger>
-                   <TabsTrigger value="aiwriting" className="flex-1 gap-1">
-                     <Sparkles className="h-3.5 w-3.5" />
-                     AI 写作
-                   </TabsTrigger>
-                   <TabsTrigger value="rules" className="flex-1 gap-1">
-                     <ShieldCheck className="h-3.5 w-3.5" />
-                     规则
-                   </TabsTrigger>
-                   <Button
-                     variant="ghost"
-                     size="icon-sm"
-                     className="shrink-0 mr-1"
-                     onClick={() => setRightPanelOpen(false)}
-                     title="关闭面板"
-                   >
-                     <PanelRightClose className="h-4 w-4" />
-                   </Button>
-                 </TabsList>
-                 <TabsContent value="knowledge" className="flex-1 min-h-0 overflow-hidden">
-                   <KnowledgePanel editor={editorInstance} documentId={currentDocId} />
-                 </TabsContent>
-                 <TabsContent value="aiwriting" className="flex-1 min-h-0 overflow-hidden">
-                   <AIWritingPanel editor={editorInstance} documentId={currentDocId} />
-                 </TabsContent>
-                 <TabsContent value="rules" className="flex-1 min-h-0 overflow-hidden">
-                   <TableRulesPanel editor={editorInstance} documentId={currentDocId} />
-                 </TabsContent>
-               </Tabs>
-             </div>
-           </div>
         ) : (
-          <div className="flex flex-col h-full">
-            <EditorToolbar editor={editorInstance} />
-            <div className="flex-1 min-h-0">
-              <DocumentEditor
-                value={content}
-                onChange={handleChange}
-                onReady={editor => {
-                  editorRef.current = editor;
-                  setEditorInstance(editor);
-                }}
-                placeholder="在这里开始你的创作..."
-              />
+          <>
+            {/* 编辑器区：预览态整体隐藏（不卸载） */}
+            <div
+              className={cn(
+                'h-full',
+                mainView === 'preview' && 'hidden',
+              )}
+            >
+              {rightPanelOpen ? (
+                <div className="flex h-full">
+                  {/* 左侧：工具栏 + 编辑器 */}
+                  <div className="flex-1 min-w-0 flex flex-col">
+                    <EditorToolbar editor={editorInstance} />
+                    <div className="flex-1 min-h-0">
+                      <DocumentEditor
+                        value={content}
+                        onChange={handleChange}
+                        onReady={(editor) => {
+                          editorRef.current = editor;
+                          setEditorInstance(editor);
+                        }}
+                        placeholder="在这里开始你的创作..."
+                      />
+                    </div>
+                  </div>
+
+                  {/* 右侧：知识库 / AI 写作面板 */}
+                  <div className="w-80 shrink-0 border-l border-border">
+                    <Tabs
+                      value={rightPanelTab}
+                      onValueChange={(v) =>
+                        setRightPanelTab(
+                          v as 'toc' | 'knowledge' | 'aiwriting' | 'rules',
+                        )
+                      }
+                      className="h-full flex flex-col"
+                    >
+                      <TabsList className="w-full rounded-none border-b border-border">
+                        <TabsTrigger value="toc" className="flex-1 gap-1">
+                          <ListTree className="h-3.5 w-3.5" />
+                          目录
+                        </TabsTrigger>
+                        <TabsTrigger value="knowledge" className="flex-1 gap-1">
+                          <BookOpen className="h-3.5 w-3.5" />
+                          知识库
+                        </TabsTrigger>
+                        <TabsTrigger value="aiwriting" className="flex-1 gap-1">
+                          <Sparkles className="h-3.5 w-3.5" />
+                          AI 写作
+                        </TabsTrigger>
+                        <TabsTrigger value="rules" className="flex-1 gap-1">
+                          <ShieldCheck className="h-3.5 w-3.5" />
+                          规则
+                        </TabsTrigger>
+                        <Button
+                          variant="ghost"
+                          size="icon-sm"
+                          className="shrink-0 mr-1"
+                          onClick={() => setRightPanelOpen(false)}
+                          title="关闭面板"
+                        >
+                          <PanelRightClose className="h-4 w-4" />
+                        </Button>
+                      </TabsList>
+                      <TabsContent
+                        value="toc"
+                        className="flex-1 min-h-0 overflow-hidden"
+                      >
+                        <TocPanel editor={editorInstance} />
+                      </TabsContent>
+                      <TabsContent
+                        value="knowledge"
+                        className="flex-1 min-h-0 overflow-hidden"
+                      >
+                        <KnowledgePanel
+                          editor={editorInstance}
+                          documentId={currentDocId}
+                        />
+                      </TabsContent>
+                      <TabsContent
+                        value="aiwriting"
+                        className="flex-1 min-h-0 overflow-hidden"
+                      >
+                        <AIWritingPanel
+                          editor={editorInstance}
+                          documentId={currentDocId}
+                        />
+                      </TabsContent>
+                      <TabsContent
+                        value="rules"
+                        className="flex-1 min-h-0 overflow-hidden"
+                      >
+                        <TableRulesPanel
+                          editor={editorInstance}
+                          documentId={currentDocId}
+                        />
+                      </TabsContent>
+                    </Tabs>
+                  </div>
+                </div>
+              ) : (
+                <div className="flex flex-col h-full">
+                  <EditorToolbar editor={editorInstance} />
+                  <div className="flex-1 min-h-0">
+                    <DocumentEditor
+                      value={content}
+                      onChange={handleChange}
+                      onReady={(editor) => {
+                        editorRef.current = editor;
+                        setEditorInstance(editor);
+                      }}
+                      placeholder="在这里开始你的创作..."
+                    />
+                  </div>
+                </div>
+              )}
             </div>
-          </div>
+
+            {/* 预览态：覆盖编辑器区（编辑器仅隐藏，随时可无损切回） */}
+            {mainView === 'preview' && previewInfo && (
+              <div className="h-full flex flex-col">
+                <div className="flex items-center justify-between px-3 py-1.5 border-b border-border bg-muted/40">
+                  <div className="flex items-center gap-2 min-w-0">
+                    {/* PDF 文档双视图切换：编辑后内容（活内容）⇄ 原样 PDF */}
+                    {previewInfo.pdfUrl && (
+                      <div className="flex items-center gap-1 shrink-0">
+                        <Button
+                          variant={
+                            previewInfo.kind === 'docx'
+                              ? 'secondary'
+                              : 'ghost'
+                          }
+                          size="sm"
+                          className="h-7"
+                          onClick={() =>
+                            setPreviewInfo({
+                              ...previewInfo,
+                              kind: 'docx',
+                              versionId:
+                                previewInfo.editedVersionId ??
+                                previewInfo.versionId,
+                            })
+                          }
+                        >
+                          编辑后内容
+                        </Button>
+                        <Button
+                          variant={
+                            previewInfo.kind === 'pdf' ? 'secondary' : 'ghost'
+                          }
+                          size="sm"
+                          className="h-7"
+                          onClick={() =>
+                            setPreviewInfo({
+                              ...previewInfo,
+                              kind: 'pdf',
+                              versionId:
+                                previewInfo.pdfVersionId ??
+                                previewInfo.versionId,
+                            })
+                          }
+                        >
+                          原样 PDF
+                        </Button>
+                      </div>
+                    )}
+                    <span className="text-xs text-muted-foreground truncate">
+                      {previewInfo.kind === 'pdf'
+                        ? '原始上传的 PDF（只读，不含编辑内容）'
+                        : previewInfo.pdfUrl
+                          ? '编辑后内容预览（与导出下载一致）'
+                          : '原样预览（只读）—— 内容与下载后的文件一致'}
+                    </span>
+                  </div>
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    onClick={() => void handleTogglePreview()}
+                  >
+                    <PencilLine className="h-4 w-4" />
+                    返回编辑
+                  </Button>
+                </div>
+                <div className="flex-1 min-h-0">
+                  <PreviewPane
+                    kind={previewInfo.kind}
+                    documentId={currentDocId!}
+                    versionId={previewInfo.versionId}
+                    pdfUrl={previewInfo.pdfUrl}
+                    title={title}
+                  />
+                </div>
+              </div>
+            )}
+          </>
         )}
       </main>
     </div>

@@ -67,6 +67,11 @@ jest.mock('../fundamentals/document-generator', () => ({
   markdownToDocx: jest.fn(),
 }));
 
+// pdf-export 引入 puppeteer（ESM 包，ts-jest 无法解析）——统一 mock 掉
+jest.mock('../fundamentals/pdf-export', () => ({
+  markdownToPdf: jest.fn(),
+}));
+
 /* =====================================================================
  * Mock @nestjs/typeorm — InjectRepository 直接返回 mock
  * ==================================================================*/

@@ -394,12 +394,33 @@ export async function runReactiveOps(
     }
   };
 
+  // 上下文溢出特征：本地推理端点（llama.cpp 等）请求 token 超过 n_ctx 时返回
+  // 400 exceed_context_size_error。这类错误重试必然再失败（纠正消息只会让
+  // 上下文更大），必须立即降级，不做纠正重试，避免白等一轮 LLM 调用
+  const CONTEXT_OVERFLOW_RE =
+    /exceed_context_size_error|exceeds the available context|context length|context_length_exceeded|n_ctx/i;
+
   // 决策轮：调用 + 解析失败纠正重试一次。返回 null = 应降级（reason 填入 outcome）
   const decide = async (): Promise<ReactDecision | { fallback: string }> => {
     try {
-      return await structured.invoke(messages);
+      const decision = await structured.invoke(messages);
+      // 部分本地端点（llama.cpp OpenAI 兼容层）对空 tool_calls 会返回空参，
+      // LangChain 解析后得到 undefined 而不抛错——按降级处理，绝不让 undefined
+      // 流进主循环（否则 'fallback' in undefined 直接 TypeError 崩溃）
+      if (!decision) {
+        return { fallback: '模型返回了空决策' };
+      }
+      return decision;
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
+      if (CONTEXT_OVERFLOW_RE.test(msg)) {
+        // 上下文溢出：不重试（重试只会更大），直接降级旧路径
+        logger.warn('ReAct 决策请求超出模型上下文窗口，立即降级', {
+          module: 'TableOpsReact',
+          error: msg.slice(0, 500),
+        });
+        return { fallback: msg };
+      }
       if (/tool_choice|Thinking mode|response_format/i.test(msg)) {
         // 能力类错误：进程级记忆，后续指令不再白打 400
         markStructuredOutputUnavailable(modelId);
@@ -416,7 +437,11 @@ export async function runReactiveOps(
         ),
       );
       try {
-        return await structured.invoke(messages);
+        const decision = await structured.invoke(messages);
+        if (!decision) {
+          return { fallback: '模型返回了空决策' };
+        }
+        return decision;
       } catch (err2) {
         const msg2 = err2 instanceof Error ? err2.message : String(err2);
         if (/tool_choice|Thinking mode|response_format/i.test(msg2)) {
@@ -429,8 +454,11 @@ export async function runReactiveOps(
 
   for (let turn = 1; turn <= MAX_REACT_TURNS; turn++) {
     const decisionOrFallback = await decide();
-    if ('fallback' in decisionOrFallback) {
-      return { kind: 'fallback', reason: decisionOrFallback.fallback };
+    if (!decisionOrFallback || 'fallback' in decisionOrFallback) {
+      return {
+        kind: 'fallback',
+        reason: decisionOrFallback?.fallback ?? '决策解析失败',
+      };
     }
     const decision = decisionOrFallback;
     emit('thought', decision.thought);

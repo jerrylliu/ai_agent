@@ -255,6 +255,23 @@ export class TableOpsService {
 
       // LLM 解析失败（parse.ts 抛出）或其他未知异常
       const message = err instanceof Error ? err.message : String(err);
+      // 上下文溢出（本地小窗口模型 + 大表格）：给可读的中文指引，
+      // 不把裸的 400 JSON 透给用户
+      if (
+        /exceed_context_size_error|exceeds the available context|context_length_exceeded|n_ctx/i.test(
+          message,
+        )
+      ) {
+        logger.warn('表格指令超出模型上下文窗口', {
+          module: 'TableOpsService',
+          error: message.slice(0, 500),
+        });
+        return {
+          ok: false,
+          message:
+            '表格数据超出当前模型的上下文窗口，请切换到更大上下文的模型，或拆分工作表后重试',
+        };
+      }
       logger.error('表格指令执行失败', {
         module: 'TableOpsService',
         error: message,

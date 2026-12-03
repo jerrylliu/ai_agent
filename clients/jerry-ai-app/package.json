@@ -43,6 +43,7 @@
     "echarts-for-react": "^3.0.6",
     "lucide-react": "^1.8.0",
     "mermaid": "^11.15.0",
+    "pdfjs-dist": "^6.0.227",
     "radix-ui": "^1.4.3",
     "react": "^19.2.5",
     "react-dom": "^19.2.5",
