@@ -54,7 +54,7 @@ jest.mock('../fundamentals/config', () => ({
 const mockRepos: Record<string, any> = {};
 function getMockRepo(name: string) {
   if (!mockRepos[name]) {
-    mockRepos[name] = {
+    const repo: any = {
       find: jest.fn(),
       findOne: jest.fn(),
       save: jest.fn(),
@@ -62,7 +62,14 @@ function getMockRepo(name: string) {
       delete: jest.fn(),
       create: jest.fn(),
       createQueryBuilder: jest.fn(),
+      findOneOrFail: jest.fn(),
     };
+    // 事务桩：直接执行回调，并把 manager.delete 指向 repo.delete，
+    // 这样级联删除的断言仍落在同一个 delete mock 上
+    repo.manager = {
+      transaction: jest.fn(async (cb: any) => cb({ delete: repo.delete })),
+    };
+    mockRepos[name] = repo;
   }
   return mockRepos[name];
 }
@@ -76,7 +83,7 @@ jest.mock('@nestjs/typeorm', () => ({
  * 导入被测模块
  * ==================================================================*/
 import { SessionService, safeParseJsonArray } from './session.service';
-import { NotFoundException } from '@nestjs/common';
+import { ForbiddenException, NotFoundException } from '@nestjs/common';
 
 const mockSummaryService = {
   checkAndUpdateSummary: jest.fn().mockResolvedValue(undefined),
@@ -107,6 +114,8 @@ describe('SessionService', () => {
     Object.keys(mockRepos).forEach((k) => {
       const r = mockRepos[k];
       Object.keys(r).forEach((m) => r[m].mockClear?.());
+      // manager 是嵌套对象，上面的 mockClear 清不到其上的 transaction 调用记录
+      r.manager?.transaction?.mockClear?.();
     });
     mockSummaryService.checkAndUpdateSummary.mockClear();
     mockMemoryService.checkAndExtractMemories.mockClear();
@@ -118,6 +127,25 @@ describe('SessionService', () => {
   describe('saveChatHistory', () => {
     const chatRepo = getMockRepo('chatHistory');
     const sessionRepo = getMockRepo('session');
+
+    /**
+     * 模拟幂等写入的 QueryBuilder 链：
+     * createQueryBuilder().insert().into().values().orUpdate().execute()
+     * 返回 execute mock，由各用例按 affectedRows 编排新插入 / 唯一键命中。
+     */
+    function mockIdempotentInsert(): jest.Mock {
+      const execute = jest.fn();
+      chatRepo.createQueryBuilder.mockReturnValue({
+        insert: () => ({
+          into: () => ({
+            values: () => ({
+              orUpdate: () => ({ execute }),
+            }),
+          }),
+        }),
+      });
+      return execute;
+    }
 
     it('首次聊天时应创建新会话', async () => {
       const service = createService();
@@ -139,7 +167,10 @@ describe('SessionService', () => {
       const service = createService();
       chatRepo.create.mockReturnValue({ id: 1 });
       chatRepo.save.mockResolvedValue({ id: 1 });
-      sessionRepo.findOne.mockResolvedValue({ sessionId: 's1' });
+      sessionRepo.findOne.mockResolvedValue({
+        sessionId: 's1',
+        userId: 'u1',
+      });
 
       await service.saveChatHistory('s1', 'user', 'msg', 'u1');
 
@@ -153,7 +184,10 @@ describe('SessionService', () => {
       const service = createService();
       chatRepo.create.mockReturnValue({ id: 1 });
       chatRepo.save.mockResolvedValue({ id: 1 });
-      sessionRepo.findOne.mockResolvedValue({ sessionId: 's1' });
+      sessionRepo.findOne.mockResolvedValue({
+        sessionId: 's1',
+        userId: 'u1',
+      });
 
       await service.saveChatHistory('s1', 'assistant', 'reply', 'u1');
 
@@ -351,7 +385,10 @@ describe('SessionService', () => {
       chatRepo.findOne.mockResolvedValue(null);
       chatRepo.create.mockReturnValue({ id: 9 });
       chatRepo.save.mockResolvedValue({ id: 9 });
-      sessionRepo.findOne.mockResolvedValue({ sessionId: 's1' });
+      sessionRepo.findOne.mockResolvedValue({
+        sessionId: 's1',
+        userId: 'u1',
+      });
       const actions = [{ type: 'disk_action_card', volume: 'D:' }];
 
       await service.saveChatHistory(
@@ -379,7 +416,10 @@ describe('SessionService', () => {
       chatRepo.findOne.mockResolvedValue(null);
       chatRepo.create.mockReturnValue({ id: 9 });
       chatRepo.save.mockResolvedValue({ id: 9 });
-      sessionRepo.findOne.mockResolvedValue({ sessionId: 's1' });
+      sessionRepo.findOne.mockResolvedValue({
+        sessionId: 's1',
+        userId: 'u1',
+      });
       const failures = [
         { filename: '报告', format: 'pdf', reason: '生成失败' },
       ];
@@ -486,7 +526,10 @@ describe('SessionService', () => {
       chatRepo.findOne.mockResolvedValue(null);
       chatRepo.create.mockReturnValue({ id: 9 });
       chatRepo.save.mockResolvedValue({ id: 9 });
-      sessionRepo.findOne.mockResolvedValue({ sessionId: 's1' });
+      sessionRepo.findOne.mockResolvedValue({
+        sessionId: 's1',
+        userId: 'u1',
+      });
       const cites = [
         { ref: 1, documentId: 'doc-a', title: '文档A', snippet: '片段1' },
         { ref: 2, documentId: 'doc-b', title: '文档B', snippet: '片段2' },
@@ -515,7 +558,10 @@ describe('SessionService', () => {
       chatRepo.findOne.mockResolvedValue(null);
       chatRepo.create.mockReturnValue({ id: 10 });
       chatRepo.save.mockResolvedValue({ id: 10 });
-      sessionRepo.findOne.mockResolvedValue({ sessionId: 's1' });
+      sessionRepo.findOne.mockResolvedValue({
+        sessionId: 's1',
+        userId: 'u1',
+      });
 
       await service.saveChatHistory('s1', 'assistant', '无引用回复', 'u1');
 
@@ -537,12 +583,192 @@ describe('SessionService', () => {
       });
       chatRepo.create.mockReturnValue({ id: 8 });
       chatRepo.save.mockResolvedValue({ id: 8 });
-      sessionRepo.findOne.mockResolvedValue({ sessionId: 's1' });
+      sessionRepo.findOne.mockResolvedValue({
+        sessionId: 's1',
+        userId: 'u1',
+      });
 
       await service.saveChatHistory('s1', 'assistant', '新回复', 'u1');
 
       expect(chatRepo.create).toHaveBeenCalled();
       expect(chatRepo.save).toHaveBeenCalled();
+    });
+
+    /* ==================== 幂等键（messageKey） ==================== */
+
+    it('同一 messageKey 连续保存两次：首次插入，第二次由唯一索引去重并返回同一行', async () => {
+      const service = createService();
+      const existing = {
+        id: 9,
+        sessionId: 's1',
+        role: 'assistant',
+        content: '回复内容',
+        workflowCards: null,
+        citations: null,
+        documentFailures: null,
+        diskActions: null,
+      };
+      const execute = mockIdempotentInsert();
+      execute
+        .mockResolvedValueOnce({ raw: { affectedRows: 1 } })
+        .mockResolvedValueOnce({ raw: { affectedRows: 0 } });
+      chatRepo.findOneOrFail
+        .mockResolvedValueOnce({ ...existing })
+        .mockResolvedValueOnce(existing);
+      chatRepo.create.mockReturnValue({ id: 9 });
+      sessionRepo.findOne.mockResolvedValue({
+        sessionId: 's1',
+        userId: 'u1',
+      });
+
+      await service.saveChatHistory(
+        's1',
+        'assistant',
+        '回复内容',
+        'u1',
+        undefined,
+        'web',
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        'key-1',
+      );
+      const second = await service.saveChatHistory(
+        's1',
+        'assistant',
+        '回复内容',
+        'u1',
+        undefined,
+        'web',
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        'key-1',
+      );
+
+      // 幂等写入走 INSERT ... ON DUPLICATE KEY UPDATE，不再调用 save
+      expect(chatRepo.create).toHaveBeenCalledWith(
+        expect.objectContaining({ messageKey: 'key-1' }),
+      );
+      expect(chatRepo.save).not.toHaveBeenCalled();
+      expect(execute).toHaveBeenCalledTimes(2);
+      expect(second).toBe(existing);
+    });
+
+    it('唯一索引命中（affectedRows=0）时读回既有行并富化，不抛错', async () => {
+      const service = createService();
+      const existing = {
+        id: 11,
+        sessionId: 's1',
+        role: 'assistant',
+        content: '并发回复',
+        workflowCards: null,
+        citations: null,
+        documentFailures: null,
+        diskActions: null,
+      };
+      const execute = mockIdempotentInsert();
+      execute.mockResolvedValueOnce({ raw: { affectedRows: 0 } });
+      chatRepo.findOneOrFail.mockResolvedValueOnce(existing);
+      chatRepo.create.mockReturnValue({ id: 11 });
+      chatRepo.save.mockImplementation(async (entity: any) => entity);
+      const cards = [{ workflowId: 'wf-1' }];
+
+      const result = await service.saveChatHistory(
+        's1',
+        'assistant',
+        '并发回复',
+        'u1',
+        undefined,
+        'web',
+        cards,
+        undefined,
+        undefined,
+        undefined,
+        'key-2',
+      );
+
+      expect(result).toBe(existing);
+      expect(result.workflowCards).toBe(JSON.stringify(cards));
+      expect(chatRepo.save).toHaveBeenCalledTimes(1);
+    });
+
+    it('数据库写入异常应直接上抛（不再被 ER_DUP_ENTRY 分支吞掉）', async () => {
+      const service = createService();
+      const originalError = new Error('insert failed');
+      const execute = mockIdempotentInsert();
+      execute.mockRejectedValueOnce(originalError);
+      chatRepo.create.mockReturnValue({ id: 12 });
+
+      await expect(
+        service.saveChatHistory(
+          's1',
+          'assistant',
+          '冲突回复',
+          'u1',
+          undefined,
+          'web',
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          'key-3',
+        ),
+      ).rejects.toBe(originalError);
+    });
+
+    it('提供不同 messageKey 时不应被"查最后一条"误判为重复而吞掉', async () => {
+      const service = createService();
+      const execute = mockIdempotentInsert();
+      execute.mockResolvedValueOnce({ raw: { affectedRows: 1 } });
+      chatRepo.findOneOrFail.mockResolvedValueOnce({
+        id: 13,
+        sessionId: 's1',
+        role: 'assistant',
+        content: '同样内容',
+      });
+      chatRepo.create.mockReturnValue({ id: 13 });
+      sessionRepo.findOne.mockResolvedValue({
+        sessionId: 's1',
+        userId: 'u1',
+      });
+
+      await service.saveChatHistory(
+        's1',
+        'assistant',
+        '同样内容',
+        'u1',
+        undefined,
+        'web',
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        'key-4',
+      );
+
+      expect(chatRepo.create).toHaveBeenCalledWith(
+        expect.objectContaining({ messageKey: 'key-4' }),
+      );
+      expect(execute).toHaveBeenCalledTimes(1);
+    });
+
+    it('会话归属其他用户时应拒绝写入，且不产生任何插入（IDOR 防护）', async () => {
+      const service = createService();
+      sessionRepo.findOne.mockResolvedValue({
+        sessionId: 's1',
+        userId: 'other-user',
+      });
+
+      await expect(
+        service.saveChatHistory('s1', 'user', 'hello', 'u1'),
+      ).rejects.toThrow(ForbiddenException);
+
+      expect(chatRepo.create).not.toHaveBeenCalled();
+      expect(chatRepo.createQueryBuilder).not.toHaveBeenCalled();
+      expect(chatRepo.save).not.toHaveBeenCalled();
     });
   });
 
@@ -640,6 +866,31 @@ describe('SessionService', () => {
         { ref: 1, documentId: 'd', title: 't', snippet: 's' },
       ]);
     });
+
+    it('传入 userId 且会话归属匹配时正常返回', async () => {
+      const service = createService();
+      getMockRepo('session').findOne.mockResolvedValue({
+        sessionId: 's1',
+        userId: 'u1',
+      });
+      getMockRepo('chatHistory').find.mockResolvedValue([]);
+      getMockRepo('generatedDocument').find.mockResolvedValue([]);
+
+      await expect(service.getSessionHistory('s1', 'u1')).resolves.toEqual([]);
+    });
+
+    it('会话归属其他用户时拒绝读取（IDOR 防护）', async () => {
+      const service = createService();
+      getMockRepo('session').findOne.mockResolvedValue({
+        sessionId: 's1',
+        userId: 'u2',
+      });
+
+      await expect(service.getSessionHistory('s1', 'u1')).rejects.toThrow(
+        ForbiddenException,
+      );
+      expect(getMockRepo('chatHistory').find).not.toHaveBeenCalled();
+    });
   });
 
   /* ====================================================================
@@ -686,6 +937,10 @@ describe('SessionService', () => {
     it('删除会话时应清理 6 张关联表', async () => {
       const service = createService();
       Object.values(mockRepos).forEach((r) => r.delete?.mockResolvedValue({}));
+      getMockRepo('session').findOne.mockResolvedValue({
+        sessionId: 's1',
+        userId: 'u1',
+      });
 
       await service.deleteSession('s1', 'u1');
 
@@ -708,6 +963,23 @@ describe('SessionService', () => {
         sessionId: 's1',
         userId: 'u1',
       });
+    });
+
+    it('会话归属其他用户时应先拒绝，且不删除任何关联数据', async () => {
+      const service = createService();
+      Object.values(mockRepos).forEach((r) => r.delete?.mockResolvedValue({}));
+      getMockRepo('session').findOne.mockResolvedValue({
+        sessionId: 's1',
+        userId: 'u2',
+      });
+
+      await expect(service.deleteSession('s1', 'u1')).rejects.toThrow(
+        ForbiddenException,
+      );
+
+      expect(getMockRepo('sessionSummary').delete).not.toHaveBeenCalled();
+      expect(getMockRepo('chatHistory').delete).not.toHaveBeenCalled();
+      expect(getMockRepo('session').delete).not.toHaveBeenCalled();
     });
   });
 
@@ -770,6 +1042,45 @@ describe('SessionService', () => {
       await service.updateMessage('42', 'new');
       expect(repo.update).toHaveBeenCalledWith({ id: 42 }, { content: 'new' });
     });
+
+    it('deleteMessage 删除用户消息时应级联删除紧随其后的助手回复', async () => {
+      const service = createService();
+      const repo = getMockRepo('chatHistory');
+      repo.findOne
+        .mockResolvedValueOnce({ id: 10, sessionId: 's1', role: 'user' })
+        .mockResolvedValueOnce({ id: 11, sessionId: 's1', role: 'assistant' });
+
+      await service.deleteMessage('10');
+
+      // 两条删除应在同一事务内执行
+      expect(repo.manager.transaction).toHaveBeenCalledTimes(1);
+      // 事务内的 manager.delete(Entity, criteria) 会带上实体类作为第一个参数
+      expect(repo.delete).toHaveBeenCalledWith(expect.anything(), { id: 11 });
+      expect(repo.delete).toHaveBeenCalledWith(expect.anything(), { id: 10 });
+    });
+
+    it('deleteMessage 下一条不是助手回复时只删自己', async () => {
+      const service = createService();
+      const repo = getMockRepo('chatHistory');
+      repo.findOne
+        .mockResolvedValueOnce({ id: 20, sessionId: 's1', role: 'user' })
+        .mockResolvedValueOnce({ id: 21, sessionId: 's1', role: 'user' });
+
+      await service.deleteMessage('20');
+
+      expect(repo.manager.transaction).not.toHaveBeenCalled();
+      expect(repo.delete).toHaveBeenCalledWith({ id: 20 });
+      expect(repo.delete).not.toHaveBeenCalledWith({ id: 21 });
+    });
+
+    it('deleteMessage 非法 ID 直接返回空影响且不查库', async () => {
+      const service = createService();
+      const repo = getMockRepo('chatHistory');
+      const result = await service.deleteMessage('not-a-number');
+      expect(result).toEqual({ affected: 0, raw: [] });
+      expect(repo.findOne).not.toHaveBeenCalled();
+      expect(repo.delete).not.toHaveBeenCalled();
+    });
   });
 
   /* ====================================================================
@@ -781,7 +1092,11 @@ describe('SessionService', () => {
       const sessionRepo = getMockRepo('session');
       const chatRepo = getMockRepo('chatHistory');
 
-      sessionRepo.findOne.mockResolvedValue({ sessionId: 'orig', title: 'O' });
+      sessionRepo.findOne.mockResolvedValue({
+        sessionId: 'orig',
+        title: 'O',
+        userId: 'u1',
+      });
       sessionRepo.save.mockResolvedValue({});
       chatRepo.find.mockResolvedValue([
         { role: 'user', content: 'hi' },
@@ -801,6 +1116,18 @@ describe('SessionService', () => {
       await expect(service.duplicateSession('ghost')).rejects.toThrow(
         NotFoundException,
       );
+    });
+
+    it('原会话归属其他用户时拒绝复制', async () => {
+      const service = createService();
+      getMockRepo('session').findOne.mockResolvedValue({
+        sessionId: 'orig',
+        userId: 'u2',
+      });
+      await expect(service.duplicateSession('orig', 'u1')).rejects.toThrow(
+        ForbiddenException,
+      );
+      expect(getMockRepo('chatHistory').find).not.toHaveBeenCalled();
     });
   });
 

@@ -23,15 +23,22 @@ import {
   subscribeChatEvents,
   fetchFeatureDefaults,
   fetchUploadExtractSettings,
+  getOrchestrationSnapshot,
 } from "../lib/api";
 import type {
   AvailableModel,
+  ClientTurnAction,
   ToolStatusEvent,
   ConfirmationRequestEvent,
   WorkflowEvent,
+  AgentNodeEvent,
+  AgentStatusEvent,
+  OrchestrationPlanEvent,
+  OrchestrationSnapshot,
 } from "../lib/api";
 import type { AppSettings } from "../stores/settings-store";
 import { useSettingsStore } from "../stores/settings-store";
+import { useConfirmStore } from "../stores/confirm-store";
 import { generateId, generateSessionId } from "../lib/utils";
 import { ERROR_MESSAGE } from "../lib/constants";
 import { isTauri, isMobileViewport } from "../lib/window";
@@ -43,6 +50,12 @@ import { Session, Message, HistoryItem, WorkflowProgress } from "../types/sessio
 
 // 类型来源已迁移到 types/session（Message.workflowCards 需引用），此处 re-export 保持兼容
 export type { WorkflowProgress };
+
+/** 审查 P1-#3：流空闲判定阈值（毫秒）——服务端心跳间隔为 15s（sse-writer.ts），
+ *  连续 60s 无任何 SSE 事件（含心跳）视为连接疑似中断 */
+const STREAM_STALL_TIMEOUT_MS = 60_000;
+/** 流空闲检测的轮询间隔 */
+const STREAM_STALL_CHECK_INTERVAL_MS = 15_000;
 
 /**
  * 保存聊天记录（带一次重试）
@@ -216,6 +229,65 @@ export function useChat(
   const [hasZhipuApiKey, setHasZhipuApiKey] = useState(false);
   const [supportsVision, setSupportsVision] = useState(true);
   const [toolStatuses, setToolStatuses] = useState<ToolStatusEvent[]>([]);
+  // 当前活跃的 Agent 状态（agent_status SSE 事件：Supervisor 分派/fallback，审查 P0-1 修正）
+  const [agentStatus, setAgentStatus] = useState<AgentStatusEvent | null>(null);
+  // 当前正在执行的 Agent 图节点进度（agent_node SSE 事件归并，NodeProgress 同构 toolStatuses）
+  const [agentNodes, setAgentNodes] = useState<AgentNodeEvent[]>([]);
+  // agent_node 原始事件序列（含多轮重复 stepId，供多轮编排 DAG 还原每个 step 最近轮次）
+  // 与 agentNodes 并行维护：agentNodes 保持"每个节点一条最新状态"的文本面板语义，
+  // 这里保留完整事件流，避免多轮事件互相覆盖
+  const [agentNodeEvents, setAgentNodeEvents] = useState<AgentNodeEvent[]>([]);
+  // 当前流式请求的多轮编排计划（orchestration_plan SSE 事件）。
+  // 发送新消息时重置；流结束后保留到下一次发送前，便于用户回看本次编排结果
+  const [orchestrationPlan, setOrchestrationPlan] =
+    useState<OrchestrationPlanEvent | null>(null);
+  // 刷新/切换会话恢复的运行状态：快照记录上次运行是成功还是失败，
+  // 非流式场景据此把失败运行的未完成节点标红，而不是一律渲染为"已完成"。
+  const [restoredOrchestrationStatus, setRestoredOrchestrationStatus] =
+    useState<OrchestrationSnapshot['status'] | null>(null);
+
+  // 会话切换时清空编排可视化状态：
+  // orchestrationPlan / agentNodeEvents 是"当前流式请求"的 UI 状态，不随会话切换自动失效，
+  // 若不清空会把上一个会话的 DAG 渲染到新会话底部（P4 实测缺陷）。
+  useEffect(() => {
+    setAgentStatus(null);
+    setAgentNodes([]);
+    setAgentNodeEvents([]);
+    setOrchestrationPlan(null);
+    setRestoredOrchestrationStatus(null);
+
+    // 刷新/切换会话后恢复最近一次编排运行快照（P4）：
+    // plan 还原 DAG 骨架，events 还原节点真实进度，status 还原成功/失败结局。
+    // 用函数式更新避免"请求返回晚于新一次 SSE 事件"时覆盖实时数据。
+    if (!currentSessionId) return;
+    let cancelled = false;
+    getOrchestrationSnapshot(currentSessionId)
+      .then((snapshot) => {
+        if (cancelled || !snapshot) return;
+        setOrchestrationPlan((prev) => prev ?? snapshot.plan);
+        setAgentNodeEvents((prev) =>
+          prev.length > 0 ? prev : snapshot.events,
+        );
+        setRestoredOrchestrationStatus((prev) => prev ?? snapshot.status);
+      })
+      .catch((error) => {
+        // 恢复失败不影响聊天主流程，仅 DAG 不显示
+        console.warn("恢复编排快照失败:", error);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [currentSessionId]);
+  // 审查 P1-#3 修正：流空闲超时提示——Agent 长任务（研究/评测最长 15 分钟）期间
+  // 服务端靠 heartbeat 保活，若超过 STREAM_STALL_TIMEOUT_MS 无任何 SSE 事件（含心跳），
+  // 判定连接疑似中断，在输入气泡展示提示而不是让用户面对"永远转圈"
+  const [streamStalled, setStreamStalled] = useState(false);
+  // 流式请求是否以异常结束（用户主动取消不算）。
+  // 编排 DAG 在异常断流后 agentStatus 会被清空，若只看 isTyping 会误判为全部完成，
+  // 因此单独暴露该标记，让 DAG 把未结束节点标为 failed。
+  const [streamFailed, setStreamFailed] = useState(false);
+  const lastSseActivityRef = useRef(0);
+  const streamStallTimerRef = useRef<number | null>(null);
   // 当前正在执行的工作流进度（workflow_* SSE 事件归并结果，无工作流时为 null）
   const [workflowStatus, setWorkflowStatus] =
     useState<WorkflowProgress | null>(null);
@@ -723,6 +795,16 @@ export function useChat(
     };
   }, []);
 
+  // 审查 P1-#7 修正：组件卸载时中止进行中的聊天流。
+  // 否则 SSE 连接泄漏（服务端心跳继续写死连接），且流回调会向已卸载组件 setState。
+  // StrictMode 双挂载场景下首次卸载时尚无进行中的流（ref 为 null），abort 为空操作，安全。
+  useEffect(() => {
+    return () => {
+      abortControllerRef.current?.abort();
+      abortControllerRef.current = null;
+    };
+  }, []);
+
   // 注意：自动滚动已移至 ChatAgent.tsx 中通过虚拟滚动 virtualizer 处理
 
   const createNewSession = async () => {
@@ -782,6 +864,15 @@ export function useChat(
     userInput: string,
     images: string[] = [],
     documents: PendingDocument[] = [],
+    /**
+     * 内部/UI 动作入口：
+     *   turnAction=显式回合动作（重试等），由服务端按作业快照重放；
+     *   skipUserTurn=true 时不追加用户气泡、不重复持久化用户消息与历史记录。
+     */
+    turnOptions?: {
+      turnAction?: ClientTurnAction;
+      skipUserTurn?: boolean;
+    },
   ) => {
     if (!userInput.trim() && images.length === 0 && documents.length === 0)
       return;
@@ -835,23 +926,24 @@ export function useChat(
       }
     }
 
-    // 拼装"发给 AI"的内容：用户输入文字 + 文档全文（含截断标记）
-    // 这部分是 AI 实际看到的，包括所有文档原文
-    let aiInputContent = userInput.trim();
-    if (documents.length > 0) {
-      const docSections = documents.map((doc) => {
-        const truncationNote = doc.truncated
-          ? `\n[注：文档过长，原文共 ${doc.totalChars ?? "?"} 字符，已截取前 ${doc.text.length} 字符。如需回答后半部分内容，请将文档上传到文档管理并发布到知识库]`
-          : "";
-        if (doc.text) {
-          return `【文档：${doc.fileName}】\n${doc.text}${truncationNote}`;
-        }
-        return `【文档：${doc.fileName}】(${doc.fileUrl})`;
-      });
-      aiInputContent = aiInputContent
-        ? `${aiInputContent}\n\n${docSections.join("\n\n")}`
-        : docSections.join("\n\n");
-    }
+    // 指令-数据分离：AI 实际看到的用户话语（不含文档全文）。
+    // 文档全文改走 documentBlocks 结构化字段传输，服务端意图检测/路由/注入检测
+    // 只看话语，避免文档里的词（如架构文档中的"磁盘""分析"）误触发工具意图
+    const aiInputContent = userInput.trim();
+    // 文档块：发给服务端后在 prompt 组装阶段才拼回上下文（保持【文档：xx】格式）
+    const documentBlocks = documents.length > 0
+      ? documents.map((doc) => {
+          const truncationNote = doc.truncated
+            ? `\n[注：文档过长，原文共 ${doc.totalChars ?? "?"} 字符，已截取前 ${doc.text.length} 字符。如需回答后半部分内容，请将文档上传到文档管理并发布到知识库]`
+            : "";
+          return {
+            fileName: doc.fileName,
+            text: doc.text ? `${doc.text}${truncationNote}` : "",
+            truncated: doc.truncated,
+            fileUrl: doc.fileUrl,
+          };
+        })
+      : undefined;
 
     // "展示给用户"的内容：只放用户输入的文字（不含文档全文）
     // 文档以卡片形式渲染在气泡里，不污染聊天界面
@@ -882,9 +974,16 @@ export function useChat(
           : undefined,
     };
 
-    setMessages((prev) => [...prev, userMessage]);
+    // 重试/重新生成：不重复追加用户气泡（原消息已在列表里），只追加助手回复
+    if (!turnOptions?.skipUserTurn) {
+      setMessages((prev) => [...prev, userMessage]);
+    }
     setIsTyping(true);
     isTypingRef.current = true;
+    // 新一轮对话：清空上一轮的多轮编排图，等待本次 orchestration_plan 事件重建
+    setOrchestrationPlan(null);
+    setAgentNodeEvents([]);
+    setRestoredOrchestrationStatus(null);
     // 新一轮对话：重置"自动打开"的本轮额度（每轮最多自动打开一次窗口）
     autoOpenedDiskThisRoundRef.current = false;
     activeGeneratingSessionIdRef.current = currentSessionId;
@@ -896,48 +995,53 @@ export function useChat(
     abortControllerRef.current = abortController;
 
     try {
-      const savedUserMsg = await saveChatHistoryWithRetry({
-        sessionId: currentSessionId,
-        role: "user",
-        content: displayContent,
-        images,
-        // 文档卡片随消息一起持久化，重启后仍可显示
-        documentCards: userMessage.documentCards,
-      });
+      // 重试类动作复用已有用户消息：不重复落库、不重复写历史、不重置会话标题
+      if (!turnOptions?.skipUserTurn) {
+        const savedUserMsg = await saveChatHistoryWithRetry({
+          sessionId: currentSessionId,
+          role: "user",
+          content: displayContent,
+          images,
+          // 文档卡片随消息一起持久化，重启后仍可显示
+          documentCards: userMessage.documentCards,
+          // 幂等键：用本条用户消息的稳定 id。saveChatHistoryWithRetry 重试复用同一份
+          // data，因此重试也带同一个 key，服务端唯一索引保证只落一行
+          clientMessageId: userMessage.id,
+        });
 
-      // 用数据库返回的 ID 更新前端消息 ID，确保删除时能匹配
-      if (savedUserMsg?.id) {
-        setMessages((prev) =>
-          prev.map((msg) =>
-            msg.id === userMessage.id
-              ? { ...msg, id: savedUserMsg.id.toString() }
-              : msg,
-          ),
-        );
+        // 用数据库返回的 ID 更新前端消息 ID，确保删除时能匹配
+        if (savedUserMsg?.id) {
+          setMessages((prev) =>
+            prev.map((msg) =>
+              msg.id === userMessage.id
+                ? { ...msg, id: savedUserMsg.id.toString() }
+                : msg,
+            ),
+          );
+        }
+
+        // 检查是否是第一条消息
+        const isFirstMessage = messages.length === 0;
+        if (isFirstMessage) {
+          // 更新会话标题为第一条消息内容
+          const newTitle = userInput.substring(0, 50); // 限制标题长度
+          await updateSessionTitle(currentSessionId, newTitle);
+        }
+
+        const newHistoryItem: HistoryItem = {
+          id: generateId(),
+          query: userInput,
+          timestamp: new Date(),
+        };
+        setHistory((prev) => [newHistoryItem, ...prev].slice(0, 10));
       }
 
-      // 检查是否是第一条消息
-      const isFirstMessage = messages.length === 0;
-      if (isFirstMessage) {
-        // 更新会话标题为第一条消息内容
-        const newTitle = userInput.substring(0, 50); // 限制标题长度
-        await updateSessionTitle(currentSessionId, newTitle);
-      }
-
-      const newHistoryItem: HistoryItem = {
-        id: generateId(),
-        query: userInput,
-        timestamp: new Date(),
-      };
-      setHistory((prev) => [newHistoryItem, ...prev].slice(0, 10));
-
-      // 准备历史消息（排除默认消息）
-      const chatHistory = messages;
+      // 准备历史消息（排除默认消息与本地错误气泡：
+      // 错误气泡只是前端提示，不应作为 assistant 历史发给模型）
+      const chatHistory = messages.filter((msg) => msg.status !== "error");
 
       // 创建一个临时的助手消息 ID
       const assistantMessageId = generateId();
-      // 本轮响应中已完成的工作流快照（workflow_complete 时收集，随助手消息持久化）
-      const workflowCardsCollected: WorkflowProgress[] = [];
       const tempAssistantMessage: Message = {
         id: assistantMessageId,
         content: "",
@@ -953,6 +1057,17 @@ export function useChat(
       // 累计流式文本。必须声明在 getAIResponse 之前：onContentReset 回调要在
       // content_reset 事件到达时清空它（重写热替换），避免旧文本拼在重写文本前
       let fullResponse = "";
+
+      // 审查 P1-#3 修正：流空闲超时检测（Agent 长任务期间服务端靠心跳保活，
+      // 心跳停了 = 连接疑似中断）。定时器在 finally 统一清理
+      lastSseActivityRef.current = Date.now();
+      setStreamStalled(false);
+      setStreamFailed(false);
+      streamStallTimerRef.current = window.setInterval(() => {
+        if (Date.now() - lastSseActivityRef.current > STREAM_STALL_TIMEOUT_MS) {
+          setStreamStalled(true);
+        }
+      }, STREAM_STALL_CHECK_INTERVAL_MS);
 
       // 处理流式响应（传入图片和 signal）
       const aiResponse = await getAIResponse(
@@ -971,6 +1086,16 @@ export function useChat(
             (appSettings?.autoOpenDiskEnabled ?? false) &&
             isTauri() &&
             !isMobileViewport(),
+          // 助手消息幂等键：基于本条用户消息 id 派生（`${userMessage.id}:assistant`）。
+          // 为什么不用助手消息 id：generateId() 是时间戳，用户/助手 id 存在同毫秒碰撞
+          // 的可能，一旦相同会与这一轮用户消息的 (sessionId, messageKey) 撞唯一索引，
+          // 助手回复被当成重复吞掉。加上 :assistant 后缀保证与用户消息键天然隔离，
+          // 且同一用户消息的重试复用同一键（getAIResponse 无网络层自动重试）。
+          clientMessageId: `${userMessage.id}:assistant`,
+          // 文档全文走结构化字段：与用户话语分离，服务端判定类逻辑只看话语
+          documentBlocks,
+          // 显式回合动作（重试等）：服务端按白名单校验后重放作业快照，不把指令词当内容
+          turnAction: turnOptions?.turnAction,
           onToolStatus: (event) => {
             setToolStatuses((prev) => {
               // 更新同名工具的状态，或追加新工具
@@ -989,10 +1114,10 @@ export function useChat(
             workflowStatusRef.current = next;
             setWorkflowStatus(next);
 
-            // 工作流执行完成：把最终快照挂到正在生成的 AI 消息上（可回看），
-            // 随消息保存持久化，并清空实时进度面板（由消息卡片接管展示）
+            // 工作流执行完成：把最终快照挂到正在生成的 AI 消息上（实时 UI 展示），
+            // 清空实时进度面板（由消息卡片接管展示）。
+            // 持久化由服务端完成（execute_workflow 登记 → 随助手回复落库），前端不再补写。
             if (event.type === "workflow_complete" && next) {
-              workflowCardsCollected.push(next);
               setMessages((prev) =>
                 prev.map((msg) =>
                   msg.id === assistantMessageId
@@ -1009,6 +1134,54 @@ export function useChat(
           },
           onConfirmationRequest: onConfirmationRequest || undefined,
           onConfirmationResolved: onConfirmationResolved || undefined,
+          onResearchPlan: (event) => {
+            // 深度研究计划确认（方案第⑤项）：research_plan SSE 事件 →
+            // 全局确认 store 弹计划对话框。不走 useChat 参数链的原因：
+            // 计划确认是"全局弹窗"语义（与工具确认多端广播一致），直接进 store
+            // 免去多一层透传；决策回传由 ChatAgent 的弹窗回调调用 respondToResearchPlan
+            useConfirmStore.getState().showResearchPlan(event);
+          },
+          onAgentStatus: (event) => {
+            // 审查 P0-1 修正：Agent 分派/回落状态透传到 UI——
+            // fallback 时清空节点进度并标记失败，让用户感知"Agent 失败已回落"
+            setAgentStatus(event);
+            if (event.phase === 'dispatch' || event.phase === 'start') {
+              setAgentNodes([]); // 新 Agent 开始：清空上一轮"文本进度"面板
+              // 注意：不能清空 agentNodeEvents。多轮编排的每一步都会发
+              // agent_status start，清空会让 React Flow DAG 丢失此前步骤的
+              // 完成状态（只剩最后一个节点）。原始事件流只在"新发送"或
+              // "切换会话"时重置。
+            }
+            if (event.phase === 'fallback') {
+              setAgentNodes([]);
+              // 同样保留 agentNodeEvents：DAG 需要靠它们标记哪些节点已执行、
+              // 哪个节点在失败时仍处于 running（由 streamStatus=failed 渲染）。
+            }
+          },
+          onOrchestrationPlan: (event) => {
+            // 多轮编排计划先于节点事件到达，前端据此先画出完整流水线骨架
+            setOrchestrationPlan(event);
+          },
+          onAgentNode: (event) => {
+            // 审查 P0-2 修正：研究图节点进度接通（此前 api.ts 已支持但 useChat 未传）
+            setAgentNodes((prev) => {
+              const idx = prev.findIndex((n) => n.node === event.node);
+              if (idx >= 0) {
+                const updated = [...prev];
+                updated[idx] = event;
+                return updated;
+              }
+              return [...prev, event];
+            });
+            // 原始事件全量追加：多轮编排中同一 stepId 会在不同 round 反复出现，
+            // 覆盖式合并会丢失"最近轮次"，这里保留完整序列供 DAG 适配器解析
+            setAgentNodeEvents((prev) => [...prev, event]);
+          },
+          onHeartbeat: () => {
+            // 审查 P1-#3 修正：心跳刷新活跃时间并解除疑似中断提示
+            lastSseActivityRef.current = Date.now();
+            setStreamStalled(false);
+          },
           onFileCard: (event) => {
             // 实时把文件卡片挂到正在生成的 AI 消息上
             setMessages((prev) =>
@@ -1096,6 +1269,23 @@ export function useChat(
               ),
             );
           },
+          onDeliveryReceipt: (receipt) => {
+            // 交付回执独立挂到 AI 消息上：不依赖回答正文，
+            // 输出自检重写正文时也不会丢失（P2 状态与文本解耦）
+            setMessages((prev) =>
+              prev.map((msg) =>
+                msg.id === assistantMessageId
+                  ? {
+                      ...msg,
+                      deliveryReceipts: [
+                        ...(msg.deliveryReceipts || []),
+                        receipt,
+                      ],
+                    }
+                  : msg,
+              ),
+            );
+          },
           onMetadata: (metadata) => {
             // 实时挂载知识库来源标记：metadata SSE 事件在流式内容前到达，
             // 若等 getAIResponse 返回后再读其返回值，会因返回时机早于事件处理而恒为 false/0
@@ -1154,6 +1344,14 @@ export function useChat(
         if (done) break;
 
         fullResponse += value;
+        // 有内容即视为连接活跃（审查 P1-#3：内容事件同样刷新空闲计时）
+        lastSseActivityRef.current = Date.now();
+        // 审查 P1-#4 修正：会话切换竞态防护。
+        // 用户在流式期间切走会话后，setMessages 的 prev 已是目标会话的消息列表：
+        // 不设防会把正在生成的回复追加进别人的会话视图（exists===false 分支），
+        // 且把污染后的列表写回源会话缓存（messagesCacheRef）。
+        // 切回源会话时 updatedAt 变化会触发服务端强制加载，流式内容不丢。
+        if (currentSessionIdRef.current !== currentSessionId) continue;
         setMessages((prev) => {
           const exists = prev.some((msg) => msg.id === assistantMessageId);
           if (!exists) {
@@ -1178,23 +1376,32 @@ export function useChat(
       // 流式响应完成，清除工具状态与工作流进度
       setToolStatuses([]);
       setWorkflowStatus(null);
+      // Agent 状态与节点进度同样清空（审查 P0-1/P0-2 修正）
+      setAgentStatus(null);
+      setAgentNodes([]);
+
+      // 审查 P1-#4 修正（续）：流结束后的 UI 写回同样受会话身份守卫约束。
+      // 会话已切走时跳过 setMessages（prev 是目标会话列表，写缓存会互相污染）
+      const sessionStillActive = currentSessionIdRef.current === currentSessionId;
 
       // 流结束仍是草稿态 = 审核流程未执行（开关关闭/审核被跳过等，review_result 事件未到达），
       // 清除草稿态避免消息永久停留在"校验中"
-      setMessages((prev) => {
-        const next = prev.map((msg) =>
-          msg.id === assistantMessageId && msg.reviewStatus === "draft"
-            ? { ...msg, reviewStatus: undefined }
-            : msg,
-        );
-        messagesCacheRef.current.set(currentSessionId, next);
-        return next;
-      });
+      if (sessionStillActive) {
+        setMessages((prev) => {
+          const next = prev.map((msg) =>
+            msg.id === assistantMessageId && msg.reviewStatus === "draft"
+              ? { ...msg, reviewStatus: undefined }
+              : msg,
+          );
+          messagesCacheRef.current.set(currentSessionId, next);
+          return next;
+        });
+      }
 
       // 挂引用来源：citations 事件在流关闭前已全部到达（服务端在 res.end() 前发送），
       // getAIResponse 收集完毕，这里直接取用；空值防护兼容异常路径下的 undefined
       const streamCitations = aiResponse.citations;
-      if (streamCitations && streamCitations.length > 0) {
+      if (sessionStillActive && streamCitations && streamCitations.length > 0) {
         setMessages((prev) => {
           const next = prev.map((msg) =>
             msg.id === assistantMessageId
@@ -1206,39 +1413,11 @@ export function useChat(
         });
       }
 
-      // 助手回复由服务端在 SSE 流结束时直接落库（数据完整性不依赖客户端网络），
-      // 前端不再常规保存，避免网络抖动导致"回复已展示但未入库→被刷新抹掉"。
-      // 本条消息携带富化字段（工作流卡片/引用来源/文档失败回执）时合并为一次富化保存——
-      // 服务端 saveChatHistory 的幂等保护会把同内容重复保存转为缺失字段补充。
-      // 为什么必须合并为一次：各自独立 POST 会并发 findOne→整行 save，
-      // 后写者的旧快照会覆盖先写者刚补的字段（富化丢失），单次请求天然消除竞态
-      // 注意：磁盘入口卡片不在此列——它由服务端在工具执行时登记并随回复落库
-      const enrichmentPayload: {
-        workflowCards?: typeof workflowCardsCollected;
-        citations?: typeof streamCitations;
-        documentFailures?: typeof streamDocumentFailed;
-      } = {};
-      if (workflowCardsCollected.length > 0) {
-        enrichmentPayload.workflowCards = workflowCardsCollected;
-      }
-      if (streamCitations && streamCitations.length > 0) {
-        enrichmentPayload.citations = streamCitations;
-      }
-      const streamDocumentFailed = aiResponse.documentFailed;
-      if (streamDocumentFailed && streamDocumentFailed.length > 0) {
-        // document_failed 事件在流关闭前已全部到达（服务端延迟落盘失败时在 [DONE] 前发送）
-        enrichmentPayload.documentFailures = streamDocumentFailed;
-      }
-      if (Object.keys(enrichmentPayload).length > 0) {
-        void saveChatHistoryWithRetry({
-          sessionId: currentSessionId,
-          role: "assistant",
-          content: fullResponse,
-          ...enrichmentPayload,
-        }).catch((saveError) => {
-          console.warn("富化保存失败（不影响回复展示）:", saveError);
-        });
-      }
+      // 助手回复不再由前端落库：服务端在 SSE 流结束时已作为 assistant 消息的
+      // 唯一写入方，落库内容包含 citations / workflowCards / documentFailures /
+      // diskActions。前端在此再补写一次会与服务端并发插入同内容消息（实测 8ms 内
+      // 两行），这里保持只做 UI 写回，不做任何 assistant 历史保存。
+      // 用户消息仍由上方 saveChatHistoryWithRetry(role:'user') 负责持久化。
 
       isTypingRef.current = false;
       activeGeneratingSessionIdRef.current = null;
@@ -1259,21 +1438,34 @@ export function useChat(
         console.log("🛑 用户停止了生成");
       } else {
         console.error("发送消息失败:", error);
+        // 非用户取消的异常：标记流失败，供编排 DAG 把未完成节点标红
+        setStreamFailed(true);
         const errorMessage: Message = {
           id: generateId(),
           content: ERROR_MESSAGE,
           role: "assistant",
           timestamp: new Date(),
+          // 标记为错误态：气泡提供「重试」入口，重试时会把该气泡移除后重放上一轮
+          status: "error",
         };
         setMessages((prev) => [...prev, errorMessage]);
       }
     } finally {
+      // 审查 P1-#3 修正：清理流空闲检测定时器与提示态
+      if (streamStallTimerRef.current !== null) {
+        window.clearInterval(streamStallTimerRef.current);
+        streamStallTimerRef.current = null;
+      }
+      setStreamStalled(false);
       setIsTyping(false);
       isTypingRef.current = false;
       activeGeneratingSessionIdRef.current = null;
       setToolStatuses([]);
       setWorkflowStatus(null);
       workflowStatusRef.current = null;
+      // Agent 状态与节点进度同样清理（异常/取消路径）
+      setAgentStatus(null);
+      setAgentNodes([]);
       abortControllerRef.current = null;
 
       // 清理空的 AI 回复（连接断开或取消时，AI 可能没有输出任何内容）
@@ -1380,6 +1572,39 @@ export function useChat(
     }
   };
 
+  /**
+   * 重试上一轮：把最近一条用户消息交给服务端按会话作业快照重放。
+   *
+   * 为什么显式带 turnAction='retry'：服务端据此走"回合动作"分支重放上一轮快照，
+   * 而不是把"重试"当成新的用户内容（历史上会被当成研究主题生成《重试机制研究报告》）；
+   * 重放默认禁止外部副作用，不会重复发邮件/飞书。
+   */
+  const retryLastTurn = async () => {
+    if (isTypingRef.current) return;
+    const lastUserMessage = [...messages]
+      .reverse()
+      .find((msg) => msg.role === "user");
+    if (!lastUserMessage) return;
+
+    // 移除末尾的错误气泡：重试后由新的助手回复接管，避免新旧提示并存
+    setMessages((prev) => {
+      const last = prev[prev.length - 1];
+      if (last?.role === "assistant" && last.status === "error") {
+        const next = prev.slice(0, -1);
+        messagesCacheRef.current.set(currentSessionIdRef.current, next);
+        return next;
+      }
+      return prev;
+    });
+
+    await sendMessage(
+      lastUserMessage.content,
+      lastUserMessage.images ?? [],
+      [],
+      { turnAction: { kind: "retry" }, skipUserTurn: true },
+    );
+  };
+
   const updateMessage = async (messageId: string, content: string) => {
     try {
       await updateMessageApi(messageId, content);
@@ -1406,15 +1631,15 @@ export function useChat(
         const index = prev.findIndex((msg) => msg.id === messageId);
         const idsToRemove = [messageId];
 
+        // 关联的 AI 回复由服务端在同一事务内级联删除（见 SessionService.deleteMessage），
+        // 这里只同步移除本地状态。不再单独发请求：助手消息在刷新前是临时时间戳 ID，
+        // 客户端凭它删不到数据库行，会导致刷新后 AI 回复"复活"。
         if (
           index !== -1 &&
           index + 1 < prev.length &&
           prev[index + 1].role === "assistant"
         ) {
           idsToRemove.push(prev[index + 1].id);
-          deleteMessageApi(prev[index + 1].id).catch((err) =>
-            console.error("删除关联AI回复失败:", err),
-          );
         }
 
         const updated = prev.filter((msg) => !idsToRemove.includes(msg.id));
@@ -1670,6 +1895,15 @@ export function useChat(
     isMessagesLoading,
     toolStatuses,
     workflowStatus,
+    // Agent 编排可视化状态（审查 P0-1/P0-2 修正：Supervisor 分派/节点进度对 UI 可见）
+    agentStatus,
+    agentNodes,
+    // 多轮编排 DAG：原始节点事件 + 编排计划（流结束后保留至下一次发送）
+    agentNodeEvents,
+    orchestrationPlan,
+    restoredOrchestrationStatus,
+    streamStalled,
+    streamFailed,
     messagesEndRef,
     knowledgeBaseStatus,
     pendingImages,
@@ -1678,6 +1912,7 @@ export function useChat(
     sessionHasContent,
     sendMessage,
     sendFile,
+    retryLastTurn,
     clearPendingImages,
     removePendingImage,
     clearPendingDocuments,

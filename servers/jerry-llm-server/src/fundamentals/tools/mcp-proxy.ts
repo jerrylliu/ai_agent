@@ -143,11 +143,12 @@ async function removeRuntime(server: string, reason: string): Promise<void> {
     });
   }
 
-  logger.warn('mcp_proxy：Server 已从运行时列表移除', {
+  logger.warn('mcp_health: Server 调用失败已自动摘除（探活摘除）', {
     module: 'Tool:McpProxy',
     server,
     reason,
-    activeServers: Array.from(runtimeMap.keys()).join(','),
+    // 摘除后扁平化 schema / mcp_proxy enum / 可用工具名单随下次请求自动收缩
+    remainingServers: Array.from(runtimeMap.keys()).join(',') || '(无)',
   });
 }
 
@@ -278,7 +279,58 @@ export function isMcpProxyAvailable(): boolean {
   return mcpAvailable;
 }
 
-// ==================== 工具 Schema ====================
+// ==================== 工具扁平化（企业级实践，多agent.md 第⑩项候选落地） ====================
+
+/**
+ * 工具扁平化：把每个 MCP 工具直接注册成独立的 FC 工具。
+ *
+ * 为什么（审查后企业级对标结论）：
+ *   mcp_proxy 这种"聚合转发工具"让模型面对一本又长又易过期的聚合手册，
+ *   server/tool 两层间接是幻觉土壤（真实事故：模型看到描述里的"Filesystem"举例，
+ *   幻觉出 server: filesystem 拒答本地文件解析）。扁平化后模型直接看到
+ *   parse_document_tool(path, ocr) 这样的原生签名，间接层错误从结构上消失。
+ *
+ * 命名规则：`mcp_<server>_<tool>` 三段下划线，保证跨 server 全局唯一且可溯源。
+ *
+ * 兜底：mcp_proxy 聚合入口保留（schema 惰性求值 + enum 约束），
+ * 承接无法安全转换 inputSchema 的工具（见 isSchemaSafeToFlatten）。
+ */
+
+/** 扁平化工具名前缀（与 mcp_proxy 的 executor 内路由逻辑共用） */
+export const FLAT_MCP_TOOL_PREFIX = 'mcp_';
+
+/**
+ * 从扁平化工具名解析回 (server, tool)。
+ *
+ * 协议约束：server 名不得含下划线（getFlatMcpToolSchemas 会跳过此类 server），
+ * 因此「第一个下划线」必然位于 server 与 tool 之间；tool 名可含下划线。
+ * @returns null 表示不是合法的扁平化工具名
+ */
+export function parseFlatMcpToolName(
+  flatName: string,
+): { server: string; tool: string } | null {
+  if (!flatName.startsWith(FLAT_MCP_TOOL_PREFIX)) return null;
+  const rest = flatName.slice(FLAT_MCP_TOOL_PREFIX.length);
+  // 至少要有 server_tool 两段（server 名和 tool 名都不允许为空段）
+  const sep = rest.indexOf('_');
+  if (sep <= 0 || sep === rest.length - 1) return null;
+  return { server: rest.slice(0, sep), tool: rest.slice(sep + 1) };
+}
+
+/**
+ * 判断 MCP 工具的 inputSchema 是否能安全转成 FC parameters：
+ *   - 缺失/非 object 类型 → 不安全（FC schema 需要 object 形状的 parameters）
+ *   - properties 非对象 → 不安全（部分 server 会给最简 schema）
+ * 不安全的工具继续走 mcp_proxy 聚合入口兜底。
+ */
+function isSchemaSafeToFlatten(inputSchema: any): boolean {
+  return (
+    !!inputSchema &&
+    inputSchema.type === 'object' &&
+    typeof inputSchema.properties === 'object' &&
+    inputSchema.properties !== null
+  );
+}
 
 /**
  * 构建 mcp_proxy 的 schema
@@ -288,8 +340,12 @@ export function isMcpProxyAvailable(): boolean {
 export function buildMcpProxySchema(): any {
   // 把所有 server 的工具汇总成 "server.tool: description" 列表
   const lines: string[] = [];
+  const serverNames: string[] = [];
+  const toolNames: string[] = [];
   for (const [serverName, runtime] of runtimeMap.entries()) {
+    serverNames.push(serverName);
     for (const t of runtime.tools) {
+      toolNames.push(t.name);
       lines.push(
         `- ${serverName}.${t.name}${t.description ? `：${t.description}` : ''}`,
       );
@@ -304,20 +360,28 @@ export function buildMcpProxySchema(): any {
     type: 'function' as const,
     function: {
       name: 'mcp_proxy',
-      description: `通过 MCP（Model Context Protocol）调用外部生态工具，例如 GitHub、Filesystem、Slack 等。
-当前已接入的工具：
+      description: `调用已接入的 MCP 外部工具（由服务端执行，无需客户端具备对应能力）。
+当前已接入的工具（下列 server/tool 即全部可用范围，不要假设存在其他 server）：
 ${toolList}
-调用方式：传入 server（MCP Server 名称）+ tool（工具名）+ arguments（工具参数对象）。`,
+调用方式：传入 server（MCP Server 名称）+ tool（工具名）+ arguments（工具参数对象）。
+注意：列表内的工具独立完成全部工作（例如文档解析工具由服务端直接读取传入的本地路径），不需要也不依赖任何未列出的其他 server。
+优先使用以 mcp_ 开头的同名独立工具（签名更精确）；仅当独立工具不可用时才走本入口。`,
       parameters: {
         type: 'object',
         properties: {
           server: {
             type: 'string',
             description: 'MCP Server 名称，必须是已配置的 server 之一',
+            // 治本约束（审查修正）：server 取值用 enum 锁死在已注册范围内，
+            // 模型在 schema 层面就选不出未注册的 server（此前为自由字符串，
+            // 只能靠运行时报错事后拦截，幻觉调用 filesystem 之类的名字会直接漏出去）
+            ...(serverNames.length > 0 ? { enum: serverNames } : {}),
           },
           tool: {
             type: 'string',
             description: 'MCP Server 暴露的工具名',
+            // 工具名跨 server 扁平枚举（同名工具由运行时 server.tool 配对校验兜底）
+            ...(toolNames.length > 0 ? { enum: toolNames } : {}),
           },
           arguments: {
             type: 'object',
@@ -329,6 +393,75 @@ ${toolList}
       },
     },
   };
+}
+
+/**
+ * 构建所有扁平化的 MCP 工具 schema（每次调用现算，反映 runtimeMap 当前状态）。
+ *
+ * 返回 OpenAI function calling 格式：
+ *   { type: 'function', function: { name, description, parameters } }
+ * parameters 直接透传 MCP 工具自带的 inputSchema（JSON Schema 格式天然兼容），
+ * 模型看到的是精确到每个参数的原生签名。
+ */
+export function getFlatMcpToolSchemas(): any[] {
+  const schemas: any[] = [];
+  for (const [serverName, runtime] of runtimeMap.entries()) {
+    // server 名含下划线时无法用「第一个下划线」可靠切分 mcp_<server>_<tool>，
+    // 且 server=a + tool=b_c 与 server=a_b + tool=c 会碰撞成同名工具。
+    // 此类 server 不扁平化，统一走 mcp_proxy 聚合入口兜底。
+    if (serverName.includes('_')) {
+      logger.info('mcp_proxy：server 名含下划线，跳过扁平化以免工具名解析错位', {
+        module: 'Tool:McpProxy',
+        server: serverName,
+      });
+      continue;
+    }
+    for (const t of runtime.tools) {
+      if (!isSchemaSafeToFlatten(t.inputSchema)) {
+        // 不安全的 schema 留给 mcp_proxy 兜底，不生成扁平化工具
+        logger.info('mcp_proxy：工具 inputSchema 不符合 object 形状，跳过扁平化', {
+          module: 'Tool:McpProxy',
+          server: serverName,
+          tool: t.name,
+        });
+        continue;
+      }
+      schemas.push({
+        type: 'function' as const,
+        function: {
+          name: `${FLAT_MCP_TOOL_PREFIX}${serverName}_${t.name}`,
+          description:
+            t.description ||
+            `MCP 工具 ${serverName}.${t.name}（来自 MCP Server ${serverName}）`,
+          parameters: t.inputSchema,
+        },
+      });
+    }
+  }
+  return schemas;
+}
+
+/**
+ * 扁平化 MCP 工具的执行入口（注册进 ToolRegistry 时使用）。
+ * 内部复用 executeMcpProxy 的完整校验与错误处理链路（含探活摘除），
+ * 入参即 MCP 工具的原生 arguments 对象。
+ */
+export async function executeFlatMcpTool(
+  flatName: string,
+  rawParams: unknown,
+): Promise<McpProxyResult> {
+  const parsed = parseFlatMcpToolName(flatName);
+  if (!parsed) {
+    return {
+      success: false,
+      error: `非法的扁平化 MCP 工具名: ${flatName}`,
+    };
+  }
+  return executeMcpProxy({
+    server: parsed.server,
+    tool: parsed.tool,
+    arguments: rawParams,
+  });
 }
 
 // ==================== 类型 ====================
@@ -399,6 +532,14 @@ export async function executeMcpProxy(
 
   const runtime = runtimeMap.get(params.server);
   if (!runtime) {
+    // 幻觉监控（企业级实践：结构化错误码 + 上下文，Loki 按 mcp_hallucination 聚合告警）
+    logger.warn('mcp_hallucination: 模型调用了未注册的 MCP Server', {
+      module: 'Tool:McpProxy',
+      errorCode: 'MCP_SERVER_NOT_FOUND',
+      requestedServer: params.server,
+      requestedTool: params.tool,
+      registeredServers: Array.from(runtimeMap.keys()).join(', ') || '(无)',
+    });
     return {
       success: false,
       error: `未找到 MCP Server "${params.server}"，已注册：${Array.from(runtimeMap.keys()).join(', ') || '(无)'}`,
@@ -407,6 +548,15 @@ export async function executeMcpProxy(
 
   const toolMeta = runtime.tools.find((t) => t.name === params.tool);
   if (!toolMeta) {
+    // 幻觉监控：server 存在但 tool 名对不上（同为模型幻觉的常见形态）
+    logger.warn('mcp_hallucination: 模型调用了未注册的 MCP 工具', {
+      module: 'Tool:McpProxy',
+      errorCode: 'MCP_TOOL_NOT_FOUND',
+      requestedServer: params.server,
+      requestedTool: params.tool,
+      registeredTools:
+        runtime.tools.map((t) => t.name).join(', ') || '(无)',
+    });
     return {
       success: false,
       error: `Server "${params.server}" 不暴露工具 "${params.tool}"，可用工具：${runtime.tools.map((t) => t.name).join(', ')}`,

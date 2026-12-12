@@ -22,6 +22,7 @@ import {
   exportSession,
   getSessionMessages,
   uploadFile,
+  uploadDocument,
   updateMessage,
   deleteMessage,
   uploadToKnowledgeBase,
@@ -375,6 +376,10 @@ describe('lib/api', () => {
         const { url, init } = lastFetchCall(fetchSpy);
         expect(init!.method).toBe('DELETE');
         expect(url).toContain('/chat/messages/msg-del');
+        // 回归保护：必须携带身份头，否则后端 OptionalAuthGuard 返回 401，删除永远失败
+        expect(init!.headers).toEqual(
+          expect.objectContaining({ 'Content-Type': 'application/json' }),
+        );
       });
     });
   });
@@ -396,6 +401,44 @@ describe('lib/api', () => {
         expect(url).toContain('/upload');
         expect(init!.body).toBeInstanceOf(FormData);
         expect(result).toEqual({ url: 'https://cdn.example.com/file.pdf' });
+      });
+    });
+
+    describe('uploadDocument', () => {
+      it('已登录：必须携带 Authorization（否则 DocumentController 返回 401）', async () => {
+        localStorage.setItem(TOKEN_KEY, 'token-doc');
+        const response = { success: true, document: {}, version: {} };
+        const fetchSpy = mockFetch(response);
+        vi.stubGlobal('fetch', fetchSpy);
+
+        const file = new File(['x'], 'a.md');
+        await uploadDocument(file, { documentId: 3 });
+
+        const { url, init } = lastFetchCall(fetchSpy);
+        expect(url).toContain('/documents/upload');
+        expect(init!.body).toBeInstanceOf(FormData);
+        expect(init!.headers).toEqual(
+          expect.objectContaining({ Authorization: 'Bearer token-doc' }),
+        );
+        // multipart 的 boundary 必须交给浏览器生成，不能手写 Content-Type
+        expect(
+          (init!.headers as Record<string, string>)['Content-Type'],
+        ).toBeUndefined();
+      });
+
+      it('未登录：必须携带匿名身份头 X-Anon-Token', async () => {
+        localStorage.removeItem(TOKEN_KEY);
+        localStorage.setItem('miaoma_anon_token', 'anon-1');
+        const response = { success: true, document: {}, version: {} };
+        const fetchSpy = mockFetch(response);
+        vi.stubGlobal('fetch', fetchSpy);
+
+        await uploadDocument(new File(['x'], 'a.md'));
+
+        const { init } = lastFetchCall(fetchSpy);
+        expect(init!.headers).toEqual(
+          expect.objectContaining({ 'X-Anon-Token': 'anon-1' }),
+        );
       });
     });
   });
@@ -481,6 +524,22 @@ describe('lib/api', () => {
         await getModelInfo();
         const { url } = lastFetchCall(fetchSpy);
         expect(url).toContain('/models');
+      });
+
+      it('未显式传 header 的请求也会自动携带匿名身份（统一出口保障）', async () => {
+        localStorage.setItem('miaoma_anon_token', 'anon-1');
+        const fetchSpy = mockFetch({
+          success: true,
+          currentModelId: 'm1',
+          availableModels: [],
+        });
+        vi.stubGlobal('fetch', fetchSpy);
+
+        await getModelInfo();
+        const { init } = lastFetchCall(fetchSpy);
+        expect(init?.headers).toEqual(
+          expect.objectContaining({ 'X-Anon-Token': 'anon-1' }),
+        );
       });
     });
 

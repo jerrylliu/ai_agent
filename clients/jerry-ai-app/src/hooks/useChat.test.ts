@@ -65,6 +65,7 @@ vi.mock('../lib/api', () => ({
   uploadFile: vi.fn(),
   uploadToKnowledgeBase: vi.fn(),
   getKnowledgeBaseStatus: vi.fn(),
+  getOrchestrationSnapshot: vi.fn(async () => null),
   subscribeChatEvents: vi.fn(() => () => {}),
 }));
 
@@ -409,6 +410,103 @@ describe('useChat', () => {
       expect(result.current.isTyping).toBe(false);
     });
 
+    it('编排步骤 start 不应清空已累计的 agentNodeEvents（P4 回归）', async () => {
+      vi.mocked(api.getModelInfo).mockResolvedValue(mockModelInfo);
+      vi.mocked(api.getSessions).mockResolvedValue([]);
+      vi.mocked(api.saveChatHistory).mockResolvedValue({ id: 1 });
+      vi.mocked(api.updateSessionTitle).mockResolvedValue(undefined);
+
+      const stream = new ReadableStream({
+        start(controller) {
+          controller.enqueue('编排完成');
+          controller.close();
+        },
+      });
+
+      interface TestCallbacks {
+        onOrchestrationPlan?: (event: {
+          runId: string;
+          maxRounds: number;
+          steps: Array<{
+            stepId: string;
+            agentId: string;
+            agentName: string;
+            instruction: string;
+          }>;
+        }) => void;
+        onAgentNode?: (event: {
+          phase: 'start' | 'end';
+          node: string;
+          label: string;
+          stepId?: string;
+          round?: number;
+          kind?: 'step' | 'reflection' | 'synthesizer';
+        }) => void;
+        onAgentStatus?: (event: {
+          phase: 'dispatch' | 'start' | 'fallback';
+          agentId: string;
+          agentName: string;
+        }) => void;
+      }
+
+      vi.mocked(api.getAIResponse).mockImplementation(async (...args) => {
+        const options = args[5] as unknown as TestCallbacks;
+        options.onOrchestrationPlan?.({
+          runId: 'run-1',
+          maxRounds: 3,
+          steps: [
+            {
+              stepId: 's1',
+              agentId: 'general',
+              agentName: '通用助手',
+              instruction: '第一步',
+            },
+            {
+              stepId: 's2',
+              agentId: 'general',
+              agentName: '通用助手',
+              instruction: '第二步',
+            },
+          ],
+        });
+        options.onAgentNode?.({
+          phase: 'start',
+          node: 's1',
+          label: '通用助手',
+          stepId: 's1',
+          round: 1,
+          kind: 'step',
+        });
+        // 每个步骤开始都会发 agent_status start —— 此前会误清空 agentNodeEvents，
+        // 导致 DAG 只剩最后一个节点，这里锁定该回归。
+        options.onAgentStatus?.({
+          phase: 'start',
+          agentId: 'general',
+          agentName: '通用助手',
+        });
+        return {
+          stream,
+          usedKnowledgeBase: false,
+          contextCount: 0,
+          sessionAction: null,
+          onToolStatus: null,
+          fileCards: [],
+          documentFailed: [],
+          citations: [],
+        };
+      });
+
+      const { result } = renderHook(() => useChat(false));
+      await waitFor(() => expect(result.current.isLoading).toBe(false));
+
+      await act(() => result.current.sendMessage('测试编排事件'));
+
+      expect(result.current.orchestrationPlan?.runId).toBe('run-1');
+      expect(
+        result.current.agentNodeEvents.some((event) => event.stepId === 's1'),
+      ).toBe(true);
+    });
+
     it('流式刷新覆盖临时 AI 消息后应恢复 assistant 气泡', async () => {
       vi.mocked(api.getModelInfo).mockResolvedValue(mockModelInfo);
       vi.mocked(api.getSessions).mockResolvedValue([]);
@@ -460,7 +558,9 @@ describe('useChat', () => {
       vi.mocked(api.saveChatHistory).mockResolvedValue({ id: 1 });
       vi.mocked(api.updateSessionTitle).mockResolvedValue(undefined);
 
+      let assistantKey: string | undefined;
       vi.mocked(api.getAIResponse).mockImplementation(async (_m, _i, _h, _s, _sig, options) => {
+        assistantKey = options?.clientMessageId;
         const stream = new ReadableStream({
           start(controller) {
             controller.enqueue('回答正文');
@@ -491,6 +591,14 @@ describe('useChat', () => {
       expect(aiMsg?.content).toBe('回答正文');
       // 转正后不再被流结束的 draft 清理逻辑抹掉（清理只针对仍为 draft 的消息）
       expect(aiMsg?.reviewStatus).toBe('passed');
+      // 幂等键：助手请求携带稳定的 clientMessageId（≤64），用户消息落库也带其消息 id
+      expect(assistantKey).toEqual(expect.any(String));
+      expect(assistantKey!.length).toBeLessThanOrEqual(64);
+      expect(api.saveChatHistory).toHaveBeenCalledWith(
+        expect.objectContaining({ clientMessageId: expect.any(String) }),
+      );
+      const savedBody = vi.mocked(api.saveChatHistory).mock.calls[0][0];
+      expect(savedBody.clientMessageId).not.toBe(assistantKey);
     });
 
     it('自检重写应热替换内容且 reviewStatus 走 revising→revised', async () => {
