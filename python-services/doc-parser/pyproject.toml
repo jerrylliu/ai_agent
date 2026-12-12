@@ -1,0 +1,28 @@
+[project]
+name = "doc-parser"
+version = "0.1.0"
+description = "文档解析微服务：私有化批量解析 docx/pptx/xlsx/pdf → markdown + 解析质量统计（喂给入库质检 Agent）"
+requires-python = ">=3.11"
+dependencies = [
+  "fastapi>=0.115",
+  "uvicorn[standard]>=0.32",
+  "mcp>=2.0",
+  "markitdown[docx,pptx,xlsx]>=0.1.1",
+  "pymupdf>=1.25",
+  "pydantic>=2.9",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8.3"]
+
+[build-system]
+# src 布局必须 editable 安装（uv package=true），否则 uv run python -m doc_parser
+# 找不到模块（rag-eval 先例是根目录另有一份包才碰巧可用，本服务不走那条弯路）
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/doc_parser"]
+
+[tool.uv]
+package = true

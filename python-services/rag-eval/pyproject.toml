@@ -1,0 +1,32 @@
+[project]
+name = "rag-eval"
+version = "0.1.0"
+description = "RAGAS/DeepEval 评测微服务：为 jerry-llm-server 提供标准 RAG 质量指标（与自研检索门闩互补）"
+requires-python = ">=3.11"
+dependencies = [
+  "fastapi>=0.115",
+  "uvicorn[standard]>=0.32",
+  "mcp>=2.0",
+  "ragas>=0.2.6",
+  "langchain-openai>=0.2.10",
+  "pydantic>=2.9",
+  "python-dotenv>=1.0",
+]
+
+[project.optional-dependencies]
+# DeepEval 作为可选补充（G-Eval/幻觉等），默认不装，按需 `uv sync --extra deepeval`
+deepeval = ["deepeval>=2.0"]
+dev = ["pytest>=8.3", "httpx>=0.27"]
+
+[tool.uv]
+# 本服务以 editable 方式安装进环境（见 build-system），保证 src 布局可直接 python -m 启动
+package = true
+
+[build-system]
+# src 布局必须 editable 安装（uv package=true），否则 uv run python -m rag_eval
+# 找不到模块（历史上靠根目录另一份包碰巧可用，该副本已删除，与 doc-parser 同款做法）
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/rag_eval"]
