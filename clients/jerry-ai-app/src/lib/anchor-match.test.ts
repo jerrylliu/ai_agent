@@ -136,4 +136,42 @@ describe('lib/anchor-match', () => {
       );
     });
   });
+
+  /* ====================================================================
+   * findAnchorBlockIndex —— 滑窗回退（审查修复：前缀跨块/头部脏字符）
+   * ==================================================================*/
+  describe('findAnchorBlockIndex 滑窗回退', () => {
+    it('锚点前缀跨编辑器块（chunk 从标题附近开始）时应滑窗命中正文块', () => {
+      // 真实场景：引用 chunk 以短标题开头，标题+正文前缀在编辑器里分属两个块，
+      // 60/40/25 字前缀的连续串在任何单块中都不存在 → 前缀阶梯全灭
+      const heading = '第三章部署'.repeat(2); // 10 字标题（编辑器中单独一块）
+      const para = '段落正文'.repeat(20); // 80 字正文块
+      const anchor = `${heading}${para}`.slice(0, 120); // chunk 原文：标题+正文连排
+      const blocks = [heading, para];
+      expect(findAnchorBlockIndex(blocks, anchor)).toBe(1);
+    });
+
+    it('锚点头部有入库管线特有字符（首字符即失配）时应滑窗命中后段', () => {
+      // 真实场景：chunk 开头带页码残留 "- 12 -"，编辑器渲染文本无此字符，
+      // 任何长度的前缀都必失配；滑窗跳过头部后命中正文段落
+      const para = '核心论点'.repeat(20); // 80 字正文块
+      const anchor = `- 12 - ${para}`.slice(0, 120);
+      expect(findAnchorBlockIndex([para], anchor)).toBe(0);
+    });
+
+    it('滑窗与首档重复的窗口应去重（不重复扫描）', () => {
+      // 锚点恰好 60 字：滑窗首窗（0..40）与 40 档前缀相同，必须被 tried 去重跳过。
+      // 行为上等价（40 档已试过），此处验证不因重复窗口产生错误命中
+      const blocks = ['无关内容'];
+      expect(findAnchorBlockIndex(blocks, 'X'.repeat(60))).toBe(
+        ANCHOR_NOT_FOUND,
+      );
+    });
+
+    it('锚点不足窗口长度时不应进入滑窗（第一档已覆盖全文）', () => {
+      const blocks = ['前言', '第二章目标内容', '结尾'];
+      const anchor = '第二章目标内容'; // 7 字，远短于 40 字窗口
+      expect(findAnchorBlockIndex(blocks, anchor)).toBe(1);
+    });
+  });
 });
