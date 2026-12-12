@@ -1,10 +1,10 @@
 {
-  "version": "0.1.21",
-  "pubDate": "2026-12-03",
+  "version": "0.1.22",
+  "pubDate": "2026-12-12",
   "force": false,
-  "notes": "1. 文档编辑器全新「预览/编辑」双标签：Word/PDF 原模原样预览，PDF 支持编辑后内容与原样双视图切换\n2. 新增 PDF 导出：编辑后的文档可一键下载为真正的 PDF（与 Word 导出同源模板，排版统一稳定）\n3. 下载能力统一：「⋮ → 下载文档」按文档类型自动导出 Excel/Word/PDF，且始终包含最新修改\n4. 预览内目录可点击跳转章节；上传文档结构还原增强（表格/图片/嵌套列表）\n5. AI 表格指令稳定性修复：本地小窗口模型不再崩溃，超长表格给出明确提示",
+  "notes": "1. Markdown 文档全链路保真：预览与导出（Word/PDF）排版一致，修复内容截断问题\n2. Mermaid 图表服务端出图：文档导出 Word/PDF 时流程图/时序图自动渲染为高清图片\n3. 修复带图片的 PDF 预览显示为占位文本的问题\n4. 修复聊天区滚动条无法手动拖动的问题\n5. Excel 表头行支持折叠收起，节省屏幕空间",
   "downloads": {
-    "android": "/download/以太忆核_0.1.21_arm64.apk",
-    "windows": "/download/以太忆核_0.1.21_x64-setup.exe"
+    "android": "/download/以太忆核_0.1.22_arm64.apk",
+    "windows": "/download/以太忆核_0.1.22_x64-setup.exe"
   }
 }
