@@ -118,11 +118,51 @@ export function isSystemAssetImageLine(
  * @param systemImageUrls 服务端注入/工具产出的图片 URL 集合
  * @returns 可直接落盘的文档正文；全部被剥离时返回空字符串（调用方按失败处理）
  */
+/**
+ * 去掉正文首尾的对话式寒暄。
+ *
+ * 模型常把文档包在闲聊里：「好的，这是为你整理的报告：」…「希望对你有帮助」。
+ * 这些句子落进 PDF 会显得不专业。这里只做**保守**剥离：
+ * - 仅处理开头连续 ≤3 行、≤40 字、且命中固定开场句式的短句；
+ * - 标题行（#）绝不剥离；
+ * - 结尾仅剥离明显的客套收尾（"如需调整请告诉我"等）。
+ */
+function stripConversationalPadding(body: string): string {
+  const lines = body.split('\n');
+  while (lines.length > 0 && !lines[0].trim()) lines.shift();
+
+  // 仅当整行以冒号收尾时，才认定为"引出正文"的开场白；
+  // 避免把"这是第一部分"这类真实正文误删。
+  const OPENING_RE =
+    /^(好的|好[，,]|以下是|这是|下面是|已为你|为你生成|根据你的要求|按你的要求|内容如下|整理如下)[^。！？!?]{0,30}[：:]$/;
+  // 无冒号的纯寒暄短句（"好的""没问题"）也允许剥离
+  const GREETING_ONLY_RE = /^(好的|好|嗯嗯|没问题|收到)[，,。!！]?$/;
+  let removed = 0;
+  while (lines.length > 1 && removed < 3) {
+    const first = lines[0].trim();
+    if (/^#{1,6}\s/.test(first) || first.length > 40) break;
+    if (!OPENING_RE.test(first) && !GREETING_ONLY_RE.test(first)) break;
+    lines.shift();
+    removed++;
+    while (lines.length > 0 && !lines[0].trim()) lines.shift();
+  }
+
+  const CLOSING_RE =
+    /^(希望(这|以上|本文|这份)|如需(要)?(调整|修改|补充)|如果你?需要|还需要(我)?|请告诉我|有任何(问题|需要))[^。！？!?]{0,40}[。！？!?]?$/;
+  while (lines.length > 1) {
+    const last = lines[lines.length - 1].trim();
+    if (!last || !CLOSING_RE.test(last) || last.length > 60) break;
+    lines.pop();
+  }
+
+  return lines.join('\n').trim();
+}
+
 export function buildDocumentBody(
   fullResponse: string,
   systemImageUrls: ReadonlySet<string>,
 ): string {
-  return fullResponse
+  const stripped = fullResponse
     .replace(ASSET_FENCE_RE, '')
     .split('\n')
     .filter(
@@ -133,4 +173,79 @@ export function buildDocumentBody(
     .join('\n')
     .replace(/\n{3,}/g, '\n\n')
     .trim();
+  return stripConversationalPadding(stripped);
+}
+
+// ==================== 文档交付契约：格式与标题推导 ====================
+
+/** 用户可能明确要求的文档格式（与 generate_document 的 format 对齐） */
+export type RequestedDocumentFormat = 'pdf' | 'docx' | 'html' | 'md' | 'xlsx';
+
+/**
+ * 从用户原话里推导其想要的文档格式。
+ *
+ * 背景：请求决策（create:document）只知道"要文档"，不知道格式；
+ * 而延迟落盘需要 format 才能登记导出意图。这里做一次确定性的格式识别，
+ * 避免把"生成 PDF"又丢回给模型去猜（模型可能根本不调工具）。
+ *
+ * @param text 用户本轮原话
+ * @returns 识别到的格式；未明确要求时默认 docx（可编辑、最不易让用户失望）
+ */
+export function detectRequestedDocumentFormat(
+  text: string,
+): RequestedDocumentFormat {
+  const t = (text || '').toLowerCase();
+  if (/pdf/.test(t)) return 'pdf';
+  if (/word|docx|\.doc\b/.test(t)) return 'docx';
+  if (/excel|xlsx|\.xls\b|表格文件/.test(t)) return 'xlsx';
+  if (/html|网页文件/.test(t)) return 'html';
+  if (/\bmd\b|markdown/.test(t)) return 'md';
+  return 'docx';
+}
+
+/**
+ * 从最终回答正文推导文档标题，作为落盘文件名。
+ *
+ * 优先取正文里的第一个一/二级标题（模型通常会把文档标题写成 `# xxx`）；
+ * 其次取第一行可读文本；再退化为用户原话；最后兜底"未命名文档"。
+ *
+ * @param answer 本轮最终回答正文
+ * @param fallbackText 用户原话（回答没有可用标题时使用）
+ * @returns 清洗过的标题（截断 40 字，去掉文件名非法字符）
+ */
+export function extractDocumentTitle(
+  answer: string,
+  fallbackText: string,
+): string {
+  const lines = (answer || '').split(/\r?\n/).map((l) => l.trim());
+
+  let title =
+    lines
+      .find((l) => /^#{1,2}\s+\S/.test(l))
+      ?.replace(/^#{1,2}\s+/, '')
+      .trim() || '';
+
+  if (!title) {
+    const firstLine =
+      lines.find(
+        (l) =>
+          Boolean(l) &&
+          !l.startsWith('```') &&
+          !isDocBodyMarkerLine(l) &&
+          !/^!\[/.test(l),
+      ) || '';
+    title = firstLine.replace(/^#+\s*/, '').trim();
+  }
+
+  if (!title) title = (fallbackText || '').trim();
+  if (!title) title = '未命名文档';
+
+  // 去掉 Markdown 修饰符与文件名非法字符，避免落盘/下载异常
+  title = title
+    .replace(/[*_`>#]/g, '')
+    .replace(/[\\/:*?"<>|]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  return (title || '未命名文档').slice(0, 40);
 }

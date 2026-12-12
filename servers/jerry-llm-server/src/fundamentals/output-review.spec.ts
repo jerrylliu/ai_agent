@@ -305,6 +305,46 @@ describe('output-review 模块', () => {
       expect(instruction).toContain('```echarts');
       expect(instruction).toContain('```mermaid');
     });
+
+    it('应禁止意图声明并明确无工具可用（"我重新核实一下"事件回归）', () => {
+      const { mod } = setup();
+      const instruction = mod.buildRewriteInstruction(
+        '文档 ID 属凭空捏造',
+        true,
+      );
+      // 禁止意图声明/计划式回复
+      expect(instruction).toContain('意图声明');
+      // 明确本次无工具可用，断绝"去核实"的念想
+      expect(instruction).toContain('没有任何工具可用');
+      // 提供上下文时给出编造细节的正确处置
+      expect(instruction).toContain('检索资料中未提供该信息');
+    });
+
+    it('未提供上下文时不应包含编造细节处置段', () => {
+      const { mod } = setup();
+      const instruction = mod.buildRewriteInstruction('自相矛盾', false);
+      expect(instruction).not.toContain('检索资料中未提供该信息');
+    });
+  });
+
+  /* ====================================================================
+   * isContentInvalidReason
+   * ==================================================================*/
+  describe('isContentInvalidReason', () => {
+    it('命中内容无效类关键词时应返回 true', () => {
+      const { mod } = setup();
+      expect(mod.isContentInvalidReason('回答只有一句空泛表述，完全没有回答问题')).toBe(true);
+      expect(mod.isContentInvalidReason('内容无效：回答为乱码')).toBe(true);
+      expect(mod.isContentInvalidReason('未给出任何实质结论')).toBe(true);
+    });
+
+    it('编造/矛盾/协议残留类 reason 应返回 false（不属于劣化回退信号）', () => {
+      const { mod } = setup();
+      expect(mod.isContentInvalidReason('文档 ID 属凭空捏造')).toBe(false);
+      expect(mod.isContentInvalidReason('同一事实自相矛盾')).toBe(false);
+      expect(mod.isContentInvalidReason('残留 DSML 标记')).toBe(false);
+      expect(mod.isContentInvalidReason('')).toBe(false);
+    });
   });
 
   /* ====================================================================

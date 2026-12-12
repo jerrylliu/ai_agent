@@ -17,6 +17,12 @@
             android:name=".MainActivity"
             android:exported="true"
             android:windowSoftInputMode="adjustResize">
+            <!--
+              adjustResize 仅服务 Android 10-（无 insets 桥）的传统窗口收缩避让；
+              Android 11+ 在 MainActivity.onCreate 中改为 SOFT_INPUT_ADJUST_NOTHING，
+              键盘避让统一由 insets 桥注入的 safe-keyboard CSS 变量承担，
+              避免「窗口收缩 + 变量注入」双重补偿把输入框顶到键盘上方
+            -->
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />

@@ -286,7 +286,7 @@ export class KnowledgeController {
           content: r.content,
           metadata: r.metadata,
           score: r.score,
-          sources: (r as any).sources || [],
+          sources: r.sources ?? [],
         }));
         logger.info('Rerank 阶段完成', {
           module: 'KnowledgeController',

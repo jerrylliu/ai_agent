@@ -99,8 +99,13 @@ describe('executeGenerateDocument —— md 输出端到端', () => {
     expect(result.format).toBe('md');
     expect(result.filename).toBe('周报.md');
     expect(result.fileUrl).toBe(`fc://document/${savedKey}`);
-    expect(result.downloadUrl).toBe(`/chat/documents/download/${savedKey}`);
-    expect(result.previewUrl).toBe(`/chat/documents/preview/${savedKey}`);
+    // URL 必须携带签名令牌（?t=），裸 key 不再构成访问凭证
+    expect(result.downloadUrl).toMatch(
+      new RegExp(`^/chat/documents/download/${savedKey}\\?t=.+`),
+    );
+    expect(result.previewUrl).toMatch(
+      new RegExp(`^/chat/documents/preview/${savedKey}\\?t=.+`),
+    );
     expect(result.expiresAt).toBe(expiresAt.getTime());
 
     // 校验 service 调用参数：mimeType / format / filename / buffer 内容
@@ -424,8 +429,13 @@ describe('persistDocument —— 可复用落盘函数', () => {
     expect(result.success).toBe(true);
     expect(result.type).toBe('document');
     expect(result.fileUrl).toBe(`fc://document/${savedKey}`);
-    expect(result.downloadUrl).toBe(`/chat/documents/download/${savedKey}`);
-    expect(result.previewUrl).toBe(`/chat/documents/preview/${savedKey}`);
+    // URL 必须携带签名令牌（?t=），裸 key 不再构成访问凭证
+    expect(result.downloadUrl).toMatch(
+      new RegExp(`^/chat/documents/download/${savedKey}\\?t=.+`),
+    );
+    expect(result.previewUrl).toMatch(
+      new RegExp(`^/chat/documents/preview/${savedKey}\\?t=.+`),
+    );
     expect(result.sizeBytes).toBeGreaterThan(0);
 
     const args = saveSpy.mock.calls[0][0];

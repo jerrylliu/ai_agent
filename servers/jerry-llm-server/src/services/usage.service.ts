@@ -3,7 +3,7 @@ import { InjectRepository } from '@nestjs/typeorm';
 import { Repository, MoreThan } from 'typeorm';
 import { LlmUsage } from '../entities/llm-usage.entity';
 import { logger } from '../fundamentals/logger';
-import type { UsageData } from '../fundamentals/prompt';
+import type { UsageData } from '../fundamentals/usage-data';
 
 @Injectable()
 export class UsageService {

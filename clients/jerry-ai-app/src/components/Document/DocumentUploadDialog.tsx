@@ -9,11 +9,33 @@ import { Button } from '../ui/button';
 import { Input } from '../ui/input';
 import { Label } from '../ui/label';
 import { uploadDocument, type DocumentItem } from '../../lib/api';
+import { useIsMobile } from '../../hooks/useMediaQuery';
 
 interface DocumentUploadDialogProps {
   documents: DocumentItem[];
   onSuccess: () => void;
   onClose: () => void;
+}
+
+/**
+ * 允许的文件扩展名：与下方 <input accept> 保持一致。
+ * 拖拽入口不受 accept 约束（浏览器只对选择器做过滤），必须在 drop 时自行校验，
+ * 否则 .exe 之类同样能被"选中"，直到提交后才在服务端报错。
+ */
+const ACCEPTED_EXTENSIONS = [
+  '.txt',
+  '.md',
+  '.pdf',
+  '.doc',
+  '.docx',
+  '.csv',
+  '.json',
+  '.html',
+];
+
+function isAcceptedFile(fileName: string): boolean {
+  const lower = fileName.toLowerCase();
+  return ACCEPTED_EXTENSIONS.some((ext) => lower.endsWith(ext));
 }
 
 export function DocumentUploadDialog({
@@ -30,28 +52,60 @@ export function DocumentUploadDialog({
   const [uploading, setUploading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const isMobile = useIsMobile();
+
+  /**
+   * 拖入高亮状态：dragenter/dragleave 会在子元素之间反复触发，
+   * 用深度计数抵消，避免鼠标划过图标/文字时高亮闪烁。
+   */
+  const [isDragging, setIsDragging] = useState(false);
+  const dragDepthRef = useRef(0);
+
+  /** 选中/拖入文件的统一入口：类型校验 + 新建模式自动填标题 */
+  const applyFile = (selected: File) => {
+    if (!isAcceptedFile(selected.name)) {
+      setError(
+        `不支持的文件类型：${selected.name}。仅支持 ${ACCEPTED_EXTENSIONS.join(', ')}`,
+      );
+      setFile(null);
+      return;
+    }
+    setFile(selected);
+    setError(null);
+    if (mode === 'new' && !title) {
+      setTitle(selected.name.replace(/\.[^/.]+$/, ''));
+    }
+  };
 
   const handleFileSelect = (e: React.ChangeEvent<HTMLInputElement>) => {
     const selected = e.target.files?.[0];
     if (selected) {
-      setFile(selected);
-      setError(null);
-      // 新建模式自动填充标题
-      if (mode === 'new' && !title) {
-        setTitle(selected.name.replace(/\.[^/.]+$/, ''));
-      }
+      applyFile(selected);
+    }
+  };
+
+  const handleDragEnter = (e: React.DragEvent) => {
+    e.preventDefault();
+    dragDepthRef.current += 1;
+    setIsDragging(true);
+  };
+
+  const handleDragLeave = (e: React.DragEvent) => {
+    e.preventDefault();
+    dragDepthRef.current -= 1;
+    if (dragDepthRef.current <= 0) {
+      dragDepthRef.current = 0;
+      setIsDragging(false);
     }
   };
 
   const handleDrop = (e: React.DragEvent) => {
     e.preventDefault();
+    dragDepthRef.current = 0;
+    setIsDragging(false);
     const dropped = e.dataTransfer.files[0];
     if (dropped) {
-      setFile(dropped);
-      setError(null);
-      if (mode === 'new' && !title) {
-        setTitle(dropped.name.replace(/\.[^/.]+$/, ''));
-      }
+      applyFile(dropped);
     }
   };
 
@@ -99,7 +153,18 @@ export function DocumentUploadDialog({
   };
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-4">
+    <div
+      className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-4"
+      /* 弹框期间吞掉落在虚线框以外的文件拖放：HTML5 拖放开启后，
+         文件掉在普通区域会触发浏览器默认的"打开文件"导航，应用会白屏 */
+      onDragOver={(e) => e.preventDefault()}
+      onDrop={(e) => {
+        e.preventDefault();
+        // 落在虚线框外时也要复位高亮（此路径不会触发 dragleave）
+        dragDepthRef.current = 0;
+        setIsDragging(false);
+      }}
+    >
       {/* 磨砂玻璃面板：半透明底 + backdrop-blur，透出页面轮廓与光晕（与其他
           浮层半透明底 + backdrop-blur 约定一致）；内层边框高光增强玻璃层次 */}
       <div className="bg-card/80 dark:bg-slate-900/70 backdrop-blur-xl rounded-xl shadow-2xl w-full max-w-lg border border-white/15 dark:border-white/10 ring-1 ring-black/5">
@@ -208,8 +273,14 @@ export function DocumentUploadDialog({
           <div>
             <Label className="text-sm">选择文件</Label>
             <div
-              className="mt-1 border-2 border-dashed rounded-lg p-6 text-center cursor-pointer hover:border-primary/50 transition-colors"
+              className={`mt-1 border-2 border-dashed rounded-lg p-6 text-center cursor-pointer transition-colors ${
+                isDragging
+                  ? 'border-primary bg-primary/5'
+                  : 'hover:border-primary/50'
+              }`}
               onClick={() => fileInputRef.current?.click()}
+              onDragEnter={handleDragEnter}
+              onDragLeave={handleDragLeave}
               onDragOver={(e) => e.preventDefault()}
               onDrop={handleDrop}
             >
@@ -234,7 +305,8 @@ export function DocumentUploadDialog({
                 <div>
                   <Upload className="h-8 w-8 mx-auto mb-2 text-muted-foreground" />
                   <p className="text-sm text-muted-foreground">
-                    点击选择文件或拖拽到此处
+                    {/* 移动端没有"把文件拖进页面"的交互，只保点击选择 */}
+                    {isMobile ? '点击选择文件' : '点击选择文件或拖拽到此处'}
                   </p>
                   <p className="text-xs text-muted-foreground mt-1">
                     支持 TXT, MD, PDF, DOC, DOCX, CSV, JSON, HTML

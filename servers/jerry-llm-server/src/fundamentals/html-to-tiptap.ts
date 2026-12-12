@@ -237,13 +237,16 @@ function parseBlock(
   el: AstNode,
   ctx: HtmlToTiptapContext,
   out: TiptapNode[],
-  pushed: { n: number },
+  pushed: { n: number; dropped: number },
   maxNodes: number,
 ): void {
   const push = (node: TiptapNode | null): void => {
-    if (node && pushed.n < maxNodes) {
+    if (!node) return;
+    if (pushed.n < maxNodes) {
       pushed.n++;
       out.push(node);
+    } else {
+      pushed.dropped++;
     }
   };
   const inlineContent = (): TiptapNode[] | undefined => {
@@ -364,15 +367,23 @@ function parseBlock(
 /**
  * HTML → Tiptap doc JSON（主入口，Word mammoth HTML 消费方）。
  * 空/无块级内容返回 null（调用方兜底）。
+ *
+ * @param html mammoth 产出的 HTML
+ * @param ctx 图片落盘上下文
+ * @param onTruncated 触发节点上限截断时的回调（参数为被丢弃的块数）；
+ *        未截断不回调。审查修正：原上限 1500 且静默丢弃，长 Word 文档
+ *        编辑器打开内容不完整（与 markdown 路径同款问题），放宽到 20000
+ *        并把截断可观测化。
  */
 export function htmlToTiptapJson(
   html: string,
   ctx: HtmlToTiptapContext,
+  onTruncated?: (droppedBlocks: number) => void,
 ): unknown {
   const $ = cheerio.load(html);
-  const MAX_NODES = 1500; // HTML 含大量小元素，上限放宽于 markdown 路径
+  const MAX_NODES = 20000; // HTML 含大量小元素，上限放宽于 markdown 路径
   const out: TiptapNode[] = [];
-  const pushed = { n: 0 };
+  const pushed = { n: 0, dropped: 0 };
 
   // 分别取 body / root 的 contents（两者 Cheerio 泛型不同，不能共用中间变量）
   const rootNodes: unknown[] =
@@ -384,15 +395,23 @@ export function htmlToTiptapJson(
     if (el.type === 'text') {
       const text = (el.data ?? '').replace(/\s+/g, ' ').trim();
       if (text) {
-        if (pushed.n >= MAX_NODES) return;
-        pushed.n++;
-        out.push({ type: 'paragraph', content: [{ type: 'text', text }] });
+        if (pushed.n >= MAX_NODES) {
+          pushed.dropped++;
+        } else {
+          pushed.n++;
+          out.push({ type: 'paragraph', content: [{ type: 'text', text }] });
+        }
       }
       return;
     }
     if (el.type !== 'tag') return;
     parseBlock($, el, ctx, out, pushed, MAX_NODES);
   });
+
+  // 截断可观测：触发上限时回调上报（调用方写告警日志），不再静默丢弃
+  if (pushed.dropped > 0) {
+    onTruncated?.(pushed.dropped);
+  }
 
   if (out.length === 0) return null;
   return { type: 'doc', content: out };

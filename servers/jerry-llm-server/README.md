@@ -1,4 +1,4 @@
-# 秒码 AI（Jerry LLM Server）
+# 以太忆核 AI（Jerry LLM Server）
 
 基于 NestJS 11 + TypeORM + LangChain 的 AI 应用后端，集成多模型路由、RAG 知识库、Agent 工具调用、飞书双向通信、语音识别等能力。
 

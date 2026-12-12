@@ -255,3 +255,123 @@ describe('DocumentService.diffVersions', () => {
     expect(parseSpy).not.toHaveBeenCalled();
   });
 });
+
+/**
+ * 导出 md / docx / pdf 的"单一真源"约束：
+ * 三个出口的 markdown 都必须来自 document.contentJson 反序列化，
+ * 否则"md 预览 == 导出的 md"这个产品承诺无法保证。
+ */
+describe('DocumentService.exportVersion（md 与预览同源）', () => {
+  function createService() {
+    return new DocumentService(
+      getMockRepo('document'),
+      getMockRepo('version'),
+      getMockRepo('auditLog'),
+      getMockRepo('pendingVectorOp'),
+      getMockRepo('imageDescription'),
+      mockDataSource as any,
+    );
+  }
+
+  /** contentJson：标题 + 有序列表（版本文本里这些结构已丢失） */
+  const contentJson = JSON.stringify({
+    type: 'doc',
+    content: [
+      {
+        type: 'heading',
+        attrs: { level: 1 },
+        content: [{ type: 'text', text: '架构总览' }],
+      },
+      { type: 'paragraph', content: [{ type: 'text', text: '正文一段' }] },
+    ],
+  });
+
+  function setup(service: DocumentService, doc: any) {
+    const version = {
+      id: 101,
+      documentId: 1,
+      versionNumber: 1,
+      fileUrl: 'documents/1/v1/document.txt',
+      fileType: 'txt',
+    };
+    (getMockRepo('version').findOne as jest.Mock).mockImplementation(
+      (args: any) => {
+        // isLatestVersion 查询（where.documentId）：返回该版本自身 = 视为最新
+        if (args.where.documentId) return Promise.resolve(version);
+        if (args.where.id === version.id) return Promise.resolve(version);
+        return Promise.resolve(null);
+      },
+    );
+    (getMockRepo('document').findOne as jest.Mock).mockResolvedValue(doc);
+    jest
+      .spyOn(service as any, 'parseVersionText')
+      .mockResolvedValue('架构总览\n正文一段');
+    return version;
+  }
+
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  it('md：由 contentJson 反序列化，保留标题层级（不是版本文本）', async () => {
+    const service = createService();
+    setup(service, { id: 1, title: '技术架构', contentJson });
+
+    const out = await service.exportVersion(101, 'md');
+
+    expect(out.fileName).toBe('技术架构.md');
+    expect(out.mimeType).toBe('text/markdown');
+    expect(out.buffer.toString('utf-8')).toBe('# 架构总览\n\n正文一段');
+  });
+
+  it('md：无 contentJson 的旧文档回退版本文本（不产出空文件）', async () => {
+    const service = createService();
+    setup(service, { id: 1, title: '旧文档', contentJson: null });
+
+    const out = await service.exportVersion(101, 'md');
+
+    expect(out.buffer.toString('utf-8')).toBe('架构总览\n正文一段');
+  });
+
+  it('md：contentJson 损坏时回退版本文本，不抛错', async () => {
+    const service = createService();
+    setup(service, { id: 1, title: '坏数据', contentJson: '{不是 json' });
+
+    const out = await service.exportVersion(101, 'md');
+
+    expect(out.buffer.toString('utf-8')).toBe('架构总览\n正文一段');
+  });
+
+  it('md：历史版本导出返回该版本自己的文本，不用当前 contentJson', async () => {
+    const service = createService();
+    const version = setup(service, { id: 1, title: '技术架构', contentJson });
+    // 构造"有更新版本存在"：isLatestVersion 查最新时返回 v2
+    (getMockRepo('version').findOne as jest.Mock).mockImplementation(
+      (args: any) => {
+        if (args.where.documentId)
+          return Promise.resolve({ ...version, id: 202, versionNumber: 2 });
+        if (args.where.id === version.id) return Promise.resolve(version);
+        return Promise.resolve(null);
+      },
+    );
+
+    const out = await service.exportVersion(101, 'md');
+
+    // contentJson 是"当前内容"（v2），导出 v1 必须是 v1 自己的文本
+    expect(out.buffer.toString('utf-8')).toBe('架构总览\n正文一段');
+  });
+
+  it('docx：与 md 出口同一份 markdown（含标题标记 #）', async () => {
+    const { markdownToDocx } = require('../fundamentals/document-generator');
+    (markdownToDocx as jest.Mock).mockResolvedValue(Buffer.from('docx'));
+    const service = createService();
+    setup(service, { id: 1, title: '技术架构', contentJson });
+
+    await service.exportVersion(101, 'docx');
+
+    expect(markdownToDocx).toHaveBeenCalledWith('# 架构总览\n\n正文一段', {
+      title: '技术架构',
+      withToc: true,
+    });
+  });
+});

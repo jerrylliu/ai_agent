@@ -234,25 +234,47 @@ const CONFIRMATION_CONFIG: Record<
 };
 
 /**
+ * 扁平化 MCP 工具（mcp_<server>_<tool>）的确认策略：与 mcp_proxy 同为 high——
+ * 外部 MCP Server 可能执行写操作，扁平化只是换了调用形态，风险等级不变。
+ * requiresConfirmation 对静态表未命中但带 mcp_ 前缀的工具走此兜底配置。
+ */
+const FLAT_MCP_CONFIRMATION = {
+  riskLevel: 'high' as const,
+  message: '即将调用 MCP 外部工具，可能产生副作用',
+  paramSummary: (params: unknown) =>
+    `参数：${JSON.stringify(params ?? {}).slice(0, 120)}`,
+};
+
+/**
  * 判断工具是否需要人工确认
  * @param toolName 工具名称
  * @param params 工具参数（用于 actionFilter 过滤）
  */
 export function requiresConfirmation(toolName: string, params?: any): boolean {
+  // 先查静态表：mcp_proxy 等显式配置的工具必须走静态表（保留其 actionFilter 语义）
   const config = CONFIRMATION_CONFIG[toolName];
-  if (!config) return false;
-  // 如果配置了 actionFilter，只有匹配的操作才需要确认
-  if (config.actionFilter && params?.action) {
-    return config.actionFilter.includes(params.action);
+  if (config) {
+    // 如果配置了 actionFilter，只有匹配的操作才需要确认
+    if (config.actionFilter && params?.action) {
+      return config.actionFilter.includes(params.action);
+    }
+    return true;
   }
-  return true;
+  // 扁平化 MCP 工具（mcp_<server>_<tool>）：动态注册不入静态表，按前缀兜底确认
+  if (toolName.startsWith('mcp_')) return true;
+  return false;
 }
 
 /**
  * 获取工具的确认配置
  */
 export function getConfirmationConfig(toolName: string) {
-  return CONFIRMATION_CONFIG[toolName] || null;
+  // 先查静态表：mcp_proxy 命中静态配置，保留其精确 paramSummary（不降级为通用 JSON 摘要）
+  const config = CONFIRMATION_CONFIG[toolName];
+  if (config) return config;
+  // 扁平化 MCP 工具兜底配置（与 requiresConfirmation 的前缀分支配套）
+  if (toolName.startsWith('mcp_')) return FLAT_MCP_CONFIRMATION;
+  return null;
 }
 
 /**
@@ -275,7 +297,10 @@ export function requestConfirmation(
   params: any,
   ownerUserId = 'default',
 ): Promise<boolean> & { confirmationId: string } {
-  const config = CONFIRMATION_CONFIG[toolName];
+  // 统一走 getConfirmationConfig：扁平化 MCP 工具（mcp_<server>_<tool>）不在静态表里，
+  // 若只查 CONFIRMATION_CONFIG 会拿到 undefined 而直接放行——与 requiresConfirmation
+  // 的 true 判定矛盾，导致"破坏性 MCP 写操作绕过人工确认"。兜底配置必须在这里生效。
+  const config = getConfirmationConfig(toolName);
 
   const id = generateConfirmationId();
   const promise = new Promise<boolean>((resolve) => {

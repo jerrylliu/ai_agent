@@ -16,6 +16,7 @@ import {
 } from '@nestjs/common';
 import { MemoryService } from '../services/memory.service';
 import { SummaryService } from '../services/summary.service';
+import { SessionService } from '../services/session.service';
 import { OptionalAuthGuard } from '../auth/optional-auth.guard.js';
 
 // @Controller('memory') 声明该类为 NestJS 控制器，路由前缀为 /memory
@@ -25,6 +26,7 @@ export class MemoryController {
   constructor(
     private readonly memoryService: MemoryService,
     private readonly summaryService: SummaryService,
+    private readonly sessionService: SessionService,
   ) {}
 
   // ==================== 记忆 CRUD 接口 ====================
@@ -132,6 +134,7 @@ export class MemoryController {
     @Param('sessionId') sessionId: string,
     @Req() req: any,
   ) {
+    await this.sessionService.ensureSessionAccess(sessionId, req.userId);
     await this.memoryService.checkAndExtractMemories(sessionId, req.userId);
     const memories = await this.memoryService.getUserMemories(req.userId);
     return { success: true, memories, count: memories.length };
@@ -187,7 +190,11 @@ export class MemoryController {
    * 获取指定会话的摘要信息
    */
   @Get('sessions/:sessionId/summary')
-  async getSessionSummary(@Param('sessionId') sessionId: string) {
+  async getSessionSummary(
+    @Param('sessionId') sessionId: string,
+    @Req() req: any,
+  ) {
+    await this.sessionService.ensureSessionAccess(sessionId, req.userId);
     const summary = await this.summaryService.getSessionSummary(sessionId);
     return summary || { sessionId, summaryContent: '', coveredMessageCount: 0 };
   }
@@ -197,7 +204,12 @@ export class MemoryController {
    * 手动触发生成或更新指定会话的摘要
    */
   @Post('sessions/:sessionId/summary')
-  async generateSessionSummary(@Param('sessionId') sessionId: string) {
+  async generateSessionSummary(
+    @Param('sessionId') sessionId: string,
+    @Req() req: any,
+  ) {
+    // 归属校验放在 try 之外：越权必须返回 403，不能被下面的通用兜底转成 200
+    await this.sessionService.ensureSessionAccess(sessionId, req.userId);
     try {
       await this.summaryService.checkAndUpdateSummary(sessionId);
       const summary = await this.summaryService.getSessionSummary(sessionId);

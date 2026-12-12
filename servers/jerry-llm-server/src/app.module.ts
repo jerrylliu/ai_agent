@@ -18,6 +18,7 @@ import { SpeechController } from './controllers/speech.controller.js';
 import { AiWritingController } from './controllers/ai-writing.controller.js';
 import { FeishuEventController } from './controllers/feishu-event.controller.js';
 import { MetricsController } from './controllers/metrics.controller.js';
+import { AgentUsageController } from './controllers/agent-usage.controller.js';
 import { KgGraphController } from './controllers/kg-graph.controller.js';
 import { KgGraphService } from './services/kg-graph.service.js';
 import { DiskInsightController } from './controllers/disk-insight.controller.js';
@@ -26,7 +27,7 @@ import { DiskInsightService } from './services/disk-insight.service.js';
 import { SpeechService } from './services/speech.service.js';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Repository } from 'typeorm';
+import { Repository, DataSource } from 'typeorm';
 import { ChatHistory } from './entities/chat-history.entity.js';
 import { Session } from './entities/session.entity.js';
 import { User } from './entities/user.entity.js';
@@ -40,12 +41,15 @@ import { KnowledgeSource } from './entities/knowledge-source.entity.js';
 import { KnowledgeSourceSyncLog } from './entities/knowledge-source-sync-log.entity.js';
 import { KnowledgeSourcePage } from './entities/knowledge-source-page.entity.js';
 import { LlmUsage } from './entities/llm-usage.entity.js';
+import { AgentUsageLedger } from './entities/agent-usage-ledger.entity.js';
 import { MessageFeedback } from './entities/message-feedback.entity.js';
 import { AutoEvaluation } from './entities/auto-evaluation.entity.js';
 import { SearchFeedback } from './entities/search-feedback.entity.js';
 import { ToolUsage } from './entities/tool-usage.entity.js';
 import { GeneratedDocument } from './entities/generated-document.entity.js';
 import { DiskReportTask } from './entities/disk-report-task.entity.js';
+import { SessionTurnJob } from './entities/session-turn-job.entity.js';
+import { initSessionJobRepository } from './fundamentals/turn/session-job-store.js';
 import { FeishuChatSession } from './entities/feishu-chat-session.entity.js';
 import { ImageDescription } from './entities/image-description.entity.js';
 import { KgEntity } from './entities/kg-entity.entity.js';
@@ -68,6 +72,7 @@ import { MemoryService } from './services/memory.service.js';
 import { DiskReportDeliveryService } from './services/disk-report-delivery.service.js';
 import { DiskReportDeliverySchedulerService } from './services/disk-report-delivery.scheduler.js';
 import { UsageService } from './services/usage.service.js';
+import { AgentUsageLedgerService } from './services/agent-usage-ledger.service.js';
 import { EvaluationService } from './services/evaluation.service.js';
 import { ToolUsageService } from './services/tool-usage.service.js';
 import { GeneratedDocumentService } from './services/generated-document.service.js';
@@ -84,6 +89,8 @@ import {
 import { initDocumentTools } from './fundamentals/tools/document-ops.js';
 import { initKnowledgeSourceTools } from './fundamentals/tools/knowledge-source-ops.js';
 import { initEvaluationOps } from './fundamentals/tools/evaluation-ops.js';
+import { setDocQaDataSource } from './fundamentals/doc-qa/index.js';
+import { setKbOpsDataSource, setKbOpsFixerServices } from './fundamentals/kb-ops/index.js';
 import { initFavoriteOps } from './fundamentals/tools/favorite-ops.js';
 import { initGenerateDocumentTool } from './fundamentals/tools/generate-document.js';
 import { config } from './fundamentals/config.js';
@@ -121,6 +128,7 @@ import { initFeishuChatSessionRepository } from './fundamentals/feishu/feishu-ch
         KnowledgeSourceSyncLog,
         KnowledgeSourcePage,
         LlmUsage,
+        AgentUsageLedger,
         MessageFeedback,
         AutoEvaluation,
         SearchFeedback,
@@ -135,6 +143,8 @@ import { initFeishuChatSessionRepository } from './fundamentals/feishu/feishu-ch
         TableRule,
         // 磁盘报告交付任务（扫描摘要上报 → 报告/PDF/发送）
         DiskReportTask,
+        // 会话回合作业（重试/继续/取消 等动作的持久化载体）
+        SessionTurnJob,
       ],
       // 不在 NestJS 启动时加载 migrations：
       // 1. NestJS 运行在 ESM 模式，TypeORM 同步 require 加载 ESM 迁移文件会崩
@@ -158,6 +168,7 @@ import { initFeishuChatSessionRepository } from './fundamentals/feishu/feishu-ch
       KnowledgeSourceSyncLog,
       KnowledgeSourcePage,
       LlmUsage,
+      AgentUsageLedger,
       MessageFeedback,
       AutoEvaluation,
       SearchFeedback,
@@ -170,6 +181,7 @@ import { initFeishuChatSessionRepository } from './fundamentals/feishu/feishu-ch
       KgExtractOp,
       TableRule,
       DiskReportTask,
+      SessionTurnJob,
       // 交付任务解析"账号注册邮箱"兜底收件人需要 User 仓库
       //（注意：必须加在 forFeature 里注册 Repository，entities 数组只是建表清单）
       User,
@@ -192,6 +204,8 @@ import { initFeishuChatSessionRepository } from './fundamentals/feishu/feishu-ch
     AiWritingController,
     FeishuEventController,
     MetricsController,
+    // 成本台账：按 Agent 分账查询（P0-4）
+    AgentUsageController,
     // KG 图谱只读查询（档位3 可视化面板数据源，直查库不依赖 KG 开关）
     KgGraphController,
     // 表格规则器（功能 5：规则 CRUD + 检查/修复 + AI 提议）
@@ -209,6 +223,7 @@ import { initFeishuChatSessionRepository } from './fundamentals/feishu/feishu-ch
     SummaryService,
     MemoryService,
     UsageService,
+    AgentUsageLedgerService,
     EvaluationService,
     DocumentService,
     // 磁盘空间 AI 洞察（LLM 解释与缓存）
@@ -250,12 +265,27 @@ export class AppModule implements OnModuleInit {
     private readonly evaluationService: EvaluationService,
     private readonly generatedDocumentService: GeneratedDocumentService,
     private readonly appService: AppService,
+    private readonly dataSource: DataSource,
     @InjectRepository(FeishuChatSession)
     private readonly feishuChatSessionRepository: Repository<FeishuChatSession>,
+    @InjectRepository(SessionTurnJob)
+    private readonly sessionTurnJobRepository: Repository<SessionTurnJob>,
   ) {}
 
   onModuleInit() {
     initFeishuChatSessionRepository(this.feishuChatSessionRepository);
+    // 注入会话作业仓库：TurnAction（重试/继续/取消）的执行层是函数式的 prompt.ts
+    initSessionJobRepository(this.sessionTurnJobRepository);
+
+    // 注入 Nest 管理的 DataSource 到质检 Agent（复用连接池，避免双池）
+    setDocQaDataSource(this.dataSource);
+    // 注入 DataSource 与修复服务到知识库运维 Agent（第⑧项，同上复用连接池）
+    setKbOpsDataSource(this.dataSource);
+    setKbOpsFixerServices({
+      syncSource: (sourceId: number) => this.knowledgeSourceService.syncSource(sourceId),
+      resetSyncStatus: (sourceId: number) => this.knowledgeSourceService.resetSyncStatus(sourceId),
+      enqueueFullReindex: () => this.documentService.enqueueFullReindex(),
+    });
 
     initManageSession(this.sessionService);
     // 注入工具调用指标持久化回调
@@ -307,7 +337,7 @@ export class AppModule implements OnModuleInit {
     //   1. 调用前：加载该 sessionId 的历史消息，喂给 Agent（让多轮对话工作）
     //   2. 调用前：把当前用户消息存进 chat_history（保持与 Web 端数据结构一致）
     //   3. 流式结束后：由 setFeishuAssistantPersister 把 assistant 内容存进 chat_history
-    setFeishuPromptInvoker(async ({ message, sessionId, res, isCancelled }) => {
+    setFeishuPromptInvoker(async ({ message, sessionId, res, isCancelled, messageId }) => {
       // 飞书入站聊天默认归到 default 用户，这样未登录 Web 端能直接看到；
       // 如果要在登录态账号里看，请配置 NOTIFY_FEISHU_CHAT_USER_ID=users 表里的 id。
       const chatOwnerUserId = config.notify.feishuChatUserId || 'default';
@@ -335,6 +365,12 @@ export class AppModule implements OnModuleInit {
         chatOwnerUserId,
         undefined,
         'feishu',
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        // 飞书事件重投时用同一 messageId 幂等去重；无 messageId 时保持旧行为
+        messageId ? `${messageId}:user` : undefined,
       );
       logger.info('飞书聊天：user 消息已落库', {
         module: 'AppModule',
@@ -356,7 +392,7 @@ export class AppModule implements OnModuleInit {
     });
 
     // 注入 assistant 历史持久化器（流式结束后由 processIncomingMessage 调）
-    setFeishuAssistantPersister(async ({ sessionId, content }) => {
+    setFeishuAssistantPersister(async ({ sessionId, content, messageKey }) => {
       const chatOwnerUserId = config.notify.feishuChatUserId || 'default';
       await this.sessionService.saveChatHistory(
         sessionId,
@@ -365,6 +401,11 @@ export class AppModule implements OnModuleInit {
         chatOwnerUserId,
         undefined,
         'feishu',
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        messageKey,
       );
       logger.info('飞书聊天：assistant 消息已落库', {
         module: 'AppModule',

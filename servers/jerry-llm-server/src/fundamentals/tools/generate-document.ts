@@ -17,6 +17,7 @@
 
 import { z } from 'zod';
 import { logger } from '../logger';
+import { buildDocumentAccessUrls } from '../document-access-token.js';
 import {
   markdownToHtml,
   markdownToPdf,
@@ -151,7 +152,7 @@ export interface GenerateDocumentIntent {
 
 export const generateDocumentSchema = buildToolJsonSchema(
   'generate_document',
-  '把 Markdown 内容生成为 PDF / Word(docx) / HTML / Markdown(md) / Excel(xlsx) 文件，返回 fileUrl 字段（内部协议引用）。当用户要求"生成 PDF/Word/HTML/Markdown/Excel 表格/数据报表"等场景时使用。调用时只需要 title + format：请把文档正文完整写在你的回复正文里，系统会自动取用本轮回复正文生成文件并展示文件卡片。【Excel 专用】format 选 xlsx 时，正文必须按 sheet 结构化文本编写：每个工作表以"Sheet: 工作表名"标题行开头，随后每行一条 CSV 数据（第一行为表头），多个工作表之间用空行分隔，不要写普通叙述性 Markdown。返回的 fileUrl 可直接填入 send_notification.attachments[].url 作为邮件附件发送。',
+  '【产出可下载文件，不写入知识库】把 Markdown 内容生成为 PDF / Word(docx) / HTML / Markdown(md) / Excel(xlsx) 文件，返回 fileUrl 字段（内部协议引用）。当用户要求"生成/导出/下载 PDF、Word、HTML、Markdown、Excel 表格、数据报表"等场景时使用。调用时只需要 title + format：请把文档正文完整写在你的回复正文里，系统会自动取用本轮回复正文生成文件并展示文件卡片。【Excel 专用】format 选 xlsx 时，正文必须按 sheet 结构化文本编写：每个工作表以"Sheet: 工作表名"标题行开头，随后每行一条 CSV 数据（第一行为表头），多个工作表之间用空行分隔，不要写普通叙述性 Markdown。返回的 fileUrl 可直接填入 send_notification.attachments[].url 作为邮件附件发送。与 create_document 的区别：本工具交给用户一个可下载文件；若用户要把内容"保存进知识库/以后可检索"，请用 create_document。',
   generateDocumentParamsSchema,
 );
 
@@ -255,9 +256,13 @@ export async function persistDocument(params: {
     });
 
     const fileUrl = `${DOCUMENT_URL_PREFIX}${saved.key}`;
-    // 注意：downloadUrl/previewUrl 用相对路径，前端拼接 baseUrl，避免跨环境配置错误
-    const downloadUrl = `/chat/documents/download/${saved.key}`;
-    const previewUrl = `/chat/documents/preview/${saved.key}`;
+    // 注意：downloadUrl/previewUrl 用相对路径，前端拼接 baseUrl，避免跨环境配置错误；
+    // 必须带访问令牌（绑定 key + 归属 userId），裸 key 不再构成访问凭证。
+    // 归属口径与 save() 内部一致：未传 userId 时落库为 'default'。
+    const { downloadUrl, previewUrl } = buildDocumentAccessUrls(
+      saved.key,
+      userId || 'default',
+    );
 
     logger.info('FC工具 [generate_document] 生成成功', {
       module: 'Tool:GenerateDocument',
@@ -291,7 +296,7 @@ export async function persistDocument(params: {
     });
     return {
       success: false,
-      message: `生成${format}文档失败：${error?.message || String(error)}`,
+      message: describeGenerateError(format, error),
     };
   }
 }
@@ -332,6 +337,26 @@ function looksLikeRawSearchToolOutput(body: string): boolean {
   });
   if (!looksLikeSearchRecords) return false;
   return 'query' in obj || 'engine' in obj || 'total' in obj;
+}
+
+/**
+ * 把底层异常翻译成用户可理解、可操作的失败原因。
+ *
+ * PDF 走 Puppeteer 渲染，属于环境依赖：服务器未安装 Chrome/Chromium 时
+ * 底层抛出的错误（spawn ENOENT / Could not find browser 等）对用户毫无意义。
+ * 这里统一识别并给出"改用 docx/html 或安装浏览器"的可执行建议，
+ * 让 document_failed 回执真正可诊断，而不是一句笼统的"生成失败"。
+ */
+function describeGenerateError(format: string, error: unknown): string {
+  const raw = (error as { message?: string })?.message || String(error);
+  const isBrowserIssue =
+    /puppeteer|chromium|chrome|browser|executablePath|spawn|ENOENT|Could not find/i.test(
+      raw,
+    );
+  if (format === 'pdf' && isBrowserIssue) {
+    return `生成pdf文档失败：PDF 渲染依赖的浏览器不可用（${raw}）。请安装 Chrome/Chromium 后重试，或改用 docx/html 格式。`;
+  }
+  return `生成${format}文档失败：${raw}`;
 }
 
 export async function executeGenerateDocument(

@@ -103,7 +103,7 @@ export async function multiHopSearch(
     vectorQueryText?: string;
   },
 ): Promise<MultiHopResult> {
-  const maxHops = options?.maxHops ?? 2;
+  const maxHops = options?.maxHops ?? config.retrievalMaxHops;
   const enabled = options?.enabled ?? true;
   const modelId = options?.modelId ?? 'deepseek:deepseek-v4-flash';
   const timeout = options?.timeout ?? 8000;

@@ -5,6 +5,7 @@ import android.os.Bundle
 import android.util.Log
 import android.view.View
 import android.view.ViewGroup
+import android.view.WindowManager
 import android.webkit.WebView
 import androidx.activity.enableEdgeToEdge
 import androidx.core.view.ViewCompat
@@ -30,6 +31,15 @@ class MainActivity : TauriActivity() {
       // Web 层所有布局统一用 var(--safe-*) 避让，一处注入全站生效。
       enableEdgeToEdge()
       WindowCompat.setDecorFitsSystemWindows(window, false)
+      // 【键盘避让单机制化（根因修复）】R+ 路径关闭 adjustResize 的窗口收缩。
+      // adjustResize 是否收缩窗口取决于厂商 ROM（同为 edge-to-edge，实测小米收缩、荣耀不收缩），
+      // 而 insets 桥始终注入键盘高度 --safe-keyboard——两种机制叠加时输入框被双重补偿，
+      // 悬空在键盘上方一个键盘高处（issue：小米点击输入框后输入框飞到屏幕中部）。
+      // 与其在 Web 层猜测「窗口到底缩没缩」做仲裁，不如从源头只保留一条补偿链路：
+      // ADJUST_NOTHING 保证窗口永不因键盘收缩（所有机型行为一致、分屏/自由窗口也正确），
+      // 键盘避让 100% 由 insets 桥承担（实时查询 + sanitize 闸门 + onResume/onWindowFocusChanged 自愈）。
+      // Android 10- 路径不受影响，仍走 manifest 的 adjustResize 传统窗口收缩。
+      window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_NOTHING)
       ViewCompat.setOnApplyWindowInsetsListener(window.decorView) { _, insets ->
         // 具体数值统一由 applyToWeb() 实时查询，监听器只负责触发注入
         applyToWeb()
@@ -107,6 +117,9 @@ class MainActivity : TauriActivity() {
         // 左右 insets：平板横屏时导航栏在侧边，右侧模型面板/左侧抽屉会被压住
         lastLeft = sanitize((bars.left / density).toInt(), screenWDp, "left")
         lastRight = sanitize((bars.right / density).toInt(), screenWDp, "right")
+        // 【单机制下的键盘注入】R+ 已关闭 adjustResize（见 onCreate 注释），
+        // 这里注入的键盘高度是 Web 层唯一的键盘避让来源；键值实时查询，
+        // 厂商 ROM 丢事件时由 onResume / onWindowFocusChanged 自愈路径兜底
         lastKeyboard = sanitize(
           maxOf(0, ((ime.bottom - bars.bottom) / density).toInt()),
           screenHDp,

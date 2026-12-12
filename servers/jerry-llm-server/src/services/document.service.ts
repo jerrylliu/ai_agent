@@ -33,6 +33,8 @@ import {
 import { ImageDescription } from '../entities/image-description.entity.js';
 import { TableRule } from '../entities/table-rule.entity.js';
 import { logger } from '../fundamentals/logger';
+import { config as appConfig } from '../fundamentals/config';
+import { runDocQaAgent } from '../fundamentals/doc-qa/index';
 import { publishDocumentChangedEvent } from '../fundamentals/chat-event-bus';
 import {
   saveVersionFile,
@@ -53,7 +55,7 @@ import {
 import {
   addDocuments,
   addImageChunks,
-  addDocSummaryChunk,
+  addDocTreeNodes,
   removeDocumentVersion,
   updateVersionVectorStatus,
   reindexVersion,
@@ -168,9 +170,18 @@ export interface ReindexProgress {
  * 现在会产出对应 Tiptap 节点（此前表格变竖线文本、图片变普通文字）。
  * 实现集中在 fundamentals/markdown-to-tiptap.ts（与 upload.controller 共享，
  * 纯函数便于测试）；图片节点 type:'image' 由客户端自定义 ImageNode 扩展渲染。
+ *
+ * 审查修正：转换器触发顶层节点上限截断时必须写告警日志（携带 documentId），
+ * 不再静默丢弃——此前长文档编辑器内容不完整且无任何日志痕迹。
  */
-function textToTiptapJson(text: string): unknown {
-  return markdownToTiptapJson(text);
+function textToTiptapJson(text: string, documentId?: number): unknown {
+  return markdownToTiptapJson(text, (dropped) => {
+    logger.warn('文档内容超出编辑器转换上限，尾部内容被截断', {
+      module: 'DocumentService',
+      documentId,
+      droppedBlocks: dropped,
+    });
+  });
 }
 
 @Injectable()
@@ -362,7 +373,7 @@ export class DocumentService implements OnApplicationBootstrap {
       if (parsedText) {
         // 转换器对空内容返回 null：存库保持 null 而非字面量 "null"
         //（读回端 JSON.parse("null") 虽有兜底，但存库形态应干净）
-        const contentJson = textToTiptapJson(parsedText);
+        const contentJson = textToTiptapJson(parsedText, document.id);
         document.contentJson = contentJson ? JSON.stringify(contentJson) : null;
         document.contentText = parsedText;
         // 内容级去重键：所有 contentText 写入点都必须同步重算
@@ -815,18 +826,17 @@ export class DocumentService implements OnApplicationBootstrap {
         metadata,
       );
 
-      // ==================== Doc Tree v1：文档级摘要节点 ====================
-      // 正文入库成功后追加 1 个 chunk_role='summary' 的摘要块（开关关闭时内部直接跳过）。
-      // 摘要失败只记日志、绝不阻断发布主流程（addDocSummaryChunk 内部永不抛出，此处再兜一层）
-      let summaryAdded = false;
+      // ==================== Doc Tree：文档级摘要 + H2/H3 章节摘要节点 ====================
+      // 正文入库成功后追加摘要节点（两个子步骤各自内部判断开关，关闭时直接跳过）。
+      // 失败只记日志、绝不阻断发布主流程（addDocTreeNodes 内部永不抛出，此处再兜一层）
+      let treeResult: { summary: boolean; sections: number } = {
+        summary: false,
+        sections: 0,
+      };
       try {
-        summaryAdded = await addDocSummaryChunk(
-          metadata,
-          doc.title,
-          textContent,
-        );
+        treeResult = await addDocTreeNodes(metadata, doc.title, textContent);
       } catch (summaryErr) {
-        logger.warn('文档摘要节点入库异常（不影响发布主流程）', {
+        logger.warn('Doc Tree 摘要节点入库异常（不影响发布主流程）', {
           module: 'DocumentService',
           versionId,
           documentId: version.documentId,
@@ -865,9 +875,28 @@ export class DocumentService implements OnApplicationBootstrap {
         documentId: version.documentId,
         chunkCount,
         imageChunkCount,
-        summaryAdded,
+        summaryAdded: treeResult.summary,
+        sectionSummariesAdded: treeResult.sections,
         isRepublish,
       });
+
+      // ==================== 入库质检 hook（方案第⑦项） ====================
+      // 发布成功后 fire-and-forget 质检（开关关闭时零开销）：
+      // 失败只记日志，绝不影响已完成的发布；质检报告经 UsageData/日志留存，
+      // 质检为建议性输出，不回滚发布（与注入扫描的"阻断"语义区分）。
+      if (appConfig.docQaAgentEnabled) {
+        void runDocQaAgent({
+          documentId: version.documentId,
+          trigger: `publish_hook:version=${versionId}`,
+          userId: operator,
+        }).catch((qaErr: unknown) => {
+          logger.warn('入库质检 hook 执行失败（不影响发布结果）', {
+            module: 'DocumentService',
+            documentId: version.documentId,
+            error: qaErr instanceof Error ? qaErr.message : String(qaErr),
+          });
+        });
+      }
 
       const result = await this.versionRepo.findOne({
         where: { id: versionId },
@@ -1529,11 +1558,24 @@ export class DocumentService implements OnApplicationBootstrap {
             config.serverBaseUrl,
           );
           let contentJson: unknown;
+          // 回调里不能直接用 document（let 可空变量，TS 无法收窄）——进入前捕获 id
+          const docIdForLog = document.id;
           if (parsed.html) {
-            contentJson = htmlToTiptapJson(parsed.html, {
-              images: parsedImages,
-              saveAsset: assetSaver,
-            });
+            contentJson = htmlToTiptapJson(
+              parsed.html,
+              {
+                images: parsedImages,
+                saveAsset: assetSaver,
+              },
+              (dropped) => {
+                logger.warn('文档内容超出编辑器转换上限，尾部内容被截断', {
+                  module: 'DocumentService',
+                  documentId: docIdForLog,
+                  droppedBlocks: dropped,
+                  path: 'word-html',
+                });
+              },
+            );
             logger.info('Word 结构化 HTML 直转完成', {
               module: 'DocumentService',
               documentId: document.id,
@@ -1557,7 +1599,7 @@ export class DocumentService implements OnApplicationBootstrap {
             // 不截断：存储全文供向量库分块索引
             // 向量库的 addDocuments 会用 RecursiveCharacterTextSplitter 自动分块
             // 截断会导致 RAG 检索丢失后半部分内容
-            contentJson = textToTiptapJson(subst.markdown);
+            contentJson = textToTiptapJson(subst.markdown, document.id);
           }
 
           document.contentJson = contentJson
@@ -2243,22 +2285,7 @@ export class DocumentService implements OnApplicationBootstrap {
       // markdown——保留标题层级，withToc 静态目录才有真实条目；无 contentJson
       // 的旧文档回退 contentText 原路径（按段落拼接，无标题结构）。
       // docx 与 pdf 两个出口共用同一份 markdown（同源内容、统一模板风格）
-      let markdown: string | null = null;
-      if (document?.contentJson) {
-        try {
-          const parsedJson = JSON.parse(document.contentJson);
-          markdown = tiptapToMarkdown(parsedJson);
-        } catch (err: any) {
-          logger.warn(
-            `导出 ${format}：contentJson 解析失败，回退 contentText`,
-            {
-              module: 'DocumentService',
-              versionId,
-              error: err.message,
-            },
-          );
-        }
-      }
+      let markdown = this.contentJsonToMarkdown(document);
       if (!markdown) {
         markdown = text
           .split('\n')
@@ -2289,12 +2316,70 @@ export class DocumentService implements OnApplicationBootstrap {
       };
     }
 
-    // md / txt：直接返回文本
+    // md：返回与原文件同源的 markdown（与网页预览共用 contentJson 单一真源）。
+    // 之所以不再直接返回版本文本：版本文本是编辑器 extractText 的产物（已丢失
+    // 标题层级/表格/代码块），而预览走 contentJson 渲染，两者会不一致。
+    // 历史版本例外：contentJson 是**文档当前内容**，只对"导出最新版"成立；
+    // 导出历史版本必须返回该版本自己的文本（DocumentManager 按版本导出场景），
+    // 否则 v1 会拿到 v3 的内容。
+    if (format === 'md') {
+      const isLatest = await this.isLatestVersion(version);
+      const markdown =
+        (isLatest ? this.contentJsonToMarkdown(document, versionId) : null) ??
+        text;
+      return {
+        buffer: Buffer.from(markdown, 'utf-8'),
+        fileName: `${baseName}.md`,
+        mimeType: 'text/markdown',
+      };
+    }
+
+    // txt：直接返回文本
     return {
       buffer: Buffer.from(text, 'utf-8'),
       fileName: `${baseName}.${format}`,
-      mimeType: format === 'md' ? 'text/markdown' : 'text/plain',
+      mimeType: 'text/plain',
     };
+  }
+
+  /**
+   * contentJson → markdown（导出/预览共用的单一真源）。
+   *
+   * 为什么需要：md 文档的预览与导出必须"一模一样"，唯一可靠的做法是两端
+   * 都从 document.contentJson 反序列化出同一份 markdown，而不是各自读
+   * 版本文本（版本文本是编辑器 extractText 产物，标题/表格/代码块结构已丢）。
+   *
+   * @param document 文档实体（contentJson 可能为空：旧文档）
+   * @param versionId 仅用于日志定位
+   * @returns markdown 文本；无 contentJson 或解析失败返回 null（调用方回退）
+   */
+  private contentJsonToMarkdown(
+    document: Document | null,
+    versionId?: number,
+  ): string | null {
+    if (!document?.contentJson) return null;
+    try {
+      return tiptapToMarkdown(JSON.parse(document.contentJson));
+    } catch (err: any) {
+      logger.warn('导出：contentJson 解析失败，回退 contentText', {
+        module: 'DocumentService',
+        versionId,
+        error: err.message,
+      });
+      return null;
+    }
+  }
+
+  /**
+   * 该版本是否为文档当前最新版本（md 导出是否可用 contentJson 的判据）。
+   * contentJson 只反映"当前内容"，历史版本导出不得使用。
+   */
+  private async isLatestVersion(version: DocumentVersion): Promise<boolean> {
+    const latest = await this.versionRepo.findOne({
+      where: { documentId: version.documentId },
+      order: { versionNumber: 'DESC' },
+    });
+    return latest?.id === version.id;
   }
 
   // ==================== 批量操作 ====================

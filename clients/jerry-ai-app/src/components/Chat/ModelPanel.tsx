@@ -330,15 +330,14 @@ const ModelPanel: React.FC<ModelPanelProps> = ({
   return (
     <>
       {/* 右缘窄轨触发器：右缘 12px 边距的悬浮小卡片，鼠标靠近右缘出现、离开收起。
-          根容器 pointer-events-none：收起后不拦截聊天区右缘点击；
-          热区与触发器自身 pointer-events-auto 恢复命中。
-          relative z-50：压过展开面板（z-40），面板展开时仍可点击收起 */}
+          根容器 pointer-events-none：不拦截聊天区右缘点击；
+          触发器自身 pointer-events-auto 恢复命中。
+          relative z-50：压过展开面板（z-40），面板展开时仍可点击收起。
+          注意：唤出检测完全依赖上方 window mousemove 监听（EDGE_HOTSPOT 同为 16px），
+          不能用全高热区 div 实现——那会覆盖聊天区滚动条（thumb 轨道恰在右缘 6~17px），
+          pointer-events-auto 吞掉 mousedown 后滚动条无法拖动（2026-12-12 用户实测），
+          滚轮落在右缘 16px 内也会因祖先链无可滚动容器而失效 */}
       <div className="absolute inset-y-0 right-0 z-50 w-[68px] pointer-events-none">
-        {/* 右缘热区：鼠标靠近窗口右边缘时唤出触发器 */}
-        <div
-          className="absolute inset-y-0 right-0 w-4 pointer-events-auto"
-          onMouseEnter={() => setRailVisible(true)}
-        />
         {/* 收起时向右滑出窗口（130% 略超出确保阴影也不可见） */}
         <div
           className={`absolute right-3 top-1/2 -translate-y-1/2 pointer-events-auto transition-transform duration-300 ease-out ${

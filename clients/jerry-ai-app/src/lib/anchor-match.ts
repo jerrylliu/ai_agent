@@ -17,6 +17,22 @@
  */
 export const ANCHOR_MATCH_LENGTHS = [60, 40, 25];
 
+/**
+ * 滑窗回退参数：前缀阶梯全部失配后，用 40 字窗口按步长 20 滑过锚点全文重试。
+ *
+ * 为什么需要滑窗（前缀阶梯救不了的两类真实场景）：
+ *   1. 锚点前缀跨块：引用片段（检索 chunk）常从标题/短段落附近开始，
+ *      其前 60/40/25 字的连续串在编辑器里横跨两个文本块（标题一块、正文一块），
+ *      `block.includes(prefix)` 逐块查永远失配——差异不在"锚点尾部"而在"分块边界"，
+ *      缩短前缀无济于事（25 字仍可能跨块）。
+ *   2. 锚点头部脏字符：chunk 文本带入库管线特有的开头（页码残留、编号符号），
+ *      编辑器渲染文本没有这些字符——首字符起就不同，任何长度的前缀都必失配，
+ *      但锚点中后段的窗口仍能整段落在某个块内命中。
+ * 滑窗命中定位到的是"锚点中部某段"所在的块，与首块命中定位效果一致（同一段落附近）。
+ */
+export const ANCHOR_WINDOW_LENGTH = 40;
+export const ANCHOR_WINDOW_STEP = 20;
+
 /** 未命中的返回值 */
 export const ANCHOR_NOT_FOUND = -1;
 
@@ -40,17 +56,33 @@ export function findAnchorBlockIndex(blockTexts: string[], anchor: string): numb
   const fullTarget = normalizeAnchorText(anchor);
   if (!fullTarget) return ANCHOR_NOT_FOUND;
 
-  // 阶梯去重：锚点归一化后可能不足 60 字，此时多档会退化为同一长度，
-  // 去重可避免对同一匹配串重复扫描全部文本块
-  const lengths = [
+  // 已尝试过的匹配串集合：前缀阶梯与滑窗可能产出相同串（如首窗 = 40 字前缀），
+  // 去重避免对同一匹配串重复扫描全部文本块
+  const tried = new Set<string>();
+
+  // ---- 第一档：前缀阶梯（锚点开头连续串，长→短） ----
+  const prefixLengths = [
     ...new Set(ANCHOR_MATCH_LENGTHS.map((len) => Math.min(len, fullTarget.length))),
   ];
-
-  for (const len of lengths) {
+  for (const len of prefixLengths) {
     const target = fullTarget.slice(0, len);
+    tried.add(target);
     const index = blockTexts.findIndex((text) => text.includes(target));
     // 长档命中即返回，保证定位到的是最精确的匹配
     if (index >= 0) return index;
+  }
+
+  // ---- 第二档：滑窗回退（40 字窗口步进 20，滑过锚点全文） ----
+  // 仅当锚点比窗口长时才有增量价值（更短时第一档已试过全文前缀，滑窗只会重复）
+  if (fullTarget.length > ANCHOR_WINDOW_LENGTH) {
+    for (let start = 0; start + ANCHOR_WINDOW_LENGTH <= fullTarget.length; start += ANCHOR_WINDOW_STEP) {
+      const window = fullTarget.slice(start, start + ANCHOR_WINDOW_LENGTH);
+      if (tried.has(window)) continue;
+      tried.add(window);
+      const index = blockTexts.findIndex((text) => text.includes(window));
+      // 取首个命中窗（锚点中最早出现、且能整段落在块内的片段）
+      if (index >= 0) return index;
+    }
   }
 
   return ANCHOR_NOT_FOUND;

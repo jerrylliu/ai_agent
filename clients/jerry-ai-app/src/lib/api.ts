@@ -1,7 +1,7 @@
 // API 端点常量导入
 import { API_ENDPOINTS, API_BASE_URL } from './constants';
 import { Session, Message } from '../types/session';
-import type { CitationItem } from '../types/session';
+import type { CitationItem, DeliveryReceipt } from '../types/session';
 import type { AppVersionInfo } from '../types/update';
 import type {
   DiskChatRequest,
@@ -23,6 +23,12 @@ import {
   type DiskActionCardEvent,
   type DocumentFailedEvent,
   type WorkflowEvent,
+  type ResearchPlanEvent,
+  type AgentNodeEvent,
+  type AgentStatusEvent,
+  type OrchestrationPlanEvent,
+  type OrchestrationSnapshot,
+  type ResearchEvidenceEvent,
 } from './sse-parser';
 
 // 重新导出 SSE 类型，供其他模块使用
@@ -32,6 +38,12 @@ export type {
   DiskActionCardEvent,
   DocumentFailedEvent,
   WorkflowEvent,
+  ResearchPlanEvent,
+  AgentNodeEvent,
+  AgentStatusEvent,
+  OrchestrationPlanEvent,
+  OrchestrationSnapshot,
+  ResearchEvidenceEvent,
 } from './sse-parser';
 
 // 类型定义
@@ -50,6 +62,12 @@ export interface ChatHistoryItem {
   documentFailures?: unknown[];
   /** 助手消息的磁盘分析入口卡片（随消息持久化，刷新会话后不丢失） */
   diskActions?: unknown[];
+  /**
+   * 消息幂等键（≤64 字符）：同一条逻辑消息在重试 / 多副本下复用同一值，
+   * 服务端以 (sessionId, messageKey) 唯一索引兜底，只落一行。
+   * 用户消息用其消息 id；不传时服务端走旧的"查最后一条"兼容逻辑。
+   */
+  clientMessageId?: string;
 }
 
 export interface ChatHistoryRecord extends ChatHistoryItem {
@@ -98,6 +116,12 @@ async function handleResponse<T>(response: Response): Promise<T> {
       status: number;
     };
     error.status = response.status;
+    // 匿名身份失效（服务端密钥轮换 / token 过期）：清除本地并异步补发，
+    // 使用户下一次操作自动恢复，而不是持续 401
+    if (response.status === 401 && localStorage.getItem(ANON_TOKEN_KEY)) {
+      localStorage.removeItem(ANON_TOKEN_KEY);
+      void ensureAnonymousIdentity();
+    }
     throw error;
   }
   return response.json() as Promise<T>;
@@ -106,20 +130,148 @@ async function handleResponse<T>(response: Response): Promise<T> {
 // ==================== 认证相关辅助函数 ====================
 
 const TOKEN_KEY = 'miaoma_auth_token';
+/**
+ * 匿名身份 token 的本地存储键（服务端签发、不可伪造）。
+ * 登录态存在时优先使用登录 token，匿名 token 仅作为未登录身份。
+ */
+const ANON_TOKEN_KEY = 'miaoma_anon_token';
+
+/**
+ * 获取身份请求头（不含 Content-Type）
+ *
+ * multipart/form-data 请求专用：Content-Type 的 boundary 必须由浏览器自动生成，
+ * 手动设置 application/json 反而会让后端解析不了文件。
+ */
+function getIdentityHeaders(): Record<string, string> {
+  const headers: Record<string, string> = {};
+  const token = localStorage.getItem(TOKEN_KEY);
+  if (token) {
+    headers['Authorization'] = `Bearer ${token}`;
+  } else {
+    // 未登录：携带服务端签发的匿名身份（验签后作为独立 userId），
+    // 避免所有匿名用户共享 default 导致数据互相可见
+    const anonToken = localStorage.getItem(ANON_TOKEN_KEY);
+    if (anonToken) {
+      headers['X-Anon-Token'] = anonToken;
+    }
+  }
+  return headers;
+}
 
 /**
  * 获取认证请求头
  * 如果本地存储中有 token，自动添加 Authorization header
  */
 function getAuthHeaders(): Record<string, string> {
-  const headers: Record<string, string> = {
+  return {
     'Content-Type': 'application/json',
+    ...getIdentityHeaders(),
   };
-  const token = localStorage.getItem(TOKEN_KEY);
-  if (token) {
-    headers['Authorization'] = `Bearer ${token}`;
+}
+
+/**
+ * 统一 HTTP 请求入口（前端所有 API 请求必须走这里）
+ *
+ * 为什么需要：后端有多个控制器挂了 OptionalAuthGuard（documents / chat /
+ * memory / api-kg / api-disk / embedding / ai / table-rule / speech 等），
+ * 任何一处漏带身份头都会得到 401「缺少有效身份凭证」。此前每个 API 函数
+ * 各自拼 header，已多次出现表单上传漏带、新接口忘记带的问题。这里统一注入，
+ * 从根上保证新增接口不会再犯。
+ *
+ * 规则：
+ *   - 同源 API 请求自动注入身份头（登录 Authorization 优先，否则匿名 X-Anon-Token）；
+ *   - 外部 URL 不注入，避免把凭证发给第三方；
+ *   - FormData / Blob / URLSearchParams 不设置 Content-Type，让浏览器生成 boundary；
+ *   - 其余带 body 的请求默认 application/json；调用方显式设置的 header 优先。
+ */
+function apiFetch(input: string, init: RequestInit = {}): Promise<Response> {
+  const headers = normalizeHeaders(init.headers);
+  const isExternal =
+    /^https?:\/\//i.test(input) && !input.startsWith(API_BASE_URL);
+
+  if (!isExternal) {
+    for (const [key, value] of Object.entries(getIdentityHeaders())) {
+      if (!hasHeader(headers, key)) headers[key] = value;
+    }
   }
-  return headers;
+
+  const body = init.body;
+  const isFormLike =
+    body instanceof FormData ||
+    body instanceof Blob ||
+    body instanceof URLSearchParams;
+  if (body != null && !isFormLike && !hasHeader(headers, 'Content-Type')) {
+    headers['Content-Type'] = 'application/json';
+  }
+
+  return globalThis.fetch(input, { ...init, headers });
+}
+
+/** 把 HeadersInit 归一化为普通对象（便于大小写不敏感合并与测试断言） */
+function normalizeHeaders(headers?: HeadersInit): Record<string, string> {
+  const result: Record<string, string> = {};
+  if (!headers) return result;
+  if (headers instanceof Headers) {
+    headers.forEach((value, key) => {
+      result[key] = value;
+    });
+  } else if (Array.isArray(headers)) {
+    for (const [key, value] of headers) result[key] = value;
+  } else {
+    Object.assign(result, headers);
+  }
+  return result;
+}
+
+/** 大小写不敏感地判断 header 是否存在 */
+function hasHeader(headers: Record<string, string>, name: string): boolean {
+  const lower = name.toLowerCase();
+  return Object.keys(headers).some((key) => key.toLowerCase() === lower);
+}
+
+/**
+ * 确保未登录客户端持有服务端签发的匿名身份 token。
+ *
+ * 为什么需要：后端 OptionalAuthGuard 在无登录态且无合法匿名 token 时返回 401，
+ * 每台设备必须持有自己的匿名身份，才能与其他用户的数据隔离。
+ *
+ * 已有登录 token 或未过期的匿名 token 时直接返回；token 过期/损坏则重新签发。
+ * 失败不阻塞应用（后端不可用时请求本就会失败），由调用方按错误处理。
+ */
+export async function ensureAnonymousIdentity(): Promise<void> {
+  if (localStorage.getItem(TOKEN_KEY)) return;
+
+  const existing = localStorage.getItem(ANON_TOKEN_KEY);
+  if (existing && !isJwtExpired(existing)) return;
+  if (existing) localStorage.removeItem(ANON_TOKEN_KEY);
+
+  try {
+    const response = await apiFetch(`${API_BASE_URL}/auth/anonymous-token`);
+    if (!response.ok) return;
+    const data = (await response.json()) as { token?: string };
+    if (typeof data.token === 'string' && data.token) {
+      localStorage.setItem(ANON_TOKEN_KEY, data.token);
+    }
+  } catch {
+    // 后端不可用时静默失败，由业务请求的错误处理暴露给用户
+  }
+}
+
+/**
+ * 本地判断 JWT 是否已过期（仅解码 payload，不验签——验签由服务端负责）。
+ * 用于避免拿着过期匿名 token 反复 401。
+ */
+function isJwtExpired(token: string): boolean {
+  try {
+    const payload = token.split('.')[1];
+    if (!payload) return true;
+    const base64 = payload.replace(/-/g, '+').replace(/_/g, '/');
+    const json = JSON.parse(atob(base64)) as { exp?: number };
+    if (typeof json.exp !== 'number') return false;
+    return json.exp * 1000 <= Date.now();
+  } catch {
+    return true;
+  }
 }
 
 // API 调用函数
@@ -177,7 +329,10 @@ export function subscribeChatEvents(
     }) => void;
   },
 ): () => void {
-  const token = localStorage.getItem(TOKEN_KEY);
+  // EventSource 无法自定义请求头：登录态传登录 token，未登录传匿名 token，
+  // 后端两者都验签，都没有则拒绝建连（不再回退 default 共享身份）。
+  const token =
+    localStorage.getItem(TOKEN_KEY) || localStorage.getItem(ANON_TOKEN_KEY);
   const url = `${API_ENDPOINTS.BASE_URL}/chat/events${token ? `?token=${encodeURIComponent(token)}` : ''}`;
   const source = new EventSource(url);
 
@@ -251,7 +406,7 @@ export interface FeatureDefaults {
  */
 export async function fetchFeatureDefaults(): Promise<FeatureDefaults | null> {
   try {
-    const response = await fetch(API_ENDPOINTS.SETTINGS_FEATURES, {
+    const response = await apiFetch(API_ENDPOINTS.SETTINGS_FEATURES, {
       method: 'GET',
       headers: getAuthHeaders(),
     });
@@ -284,7 +439,7 @@ export interface UploadExtractSettings {
  */
 export async function fetchUploadExtractSettings(): Promise<UploadExtractSettings | null> {
   try {
-    const response = await fetch(API_ENDPOINTS.SETTINGS_UPLOAD_EXTRACT, {
+    const response = await apiFetch(API_ENDPOINTS.SETTINGS_UPLOAD_EXTRACT, {
       method: 'GET',
       headers: getAuthHeaders(),
     });
@@ -306,7 +461,7 @@ export async function fetchUploadExtractSettings(): Promise<UploadExtractSetting
 export async function updateUploadExtractSettings(
   maxChars: number,
 ): Promise<UploadExtractSettings> {
-  const response = await fetch(API_ENDPOINTS.SETTINGS_UPLOAD_EXTRACT, {
+  const response = await apiFetch(API_ENDPOINTS.SETTINGS_UPLOAD_EXTRACT, {
     method: 'PUT',
     headers: { ...getAuthHeaders(), 'Content-Type': 'application/json' },
     body: JSON.stringify({ maxChars }),
@@ -334,7 +489,7 @@ export async function updateUploadExtractSettings(
 export async function saveChatHistory(
   data: ChatHistoryItem,
 ): Promise<{ id: number }> {
-  const response = await fetch(API_ENDPOINTS.CHAT_HISTORY, {
+  const response = await apiFetch(API_ENDPOINTS.CHAT_HISTORY, {
     method: 'POST',
     headers: getAuthHeaders(),
     body: JSON.stringify(data),
@@ -397,6 +552,35 @@ export interface ReviewResultEvent {
  * @returns 包含流和RAG元数据的对象
  * @throws 获取失败时抛出错误
  */
+/**
+ * 聊天直传文档块（指令-数据分离）。
+ * message 字段只承载用户话语，文档全文改走 documentBlocks 结构化字段，
+ * 服务端意图检测/路由/注入检测只看话语，文档仅在 prompt 组装时拼回上下文。
+ */
+export interface ChatDocumentBlock {
+  /** 文档文件名（服务端拼上下文时显示为【文档：xx】标题） */
+  fileName: string;
+  /** 提取后的文档全文本（可能带截断） */
+  text: string;
+  /** 是否被解析上限截断 */
+  truncated?: boolean;
+  /** 原始文件 URL（无文本时兜底引用） */
+  fileUrl?: string;
+}
+
+/** 客户端可显式声明的回合动作（与服务端白名单一致） */
+export type ClientTurnActionKind =
+  | 'retry'
+  | 'regenerate'
+  | 'continue'
+  | 'cancel';
+
+export interface ClientTurnAction {
+  kind: ClientTurnActionKind;
+  /** 指定要重放的作业 id；缺省由服务端按会话最近可重放作业解析 */
+  targetJobId?: string;
+}
+
 export async function getAIResponse(
   message: string,
   images: string[] = [],
@@ -418,6 +602,18 @@ export async function getAIResponse(
           source: 'web' | 'feishu';
         }) => void)
       | null;
+    /** 深度研究计划确认请求（research_plan SSE 事件，方案第⑤项） */
+    onResearchPlan?: ((event: ResearchPlanEvent) => void) | null;
+    /** 研究图节点进度（agent_node SSE 事件） */
+    onAgentNode?: ((event: AgentNodeEvent) => void) | null;
+    /** Agent 生命周期状态（agent_status SSE 事件：Supervisor 分派/fallback） */
+    onAgentStatus?: ((event: AgentStatusEvent) => void) | null;
+    /** 多轮编排计划（orchestration_plan SSE 事件） */
+    onOrchestrationPlan?: ((event: OrchestrationPlanEvent) => void) | null;
+    /** SSE 心跳事件回调（审查 P1-#3 修正：前端用它做流空闲超时检测） */
+    onHeartbeat?: (() => void) | null;
+    /** 研究证据增量（research_evidence SSE 事件） */
+    onResearchEvidence?: ((event: ResearchEvidenceEvent) => void) | null;
     onFileCard?: ((event: FileCardEvent) => void) | null;
     /** 磁盘分析入口卡片（disk_action_card SSE 事件，用户点击才打开窗口） */
     onDiskActionCard?: ((event: DiskActionCardEvent) => void) | null;
@@ -426,8 +622,15 @@ export async function getAIResponse(
      * 仅用于让工具回复措辞与真实行为一致（已打开 / 请点击卡片），不改变服务端行为。
      */
     autoOpenDisk?: boolean | null;
+    /**
+     * 助手消息幂等键（≤64 字符）：本次生成的稳定 id。
+     * 服务端在流结束落库时作为 messageKey，重试 / 多副本下只落一行。
+     */
+    clientMessageId?: string;
     /** generate_document 生成失败回执（document_failed SSE 事件） */
     onDocumentFailed?: ((event: DocumentFailedEvent) => void) | null;
+    /** 交付回执（delivery_receipt SSE 事件：邮件/飞书真实发送结果） */
+    onDeliveryReceipt?: ((event: DeliveryReceipt) => void) | null;
     onCitations?: ((event: { citations: CitationItem[] }) => void) | null;
     /** metadata SSE 事件实时回调：该事件在流式内容前到达，等流返回后再读返回值会恒为 false/0 */
     onMetadata?:
@@ -440,14 +643,38 @@ export async function getAIResponse(
     onReviewResult?: ((event: ReviewResultEvent) => void) | null;
     /** 重写热替换回调（content_reset SSE 事件）：服务端判不通过让原模型重写时，清空已流出的旧文本 */
     onContentReset?: (() => void) | null;
+    /** 聊天直传文档块：与用户话语分离传输，服务端判定类逻辑只看 message 话语 */
+    documentBlocks?: ChatDocumentBlock[];
+    /**
+     * 客户端显式回合动作（UI 重试/继续/取消按钮）。
+     * 不传时由服务端按文本 + 会话作业状态解析（旧客户端兼容）。
+     */
+    turnAction?: ClientTurnAction;
   },
 ): Promise<AIStreamResponse> {
-  const response = await fetch(`${API_ENDPOINTS.PROMPT}`, {
-    method: 'POST',
-    headers: getAuthHeaders(),
-    body: JSON.stringify({ message, images, history, sessionId, ...options }),
-    signal,
-  });
+  const doFetch = () =>
+    apiFetch(`${API_ENDPOINTS.PROMPT}`, {
+      method: 'POST',
+      headers: getAuthHeaders(),
+      body: JSON.stringify({
+        message,
+        images,
+        history,
+        sessionId,
+        documentBlocks: options?.documentBlocks,
+        ...options,
+      }),
+      signal,
+    });
+
+  let response = await doFetch();
+  // 匿名身份失效（过期/服务端密钥轮换）时自动补发并重试一次，
+  // 避免用户因本地旧 token 而完全无法开始对话
+  if (response.status === 401 && localStorage.getItem(ANON_TOKEN_KEY)) {
+    localStorage.removeItem(ANON_TOKEN_KEY);
+    await ensureAnonymousIdentity();
+    response = await doFetch();
+  }
   if (!response.ok) {
     throw new Error('获取 AI 响应失败');
   }
@@ -519,6 +746,24 @@ export async function getAIResponse(
                 confirmationResolvedCallback(event);
               }
             },
+            onResearchPlan: (event) => {
+              options?.onResearchPlan?.(event);
+            },
+            onAgentNode: (event) => {
+              options?.onAgentNode?.(event);
+            },
+            onHeartbeat: () => {
+              options?.onHeartbeat?.();
+            },
+            onAgentStatus: (event) => {
+              options?.onAgentStatus?.(event);
+            },
+            onOrchestrationPlan: (event) => {
+              options?.onOrchestrationPlan?.(event);
+            },
+            onResearchEvidence: (event) => {
+              options?.onResearchEvidence?.(event);
+            },
             onFileCard: (event) => {
               fileCards.push(event);
               if (fileCardCallback) {
@@ -535,6 +780,9 @@ export async function getAIResponse(
               if (documentFailedCallback) {
                 documentFailedCallback(event);
               }
+            },
+            onDeliveryReceipt: (event) => {
+              options?.onDeliveryReceipt?.(event);
             },
             onCitations: (event) => {
               citations.push(...event.citations);
@@ -592,7 +840,7 @@ export async function getAIResponse(
 export async function getSessionHistory(
   sessionId: string,
 ): Promise<ChatHistoryRecord[]> {
-  const response = await fetch(
+  const response = await apiFetch(
     `${API_ENDPOINTS.CHAT_HISTORY}?sessionId=${sessionId}`,
     {
       headers: getAuthHeaders(),
@@ -602,11 +850,29 @@ export async function getSessionHistory(
 }
 
 /**
+ * 获取会话最近一次多轮编排运行快照（刷新页面后还原真实 DAG 状态）
+ * @param sessionId 会话 ID
+ * @returns 快照（计划 + 节点事件 + 运行状态）；从未编排过为 null
+ */
+export async function getOrchestrationSnapshot(
+  sessionId: string,
+): Promise<OrchestrationSnapshot | null> {
+  const response = await apiFetch(
+    `${API_ENDPOINTS.ORCHESTRATION_PLAN}?sessionId=${encodeURIComponent(sessionId)}`,
+    { headers: getAuthHeaders() },
+  );
+  const data = await handleResponse<{
+    snapshot: OrchestrationSnapshot | null;
+  }>(response);
+  return data.snapshot ?? null;
+}
+
+/**
  * 获取所有聊天记录
  * @returns 所有聊天记录列表
  */
 export async function getAllChatHistory(): Promise<ChatHistoryRecord[]> {
-  const response = await fetch(API_ENDPOINTS.ALL_CHAT_HISTORY, {
+  const response = await apiFetch(API_ENDPOINTS.ALL_CHAT_HISTORY, {
     headers: getAuthHeaders(),
   });
   return handleResponse<ChatHistoryRecord[]>(response);
@@ -619,7 +885,7 @@ export async function getAllChatHistory(): Promise<ChatHistoryRecord[]> {
  * @returns 会话列表
  */
 export async function getSessions(): Promise<Session[]> {
-  const response = await fetch(`${API_ENDPOINTS.BASE_URL}/chat/sessions`, {
+  const response = await apiFetch(`${API_ENDPOINTS.BASE_URL}/chat/sessions`, {
     headers: getAuthHeaders(),
   });
   return handleResponse<Session[]>(response);
@@ -635,7 +901,7 @@ export async function createSession(
   sessionId: string,
   title: string,
 ): Promise<Session> {
-  const response = await fetch(`${API_ENDPOINTS.BASE_URL}/chat/sessions`, {
+  const response = await apiFetch(`${API_ENDPOINTS.BASE_URL}/chat/sessions`, {
     method: 'POST',
     headers: getAuthHeaders(),
     body: JSON.stringify({ sessionId, title }),
@@ -649,7 +915,7 @@ export async function createSession(
  * @returns 会话对象
  */
 export async function getSession(sessionId: string): Promise<Session> {
-  const response = await fetch(
+  const response = await apiFetch(
     `${API_ENDPOINTS.BASE_URL}/chat/sessions/${sessionId}`,
     {
       headers: getAuthHeaders(),
@@ -668,7 +934,7 @@ export async function updateSessionTitle(
   sessionId: string,
   title: string,
 ): Promise<void> {
-  const response = await fetch(
+  const response = await apiFetch(
     `${API_ENDPOINTS.BASE_URL}/chat/sessions/${sessionId}`,
     {
       method: 'PUT',
@@ -687,7 +953,7 @@ export async function updateSessionTitle(
  * @throws 删除失败时抛出错误
  */
 export async function deleteSession(sessionId: string): Promise<void> {
-  const response = await fetch(
+  const response = await apiFetch(
     `${API_ENDPOINTS.BASE_URL}/chat/sessions/${sessionId}`,
     {
       method: 'DELETE',
@@ -705,7 +971,7 @@ export async function deleteSession(sessionId: string): Promise<void> {
  * @throws 操作失败时抛出错误
  */
 export async function toggleSessionPin(sessionId: string): Promise<void> {
-  const response = await fetch(
+  const response = await apiFetch(
     `${API_ENDPOINTS.BASE_URL}/chat/sessions/${sessionId}/pin`,
     {
       method: 'PATCH',
@@ -723,7 +989,7 @@ export async function toggleSessionPin(sessionId: string): Promise<void> {
  * @returns 新创建的会话对象
  */
 export async function duplicateSession(sessionId: string): Promise<Session> {
-  const response = await fetch(
+  const response = await apiFetch(
     `${API_ENDPOINTS.BASE_URL}/chat/sessions/${sessionId}/duplicate`,
     {
       method: 'POST',
@@ -749,7 +1015,7 @@ export async function exportSession(
   messages?: any[];
   exportedAt?: string;
 }> {
-  const response = await fetch(
+  const response = await apiFetch(
     `${API_ENDPOINTS.BASE_URL}/chat/sessions/${sessionId}/export?format=${format}`,
     { headers: getAuthHeaders() },
   );
@@ -770,7 +1036,7 @@ export async function exportSession(
 export async function getSessionMessages(
   sessionId: string,
 ): Promise<ChatHistoryRecord[]> {
-  const response = await fetch(
+  const response = await apiFetch(
     `${API_ENDPOINTS.BASE_URL}/chat/sessions/${sessionId}/messages`,
     {
       headers: getAuthHeaders(),
@@ -787,7 +1053,7 @@ export async function getSessionMessages(
 export async function uploadFile(file: File): Promise<UploadResponse> {
   const formData = new FormData();
   formData.append('file', file);
-  const response = await fetch(`${API_ENDPOINTS.BASE_URL}/upload`, {
+  const response = await apiFetch(`${API_ENDPOINTS.BASE_URL}/upload`, {
     method: 'POST',
     body: formData,
   });
@@ -834,7 +1100,7 @@ export async function extractDocument(
 ): Promise<ExtractDocumentResponse> {
   const formData = new FormData();
   formData.append('file', file);
-  const response = await fetch(`${API_ENDPOINTS.BASE_URL}/upload/extract`, {
+  const response = await apiFetch(`${API_ENDPOINTS.BASE_URL}/upload/extract`, {
     method: 'POST',
     body: formData,
   });
@@ -851,7 +1117,7 @@ export async function updateMessage(
   id: string,
   content: string,
 ): Promise<void> {
-  const response = await fetch(
+  const response = await apiFetch(
     `${API_ENDPOINTS.BASE_URL}/chat/messages/${id}`,
     {
       method: 'PUT',
@@ -870,10 +1136,13 @@ export async function updateMessage(
  * @throws 删除失败时抛出错误
  */
 export async function deleteMessage(id: string): Promise<void> {
-  const response = await fetch(
+  const response = await apiFetch(
     `${API_ENDPOINTS.BASE_URL}/chat/messages/${id}`,
     {
       method: 'DELETE',
+      // 必须带身份头：后端 OptionalAuthGuard 无 Authorization/X-Anon-Token 时直接 401，
+      // 且 SessionService.deleteMessage 需要 userId 做会话归属校验（IDOR 防护）
+      headers: getAuthHeaders(),
     },
   );
   if (!response.ok) {
@@ -898,7 +1167,7 @@ export async function uploadToKnowledgeBase(file: File): Promise<{
   const formData = new FormData();
   formData.append('file', file);
 
-  const response = await fetch(API_ENDPOINTS.KNOWLEDGE_UPLOAD, {
+  const response = await apiFetch(API_ENDPOINTS.KNOWLEDGE_UPLOAD, {
     method: 'POST',
     body: formData,
   });
@@ -935,7 +1204,7 @@ export interface ModelInfoResponse {
 }
 
 export async function getModelInfo(): Promise<ModelInfoResponse> {
-  const response = await fetch(API_ENDPOINTS.MODELS);
+  const response = await apiFetch(API_ENDPOINTS.MODELS);
   return handleResponse<ModelInfoResponse>(response);
 }
 
@@ -944,7 +1213,7 @@ export async function switchModel(modelId: string): Promise<{
   message: string;
   currentModel?: any;
 }> {
-  const response = await fetch(API_ENDPOINTS.MODELS_SWITCH, {
+  const response = await apiFetch(API_ENDPOINTS.MODELS_SWITCH, {
     method: 'POST',
     headers: getAuthHeaders(),
     body: JSON.stringify({ modelId }),
@@ -963,7 +1232,7 @@ export async function setModelApiKey(
   success: boolean;
   message: string;
 }> {
-  const response = await fetch(API_ENDPOINTS.MODELS_APIKEY, {
+  const response = await apiFetch(API_ENDPOINTS.MODELS_APIKEY, {
     method: 'POST',
     headers: getAuthHeaders(),
     body: JSON.stringify({ provider, apiKey }),
@@ -994,7 +1263,7 @@ export async function probeModelCapabilities(): Promise<{
   models?: Record<string, ProbeResult>;
   log?: string[];
 }> {
-  const response = await fetch(API_ENDPOINTS.MODELS_PROBE, {
+  const response = await apiFetch(API_ENDPOINTS.MODELS_PROBE, {
     method: 'POST',
     headers: getAuthHeaders(),
   });
@@ -1035,7 +1304,7 @@ export async function register(body: {
   password: string;
   username?: string;
 }): Promise<AuthResponse> {
-  const response = await fetch(API_ENDPOINTS.AUTH_REGISTER, {
+  const response = await apiFetch(API_ENDPOINTS.AUTH_REGISTER, {
     method: 'POST',
     headers: getAuthHeaders(),
     body: JSON.stringify(body),
@@ -1047,7 +1316,7 @@ export async function login(body: {
   account: string;
   password: string;
 }): Promise<AuthResponse> {
-  const response = await fetch(API_ENDPOINTS.AUTH_LOGIN, {
+  const response = await apiFetch(API_ENDPOINTS.AUTH_LOGIN, {
     method: 'POST',
     headers: getAuthHeaders(),
     body: JSON.stringify(body),
@@ -1058,7 +1327,7 @@ export async function login(body: {
 export async function getProfile(token: string): Promise<UserInfo> {
   const headers = getAuthHeaders();
   headers['Authorization'] = `Bearer ${token}`;
-  const response = await fetch(API_ENDPOINTS.AUTH_PROFILE, {
+  const response = await apiFetch(API_ENDPOINTS.AUTH_PROFILE, {
     method: 'GET',
     headers,
   });
@@ -1071,7 +1340,7 @@ export async function updateProfile(
 ): Promise<{ success: boolean; message: string; user: UserInfo }> {
   const headers = getAuthHeaders();
   headers['Authorization'] = `Bearer ${token}`;
-  const response = await fetch(API_ENDPOINTS.AUTH_PROFILE, {
+  const response = await apiFetch(API_ENDPOINTS.AUTH_PROFILE, {
     method: 'PUT',
     headers,
     body: JSON.stringify(body),
@@ -1088,7 +1357,7 @@ export async function verifyToken(token: string): Promise<{
 }> {
   const headers = getAuthHeaders();
   headers['Authorization'] = `Bearer ${token}`;
-  const response = await fetch(API_ENDPOINTS.AUTH_VERIFY, {
+  const response = await apiFetch(API_ENDPOINTS.AUTH_VERIFY, {
     method: 'GET',
     headers,
   });
@@ -1103,7 +1372,7 @@ export async function changePassword(
 ): Promise<{ success: boolean; message: string }> {
   const headers = getAuthHeaders();
   headers['Authorization'] = `Bearer ${token}`;
-  const response = await fetch(API_ENDPOINTS.AUTH_CHANGE_PASSWORD, {
+  const response = await apiFetch(API_ENDPOINTS.AUTH_CHANGE_PASSWORD, {
     method: 'PUT',
     headers,
     body: JSON.stringify(body),
@@ -1136,7 +1405,7 @@ export async function submitTranscribe(
   const headers: Record<string, string> = {};
   if (token) headers['Authorization'] = `Bearer ${token}`;
 
-  const response = await fetch(API_ENDPOINTS.SPEECH_TRANSCRIBE, {
+  const response = await apiFetch(API_ENDPOINTS.SPEECH_TRANSCRIBE, {
     method: 'POST',
     headers,
     body: formData,
@@ -1148,7 +1417,7 @@ export async function submitTranscribe(
 export async function queryTranscribe(
   taskId: string,
 ): Promise<TranscribeResult> {
-  const response = await fetch(`${API_ENDPOINTS.SPEECH_TRANSCRIBE}/${taskId}`, {
+  const response = await apiFetch(`${API_ENDPOINTS.SPEECH_TRANSCRIBE}/${taskId}`, {
     headers: getAuthHeaders(),
   });
   return handleResponse<TranscribeResult>(response);
@@ -1164,7 +1433,7 @@ export async function queryTranscribe(
 export async function deleteGeneratedDocument(
   key: string,
 ): Promise<{ success: boolean; message?: string }> {
-  const response = await fetch(`${API_BASE_URL}/chat/documents/${key}`, {
+  const response = await apiFetch(`${API_BASE_URL}/chat/documents/${key}`, {
     method: 'DELETE',
     headers: getAuthHeaders(),
   });
@@ -1179,7 +1448,7 @@ export async function setDocumentFavorite(
   key: string,
   favorited: boolean,
 ): Promise<{ success: boolean; favorited: boolean; message?: string }> {
-  const response = await fetch(
+  const response = await apiFetch(
     `${API_BASE_URL}/chat/documents/${key}/favorite`,
     {
       method: 'PATCH',
@@ -1211,7 +1480,7 @@ export interface FavoriteDocument {
  * 用于"我的收藏"面板跨会话展示
  */
 export async function fetchFavoriteDocuments(): Promise<FavoriteDocument[]> {
-  const response = await fetch(`${API_BASE_URL}/chat/documents/favorites`, {
+  const response = await apiFetch(`${API_BASE_URL}/chat/documents/favorites`, {
     method: 'GET',
     headers: getAuthHeaders(),
   });
@@ -1228,7 +1497,7 @@ export async function uploadAvatar(
 ): Promise<{ success: boolean; message: string; user: UserInfo }> {
   const formData = new FormData();
   formData.append('file', file);
-  const response = await fetch(API_ENDPOINTS.AUTH_AVATAR, {
+  const response = await apiFetch(API_ENDPOINTS.AUTH_AVATAR, {
     method: 'POST',
     headers: {
       Authorization: `Bearer ${token}`,
@@ -1259,7 +1528,7 @@ export async function getKnowledgeBaseStatus(): Promise<{
     lastUpdatedAt?: string | null;
   };
 }> {
-  const response = await fetch(API_ENDPOINTS.KNOWLEDGE_STATUS, {
+  const response = await apiFetch(API_ENDPOINTS.KNOWLEDGE_STATUS, {
     method: 'GET',
   });
 
@@ -1310,7 +1579,7 @@ export async function searchKnowledgeBase(
   }>;
   context: string;
 }> {
-  const response = await fetch(API_ENDPOINTS.KNOWLEDGE_SEARCH, {
+  const response = await apiFetch(API_ENDPOINTS.KNOWLEDGE_SEARCH, {
     method: 'POST',
     headers: getAuthHeaders(),
     body: JSON.stringify({ query, topK, filter }),
@@ -1333,7 +1602,7 @@ export async function clearKnowledgeBase(): Promise<{
   success: boolean;
   message: string;
 }> {
-  const response = await fetch(
+  const response = await apiFetch(
     API_ENDPOINTS.KNOWLEDGE_SEARCH.replace('/search', '/clear'),
     {
       method: 'DELETE',
@@ -1368,7 +1637,7 @@ export interface SessionSummaryData {
 export async function getSessionSummary(
   sessionId: string,
 ): Promise<SessionSummaryData> {
-  const response = await fetch(
+  const response = await apiFetch(
     `${API_ENDPOINTS.BASE_URL}/memory/sessions/${sessionId}/summary`,
     {
       headers: getAuthHeaders(),
@@ -1385,7 +1654,7 @@ export async function getSessionSummary(
 export async function generateSessionSummary(
   sessionId: string,
 ): Promise<SessionSummaryData> {
-  const response = await fetch(
+  const response = await apiFetch(
     `${API_ENDPOINTS.BASE_URL}/memory/sessions/${sessionId}/summary`,
     {
       method: 'POST',
@@ -1430,7 +1699,7 @@ export async function getUserMemories(
   const url = userId
     ? `${API_ENDPOINTS.BASE_URL}/memory/memories?userId=${userId}`
     : `${API_ENDPOINTS.BASE_URL}/memory/memories`;
-  const response = await fetch(url, {
+  const response = await apiFetch(url, {
     headers: getAuthHeaders(),
   });
   return handleResponse<UserMemoriesResponse>(response);
@@ -1448,7 +1717,7 @@ export async function addUserMemory(
   category: string = 'fact',
   importance: number = 3,
 ): Promise<{ success: boolean; memory: UserMemoryData }> {
-  const response = await fetch(`${API_ENDPOINTS.BASE_URL}/memory/memories`, {
+  const response = await apiFetch(`${API_ENDPOINTS.BASE_URL}/memory/memories`, {
     method: 'POST',
     headers: getAuthHeaders(),
     body: JSON.stringify({ content, category, importance }),
@@ -1463,7 +1732,7 @@ export async function addUserMemory(
 export async function deleteUserMemory(
   id: number,
 ): Promise<{ success: boolean; message: string }> {
-  const response = await fetch(
+  const response = await apiFetch(
     `${API_ENDPOINTS.BASE_URL}/memory/memories/${id}`,
     {
       method: 'DELETE',
@@ -1486,7 +1755,7 @@ export async function updateUserMemory(
   category?: string,
   importance?: number,
 ): Promise<{ success: boolean; memory: UserMemoryData }> {
-  const response = await fetch(
+  const response = await apiFetch(
     `${API_ENDPOINTS.BASE_URL}/memory/memories/${id}`,
     {
       method: 'PUT',
@@ -1507,7 +1776,7 @@ export async function clearUserMemories(
   const url = userId
     ? `${API_ENDPOINTS.BASE_URL}/memory/memories?userId=${userId}`
     : `${API_ENDPOINTS.BASE_URL}/memory/memories`;
-  const response = await fetch(url, {
+  const response = await apiFetch(url, {
     method: 'DELETE',
     headers: getAuthHeaders(),
   });
@@ -1521,7 +1790,7 @@ export async function clearUserMemories(
 export async function extractMemories(
   sessionId: string,
 ): Promise<UserMemoriesResponse> {
-  const response = await fetch(
+  const response = await apiFetch(
     `${API_ENDPOINTS.BASE_URL}/memory/memories/extract/${sessionId}`,
     {
       method: 'POST',
@@ -1540,7 +1809,7 @@ export async function rebuildMemoryVectors(): Promise<{
   syncedCount?: number;
   message?: string;
 }> {
-  const response = await fetch(
+  const response = await apiFetch(
     `${API_ENDPOINTS.BASE_URL}/memory/memories/rebuild-vectors`,
     {
       method: 'POST',
@@ -1561,7 +1830,7 @@ export async function rebuildMemoryVectors(): Promise<{
 export async function syncMemoryVector(
   id: number,
 ): Promise<{ success: boolean; message?: string }> {
-  const response = await fetch(
+  const response = await apiFetch(
     `${API_ENDPOINTS.BASE_URL}/memory/memories/${id}/sync-vector`,
     {
       method: 'POST',
@@ -1670,7 +1939,7 @@ export interface DiffLine {
 
 /** 获取文档列表 */
 export async function getDocuments(): Promise<DocumentItem[]> {
-  const response = await fetch(`${API_ENDPOINTS.DOCUMENTS}`, {
+  const response = await apiFetch(`${API_ENDPOINTS.DOCUMENTS}`, {
     headers: getAuthHeaders(),
   });
   const data = await handleResponse<{
@@ -1689,7 +1958,7 @@ export async function updateDocumentMeta(
   id: number,
   meta: { title?: string; description?: string; tags?: string[] },
 ): Promise<void> {
-  const response = await fetch(`${API_ENDPOINTS.DOCUMENTS}/${id}`, {
+  const response = await apiFetch(`${API_ENDPOINTS.DOCUMENTS}/${id}`, {
     method: 'PUT',
     headers: { ...getAuthHeaders(), 'Content-Type': 'application/json' },
     body: JSON.stringify(meta),
@@ -1699,7 +1968,7 @@ export async function updateDocumentMeta(
 
 /** 获取单个文档详情 */
 export async function getDocument(id: number): Promise<DocumentItem> {
-  const response = await fetch(`${API_ENDPOINTS.DOCUMENTS}/${id}`, {
+  const response = await apiFetch(`${API_ENDPOINTS.DOCUMENTS}/${id}`, {
     headers: getAuthHeaders(),
   });
   return handleResponse<DocumentItem>(response);
@@ -1709,7 +1978,7 @@ export async function getDocument(id: number): Promise<DocumentItem> {
 export async function getDocumentByTitle(
   title: string,
 ): Promise<DocumentItem | null> {
-  const response = await fetch(
+  const response = await apiFetch(
     `${API_ENDPOINTS.DOCUMENTS}/by-title?title=${encodeURIComponent(title)}`,
     {
       headers: getAuthHeaders(),
@@ -1735,7 +2004,7 @@ export interface DocumentContentResponse {
 export async function getDocumentContent(
   id: number,
 ): Promise<DocumentContentResponse> {
-  const response = await fetch(`${API_ENDPOINTS.DOCUMENTS}/${id}/content`, {
+  const response = await apiFetch(`${API_ENDPOINTS.DOCUMENTS}/${id}/content`, {
     headers: getAuthHeaders(),
   });
   return handleResponse<DocumentContentResponse>(response);
@@ -1746,7 +2015,7 @@ export async function saveDocumentContent(
   id: number,
   payload: { contentJson: unknown; contentText: string },
 ): Promise<{ success: boolean; contentUpdatedAt: string | null }> {
-  const response = await fetch(`${API_ENDPOINTS.DOCUMENTS}/${id}/content`, {
+  const response = await apiFetch(`${API_ENDPOINTS.DOCUMENTS}/${id}/content`, {
     method: 'PUT',
     headers: { 'Content-Type': 'application/json', ...getAuthHeaders() },
     body: JSON.stringify(payload),
@@ -1778,7 +2047,7 @@ export async function saveDocumentDraft(
   version: DocumentVersionItem | null;
   isNew: boolean;
 }> {
-  const response = await fetch(`${API_ENDPOINTS.DOCUMENTS}/save-draft`, {
+  const response = await apiFetch(`${API_ENDPOINTS.DOCUMENTS}/save-draft`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', ...getAuthHeaders() },
     body: JSON.stringify({ fileName, contentJson, contentText }),
@@ -1806,7 +2075,7 @@ export async function publishToVectorStore(
   /** 扫描门禁结果；后端关闭注入扫描（DOC_SCAN_ENABLED=false）时为 null */
   scanGate: ScanGateResult | null;
 }> {
-  const response = await fetch(
+  const response = await apiFetch(
     `${API_ENDPOINTS.DOCUMENTS}/${documentId}/versions/${versionId}/publish`,
     {
       method: 'POST',
@@ -1824,7 +2093,7 @@ export async function publishToVectorStore(
 export async function getScanPendingReviews(): Promise<
   PendingScanReviewItem[]
 > {
-  const response = await fetch(
+  const response = await apiFetch(
     `${API_ENDPOINTS.DOCUMENTS}/scan/pending-reviews`,
     {
       headers: getAuthHeaders(),
@@ -1841,7 +2110,7 @@ export async function getScanPendingReviews(): Promise<
 export async function approveScanReview(
   versionId: number,
 ): Promise<{ success: boolean; version: DocumentVersionItem }> {
-  const response = await fetch(
+  const response = await apiFetch(
     `${API_ENDPOINTS.DOCUMENTS}/scan/${versionId}/approve`,
     {
       method: 'POST',
@@ -1859,7 +2128,7 @@ export async function rejectScanReview(
   versionId: number,
   reason?: string,
 ): Promise<{ success: boolean; version: DocumentVersionItem }> {
-  const response = await fetch(
+  const response = await apiFetch(
     `${API_ENDPOINTS.DOCUMENTS}/scan/${versionId}/reject`,
     {
       method: 'POST',
@@ -1894,8 +2163,12 @@ export async function uploadDocument(
   if (options?.description) formData.append('description', options.description);
   if (options?.tags) formData.append('tags', JSON.stringify(options.tags));
 
-  const response = await fetch(`${API_ENDPOINTS.DOCUMENTS}/upload`, {
+  const response = await apiFetch(`${API_ENDPOINTS.DOCUMENTS}/upload`, {
     method: 'POST',
+    // 身份头必须带：DocumentController 挂了 OptionalAuthGuard，
+    // 缺 Authorization / X-Anon-Token 会被 401「缺少有效身份凭证」拒绝。
+    // 不设 Content-Type，交给浏览器生成 multipart boundary。
+    headers: getIdentityHeaders(),
     body: formData,
   });
   return handleResponse<{
@@ -1909,7 +2182,7 @@ export async function uploadDocument(
 export async function getDocumentVersions(
   documentId: number,
 ): Promise<DocumentVersionItem[]> {
-  const response = await fetch(
+  const response = await apiFetch(
     `${API_ENDPOINTS.DOCUMENTS}/${documentId}/versions`,
     {
       headers: getAuthHeaders(),
@@ -1932,7 +2205,7 @@ export async function exportVersion(
 ): Promise<Blob> {
   const withFormulas =
     format === 'xlsx' && options?.withFormulas ? '&withFormulas=1' : '';
-  const response = await fetch(
+  const response = await apiFetch(
     `${API_ENDPOINTS.DOCUMENTS}/${documentId}/versions/${versionId}/export?format=${format}${withFormulas}`,
     { headers: getAuthHeaders() },
   );
@@ -2150,7 +2423,7 @@ export async function runTableOps(
   },
   onProgress?: (event: TableOpsProgressEvent) => void,
 ): Promise<TableOpsRunResponse> {
-  const response = await fetch(`${API_ENDPOINTS.DOCUMENTS}/table-ops`, {
+  const response = await apiFetch(`${API_ENDPOINTS.DOCUMENTS}/table-ops`, {
     method: 'POST',
     headers: getAuthHeaders(),
     body: JSON.stringify(params),
@@ -2188,7 +2461,7 @@ export async function confirmTableOps(
   },
   onProgress?: (event: TableOpsProgressEvent) => void,
 ): Promise<TableOpsRunResponse> {
-  const response = await fetch(`${API_ENDPOINTS.DOCUMENTS}/table-ops/confirm`, {
+  const response = await apiFetch(`${API_ENDPOINTS.DOCUMENTS}/table-ops/confirm`, {
     method: 'POST',
     headers: getAuthHeaders(),
     body: JSON.stringify(params),
@@ -2303,7 +2576,7 @@ export async function startSemanticFillTask(params: {
   referenceSheet?: string;
   documentId?: number;
 }): Promise<SemanticFillStartResult> {
-  const response = await fetch(
+  const response = await apiFetch(
     `${API_ENDPOINTS.DOCUMENTS}/table-ops/semantic-fill/start`,
     {
       method: 'POST',
@@ -2318,7 +2591,7 @@ export async function startSemanticFillTask(params: {
 export async function getSemanticFillStatus(
   taskId: string,
 ): Promise<SemanticFillStatusResponse> {
-  const response = await fetch(
+  const response = await apiFetch(
     `${API_ENDPOINTS.DOCUMENTS}/table-ops/semantic-fill/status/${encodeURIComponent(taskId)}`,
     { headers: getAuthHeaders() },
   );
@@ -2329,7 +2602,7 @@ export async function getSemanticFillStatus(
 export async function cancelSemanticFillTask(
   taskId: string,
 ): Promise<{ cancelled: boolean; message: string }> {
-  const response = await fetch(
+  const response = await apiFetch(
     `${API_ENDPOINTS.DOCUMENTS}/table-ops/semantic-fill/cancel/${encodeURIComponent(taskId)}`,
     { method: 'POST', headers: getAuthHeaders() },
   );
@@ -2476,7 +2749,7 @@ export interface TableRuleUpdatePatch {
 export async function listTableRules(
   documentId: number,
 ): Promise<TableRuleDto[]> {
-  const response = await fetch(
+  const response = await apiFetch(
     `${API_ENDPOINTS.DOCUMENTS}/${documentId}/table-rules`,
     { headers: getAuthHeaders() },
   );
@@ -2490,7 +2763,7 @@ export async function createTableRule(
   documentId: number,
   rule: TableRuleInput,
 ): Promise<TableRuleDto> {
-  const response = await fetch(
+  const response = await apiFetch(
     `${API_ENDPOINTS.DOCUMENTS}/${documentId}/table-rules`,
     {
       method: 'POST',
@@ -2509,7 +2782,7 @@ export async function batchCreateTableRules(
   created: TableRuleDto[];
   failed: { name: string; reason: string }[];
 }> {
-  const response = await fetch(
+  const response = await apiFetch(
     `${API_ENDPOINTS.DOCUMENTS}/${documentId}/table-rules/batch`,
     {
       method: 'POST',
@@ -2528,7 +2801,7 @@ export async function updateTableRule(
   ruleId: number,
   patch: TableRuleUpdatePatch,
 ): Promise<TableRuleDto> {
-  const response = await fetch(`${API_ENDPOINTS.TABLE_RULES}/${ruleId}`, {
+  const response = await apiFetch(`${API_ENDPOINTS.TABLE_RULES}/${ruleId}`, {
     method: 'PUT',
     headers: { ...getAuthHeaders(), 'Content-Type': 'application/json' },
     body: JSON.stringify(patch),
@@ -2540,7 +2813,7 @@ export async function updateTableRule(
 export async function deleteTableRule(
   ruleId: number,
 ): Promise<{ success: boolean }> {
-  const response = await fetch(`${API_ENDPOINTS.TABLE_RULES}/${ruleId}`, {
+  const response = await apiFetch(`${API_ENDPOINTS.TABLE_RULES}/${ruleId}`, {
     method: 'DELETE',
     headers: getAuthHeaders(),
   });
@@ -2552,7 +2825,7 @@ export async function checkTableRules(
   documentId: number,
   sheetText: string,
 ): Promise<TableRuleCheckResult> {
-  const response = await fetch(
+  const response = await apiFetch(
     `${API_ENDPOINTS.DOCUMENTS}/${documentId}/table-rules/check`,
     {
       method: 'POST',
@@ -2569,7 +2842,7 @@ export async function fixTableRules(
   sheetText: string,
   items: { ruleId: number; rowIndex: number }[],
 ): Promise<TableRuleFixResponse> {
-  const response = await fetch(
+  const response = await apiFetch(
     `${API_ENDPOINTS.DOCUMENTS}/${documentId}/table-rules/fix`,
     {
       method: 'POST',
@@ -2585,7 +2858,7 @@ export async function getTableRuleStats(
   documentId: number,
   sheetText: string,
 ): Promise<TableRuleSheetStats[]> {
-  const response = await fetch(
+  const response = await apiFetch(
     `${API_ENDPOINTS.DOCUMENTS}/${documentId}/table-rules/stats`,
     {
       method: 'POST',
@@ -2601,7 +2874,7 @@ export async function suggestTableRules(
   documentId: number,
   sheetText: string,
 ): Promise<TableRuleSuggestResponse> {
-  const response = await fetch(
+  const response = await apiFetch(
     `${API_ENDPOINTS.DOCUMENTS}/${documentId}/table-rules/suggest`,
     {
       method: 'POST',
@@ -2617,7 +2890,7 @@ export async function activateVersion(
   documentId: number,
   versionId: number,
 ): Promise<{ success: boolean; version: DocumentVersionItem }> {
-  const response = await fetch(
+  const response = await apiFetch(
     `${API_ENDPOINTS.DOCUMENTS}/${documentId}/versions/${versionId}`,
     {
       method: 'PATCH',
@@ -2635,7 +2908,7 @@ export async function archiveVersion(
   documentId: number,
   versionId: number,
 ): Promise<{ success: boolean; version: DocumentVersionItem }> {
-  const response = await fetch(
+  const response = await apiFetch(
     `${API_ENDPOINTS.DOCUMENTS}/${documentId}/versions/${versionId}`,
     {
       method: 'PATCH',
@@ -2657,7 +2930,7 @@ export async function rollbackVersion(
   document: DocumentItem;
   activatedVersion: DocumentVersionItem;
 }> {
-  const response = await fetch(
+  const response = await apiFetch(
     `${API_ENDPOINTS.DOCUMENTS}/${documentId}/rollback`,
     {
       method: 'POST',
@@ -2677,7 +2950,7 @@ export async function deleteVersion(
   documentId: number,
   versionId: number,
 ): Promise<{ success: boolean; message: string }> {
-  const response = await fetch(
+  const response = await apiFetch(
     `${API_ENDPOINTS.DOCUMENTS}/${documentId}/versions/${versionId}`,
     {
       method: 'DELETE',
@@ -2691,7 +2964,7 @@ export async function deleteVersion(
 export async function deleteDocument(
   id: number,
 ): Promise<{ success: boolean; message: string }> {
-  const response = await fetch(`${API_ENDPOINTS.DOCUMENTS}/${id}`, {
+  const response = await apiFetch(`${API_ENDPOINTS.DOCUMENTS}/${id}`, {
     method: 'DELETE',
     headers: getAuthHeaders(),
   });
@@ -2704,7 +2977,7 @@ export async function diffVersions(
   v1: number,
   v2: number,
 ): Promise<{ success: boolean; diff: DiffLine[] }> {
-  const response = await fetch(
+  const response = await apiFetch(
     `${API_ENDPOINTS.DOCUMENTS}/${documentId}/diff?v1=${v1}&v2=${v2}`,
     {
       headers: getAuthHeaders(),
@@ -2717,7 +2990,7 @@ export async function diffVersions(
 export async function getDocumentAuditLogs(
   documentId: number,
 ): Promise<DocumentAuditLogItem[]> {
-  const response = await fetch(
+  const response = await apiFetch(
     `${API_ENDPOINTS.DOCUMENTS}/${documentId}/audit-log`,
     {
       headers: getAuthHeaders(),
@@ -2742,7 +3015,7 @@ export interface PendingVectorOpItem {
 }
 
 export async function getPendingVectorOps(): Promise<PendingVectorOpItem[]> {
-  const response = await fetch(`${API_ENDPOINTS.DOCUMENTS}/pending-ops`, {
+  const response = await apiFetch(`${API_ENDPOINTS.DOCUMENTS}/pending-ops`, {
     headers: getAuthHeaders(),
   });
   const data = await handleResponse<{
@@ -2755,7 +3028,7 @@ export async function getPendingVectorOps(): Promise<PendingVectorOpItem[]> {
 export async function retrySingleVectorOp(
   opId: number,
 ): Promise<{ success: boolean; error?: string }> {
-  const response = await fetch(
+  const response = await apiFetch(
     `${API_ENDPOINTS.DOCUMENTS}/pending-ops/${opId}/retry`,
     {
       method: 'POST',
@@ -2768,7 +3041,7 @@ export async function retrySingleVectorOp(
 export async function deletePendingVectorOp(
   opId: number,
 ): Promise<{ success: boolean }> {
-  const response = await fetch(
+  const response = await apiFetch(
     `${API_ENDPOINTS.DOCUMENTS}/pending-ops/${opId}`,
     {
       method: 'DELETE',
@@ -2783,7 +3056,7 @@ export async function retryAllFailedOps(): Promise<{
   retried: number;
   total: number;
 }> {
-  const response = await fetch(
+  const response = await apiFetch(
     `${API_ENDPOINTS.DOCUMENTS}/scheduler/retry-failed-ops`,
     {
       method: 'POST',
@@ -2844,7 +3117,7 @@ export interface KnowledgeSourceSyncLog {
 }
 
 export async function getKnowledgeSources(): Promise<KnowledgeSourceItem[]> {
-  const response = await fetch(API_ENDPOINTS.KNOWLEDGE_SOURCES, {
+  const response = await apiFetch(API_ENDPOINTS.KNOWLEDGE_SOURCES, {
     headers: getAuthHeaders(),
   });
   const data = await handleResponse<{
@@ -2857,7 +3130,7 @@ export async function getKnowledgeSources(): Promise<KnowledgeSourceItem[]> {
 export async function getKnowledgeSource(
   id: number,
 ): Promise<KnowledgeSourceItem> {
-  const response = await fetch(`${API_ENDPOINTS.KNOWLEDGE_SOURCES}/${id}`, {
+  const response = await apiFetch(`${API_ENDPOINTS.KNOWLEDGE_SOURCES}/${id}`, {
     headers: getAuthHeaders(),
   });
   const data = await handleResponse<{
@@ -2877,7 +3150,7 @@ export async function createKnowledgeSource(body: {
   preferMarkdown?: boolean;
   enableJsRendering?: boolean;
 }): Promise<KnowledgeSourceItem> {
-  const response = await fetch(API_ENDPOINTS.KNOWLEDGE_SOURCES, {
+  const response = await apiFetch(API_ENDPOINTS.KNOWLEDGE_SOURCES, {
     method: 'POST',
     headers: getAuthHeaders(),
     body: JSON.stringify(body),
@@ -2902,7 +3175,7 @@ export async function updateKnowledgeSource(
     enabled: boolean;
   }>,
 ): Promise<KnowledgeSourceItem> {
-  const response = await fetch(`${API_ENDPOINTS.KNOWLEDGE_SOURCES}/${id}`, {
+  const response = await apiFetch(`${API_ENDPOINTS.KNOWLEDGE_SOURCES}/${id}`, {
     method: 'PUT',
     headers: getAuthHeaders(),
     body: JSON.stringify(body),
@@ -2915,7 +3188,7 @@ export async function updateKnowledgeSource(
 }
 
 export async function deleteKnowledgeSource(id: number): Promise<void> {
-  await fetch(`${API_ENDPOINTS.KNOWLEDGE_SOURCES}/${id}`, {
+  await apiFetch(`${API_ENDPOINTS.KNOWLEDGE_SOURCES}/${id}`, {
     method: 'DELETE',
     headers: getAuthHeaders(),
   });
@@ -2924,7 +3197,7 @@ export async function deleteKnowledgeSource(id: number): Promise<void> {
 export async function syncKnowledgeSource(
   id: number,
 ): Promise<KnowledgeSourceSyncLog> {
-  const response = await fetch(
+  const response = await apiFetch(
     `${API_ENDPOINTS.KNOWLEDGE_SOURCES}/${id}/sync`,
     {
       method: 'POST',
@@ -2939,7 +3212,7 @@ export async function syncKnowledgeSource(
 }
 
 export async function resetKnowledgeSourceStatus(id: number): Promise<void> {
-  await fetch(`${API_ENDPOINTS.KNOWLEDGE_SOURCES}/${id}/reset-status`, {
+  await apiFetch(`${API_ENDPOINTS.KNOWLEDGE_SOURCES}/${id}/reset-status`, {
     method: 'POST',
     headers: getAuthHeaders(),
   });
@@ -2948,14 +3221,14 @@ export async function resetKnowledgeSourceStatus(id: number): Promise<void> {
 export async function acknowledgeKnowledgeSourceUpdate(
   id: number,
 ): Promise<void> {
-  await fetch(`${API_ENDPOINTS.KNOWLEDGE_SOURCES}/${id}/acknowledge-update`, {
+  await apiFetch(`${API_ENDPOINTS.KNOWLEDGE_SOURCES}/${id}/acknowledge-update`, {
     method: 'POST',
     headers: getAuthHeaders(),
   });
 }
 
 export async function getKnowledgeSourceStats(): Promise<KnowledgeSourceStats> {
-  const response = await fetch(`${API_ENDPOINTS.KNOWLEDGE_SOURCES}/stats`, {
+  const response = await apiFetch(`${API_ENDPOINTS.KNOWLEDGE_SOURCES}/stats`, {
     headers: getAuthHeaders(),
   });
   const data = await handleResponse<{
@@ -2969,7 +3242,7 @@ export async function getKnowledgeSourceSyncLogs(
   id: number,
   limit: number = 20,
 ): Promise<KnowledgeSourceSyncLog[]> {
-  const response = await fetch(
+  const response = await apiFetch(
     `${API_ENDPOINTS.KNOWLEDGE_SOURCES}/${id}/logs?limit=${limit}`,
     { headers: getAuthHeaders() },
   );
@@ -2983,7 +3256,7 @@ export async function getKnowledgeSourceSyncLogs(
 export async function batchSyncKnowledgeSources(
   sourceIds: number[],
 ): Promise<Array<{ sourceId: number; success: boolean; message: string }>> {
-  const response = await fetch(
+  const response = await apiFetch(
     `${API_ENDPOINTS.KNOWLEDGE_SOURCES}/batch/sync`,
     {
       method: 'POST',
@@ -3036,7 +3309,7 @@ export interface LlmUsageStats {
 export async function getLlmUsageStats(
   days: number = 7,
 ): Promise<LlmUsageStats> {
-  const response = await fetch(
+  const response = await apiFetch(
     `${API_ENDPOINTS.BASE_URL}/chat/llm-usage?days=${days}`,
     {
       headers: getAuthHeaders(),
@@ -3061,7 +3334,7 @@ export async function submitFeedback(params: {
   modelId?: string;
   usedKnowledgeBase?: boolean;
 }): Promise<{ action: 'created' | 'updated' | 'removed'; rating?: string }> {
-  const response = await fetch(`${API_ENDPOINTS.BASE_URL}/chat/feedback`, {
+  const response = await apiFetch(`${API_ENDPOINTS.BASE_URL}/chat/feedback`, {
     method: 'POST',
     headers: getAuthHeaders(),
     body: JSON.stringify(params),
@@ -3135,7 +3408,7 @@ export interface EvaluationStats {
 export async function getEvaluationStats(
   days: number = 7,
 ): Promise<EvaluationStats> {
-  const response = await fetch(
+  const response = await apiFetch(
     `${API_ENDPOINTS.BASE_URL}/chat/evaluation-stats?days=${days}`,
     {
       headers: getAuthHeaders(),
@@ -3190,7 +3463,7 @@ export interface ToolUsageStats {
 export async function getToolUsageStats(
   days: number = 7,
 ): Promise<ToolUsageStats> {
-  const response = await fetch(
+  const response = await apiFetch(
     `${API_ENDPOINTS.BASE_URL}/chat/tool-usage?days=${days}`,
     {
       headers: getAuthHeaders(),
@@ -3206,12 +3479,34 @@ export async function respondToConfirmation(
   confirmationId: string,
   confirmed: boolean,
 ): Promise<{ success: boolean; confirmationId: string }> {
-  const response = await fetch(`${API_ENDPOINTS.BASE_URL}/chat/confirm`, {
+  const response = await apiFetch(`${API_ENDPOINTS.BASE_URL}/chat/confirm`, {
     method: 'POST',
     headers: getAuthHeaders(),
     body: JSON.stringify({ confirmationId, confirmed }),
   });
   return handleResponse<{ success: boolean; confirmationId: string }>(response);
+}
+
+/**
+ * 响应深度研究计划确认请求（方案第⑤项）
+ *
+ * 确认后研究图的续跑输出走原 /chat/prompt 的 SSE 连接（后端 runner 持有原始 res），
+ * 本端点只 resolve 挂起并立即返回。
+ * @returns success=false 表示无对应挂起（已超时取消/服务重启丢失），前端应关闭弹窗并提示
+ */
+export async function respondToResearchPlan(
+  threadId: string,
+  confirmed: boolean,
+): Promise<{ success: boolean; threadId: string }> {
+  const response = await apiFetch(
+    `${API_ENDPOINTS.BASE_URL}/chat/research/resume`,
+    {
+      method: 'POST',
+      headers: getAuthHeaders(),
+      body: JSON.stringify({ threadId, confirmed }),
+    },
+  );
+  return handleResponse<{ success: boolean; threadId: string }>(response);
 }
 
 // ============================================
@@ -3298,7 +3593,7 @@ export interface RateLimiterStatus {
 
 /** 获取缓存统计 */
 export async function getCacheStats(): Promise<CacheStats> {
-  const response = await fetch(API_ENDPOINTS.CACHE_STATS, {
+  const response = await apiFetch(API_ENDPOINTS.CACHE_STATS, {
     headers: getAuthHeaders(),
   });
   return handleResponse<CacheStats>(response);
@@ -3306,7 +3601,7 @@ export async function getCacheStats(): Promise<CacheStats> {
 
 /** 获取缓存配置 */
 export async function getCacheConfig(): Promise<CacheConfig> {
-  const response = await fetch(API_ENDPOINTS.CACHE_CONFIG, {
+  const response = await apiFetch(API_ENDPOINTS.CACHE_CONFIG, {
     headers: getAuthHeaders(),
   });
   return handleResponse<CacheConfig>(response);
@@ -3316,7 +3611,7 @@ export async function getCacheConfig(): Promise<CacheConfig> {
 export async function updateCacheConfig(
   config: Partial<CacheConfig>,
 ): Promise<{ success: boolean; message: string }> {
-  const response = await fetch(API_ENDPOINTS.CACHE_CONFIG, {
+  const response = await apiFetch(API_ENDPOINTS.CACHE_CONFIG, {
     method: 'POST',
     headers: getAuthHeaders(),
     body: JSON.stringify(config),
@@ -3347,7 +3642,7 @@ export async function requestCompletionStream(
   onDelta: (text: string) => void,
   signal?: AbortSignal,
 ): Promise<void> {
-  const response = await fetch(`${API_BASE_URL}/ai/completion`, {
+  const response = await apiFetch(`${API_BASE_URL}/ai/completion`, {
     method: 'POST',
     headers: getAuthHeaders(),
     body: JSON.stringify(payload),
@@ -3444,7 +3739,7 @@ export async function requestCompletion(
   payload: { mode: CompletionMode; context: string; instruction?: string },
   signal?: AbortSignal,
 ): Promise<string> {
-  const response = await fetch(`${API_BASE_URL}/ai/complete`, {
+  const response = await apiFetch(`${API_BASE_URL}/ai/complete`, {
     method: 'POST',
     headers: getAuthHeaders(),
     body: JSON.stringify(payload),
@@ -3467,7 +3762,7 @@ export async function clearCache(): Promise<{
   success: boolean;
   message: string;
 }> {
-  const response = await fetch(API_ENDPOINTS.CACHE_CLEAR, {
+  const response = await apiFetch(API_ENDPOINTS.CACHE_CLEAR, {
     method: 'POST',
     headers: getAuthHeaders(),
   });
@@ -3476,7 +3771,7 @@ export async function clearCache(): Promise<{
 
 /** 获取限流器状态 */
 export async function getRateLimiterStatus(): Promise<RateLimiterStatus> {
-  const response = await fetch(API_ENDPOINTS.RATE_LIMITER_STATUS, {
+  const response = await apiFetch(API_ENDPOINTS.RATE_LIMITER_STATUS, {
     headers: getAuthHeaders(),
   });
   return handleResponse<RateLimiterStatus>(response);
@@ -3484,7 +3779,7 @@ export async function getRateLimiterStatus(): Promise<RateLimiterStatus> {
 
 /** 获取限流器配置 */
 export async function getRateLimiterConfig(): Promise<RateLimiterConfig> {
-  const response = await fetch(API_ENDPOINTS.RATE_LIMITER_CONFIG, {
+  const response = await apiFetch(API_ENDPOINTS.RATE_LIMITER_CONFIG, {
     headers: getAuthHeaders(),
   });
   return handleResponse<RateLimiterConfig>(response);
@@ -3494,7 +3789,7 @@ export async function getRateLimiterConfig(): Promise<RateLimiterConfig> {
 export async function updateRateLimiterConfig(
   config: Partial<RateLimiterConfig>,
 ): Promise<{ success: boolean; message: string }> {
-  const response = await fetch(API_ENDPOINTS.RATE_LIMITER_CONFIG, {
+  const response = await apiFetch(API_ENDPOINTS.RATE_LIMITER_CONFIG, {
     method: 'POST',
     headers: getAuthHeaders(),
     body: JSON.stringify(config),
@@ -3556,7 +3851,7 @@ export interface MineruConfigResponse {
  * 查询 MinerU 配置状态
  */
 export async function getMineruConfig(): Promise<MineruConfigResponse> {
-  const response = await fetch(API_ENDPOINTS.MINERU_CONFIG, {
+  const response = await apiFetch(API_ENDPOINTS.MINERU_CONFIG, {
     method: 'GET',
     headers: getAuthHeaders(),
   });
@@ -3573,7 +3868,7 @@ export async function updateMineruConfig(payload: {
   apiToken?: string;
   modelVersion?: string;
 }): Promise<MineruConfigResponse> {
-  const response = await fetch(API_ENDPOINTS.MINERU_CONFIG, {
+  const response = await apiFetch(API_ENDPOINTS.MINERU_CONFIG, {
     method: 'PUT',
     headers: { ...getAuthHeaders(), 'Content-Type': 'application/json' },
     body: JSON.stringify(payload),
@@ -3639,7 +3934,7 @@ export interface EmbeddingSwitchResult {
 
 /** 获取当前嵌入配置（模式 / Ollama / 云端 / 供应商预设） */
 export async function getEmbeddingConfig(): Promise<EmbeddingConfigResponse> {
-  const response = await fetch(API_ENDPOINTS.EMBEDDING_CONFIG, {
+  const response = await apiFetch(API_ENDPOINTS.EMBEDDING_CONFIG, {
     method: 'GET',
     headers: getAuthHeaders(),
   });
@@ -3656,7 +3951,7 @@ export async function testEmbeddingConfig(payload: {
   ollama?: SaveEmbeddingConfigPayload['ollama'];
   cloud?: SaveEmbeddingConfigPayload['cloud'];
 }): Promise<EmbeddingTestResult> {
-  const response = await fetch(API_ENDPOINTS.EMBEDDING_TEST, {
+  const response = await apiFetch(API_ENDPOINTS.EMBEDDING_TEST, {
     method: 'POST',
     headers: getAuthHeaders(),
     body: JSON.stringify(payload),
@@ -3672,7 +3967,7 @@ export async function testEmbeddingConfig(payload: {
 export async function saveEmbeddingConfig(
   payload: SaveEmbeddingConfigPayload,
 ): Promise<EmbeddingSwitchResult> {
-  const response = await fetch(API_ENDPOINTS.EMBEDDING_CONFIG, {
+  const response = await apiFetch(API_ENDPOINTS.EMBEDDING_CONFIG, {
     method: 'POST',
     headers: getAuthHeaders(),
     body: JSON.stringify(payload),
@@ -3687,7 +3982,7 @@ export async function saveEmbeddingConfig(
 export async function toggleLocalEmbedding(
   localEnabled: boolean,
 ): Promise<EmbeddingSwitchResult> {
-  const response = await fetch(API_ENDPOINTS.EMBEDDING_SWITCH, {
+  const response = await apiFetch(API_ENDPOINTS.EMBEDDING_SWITCH, {
     method: 'POST',
     headers: getAuthHeaders(),
     body: JSON.stringify({ localEnabled }),
@@ -3757,7 +4052,7 @@ export async function rebuildEmbeddingIndex(): Promise<{
   enqueued?: number;
   progress?: ReindexProgress;
 }> {
-  const response = await fetch(API_ENDPOINTS.EMBEDDING_REBUILD, {
+  const response = await apiFetch(API_ENDPOINTS.EMBEDDING_REBUILD, {
     method: 'POST',
     headers: getAuthHeaders(),
   });
@@ -3777,7 +4072,7 @@ export async function getRebuildProgress(): Promise<{
   success: boolean;
   progress: ReindexProgress | null;
 }> {
-  const response = await fetch(API_ENDPOINTS.EMBEDDING_REBUILD_STATUS, {
+  const response = await apiFetch(API_ENDPOINTS.EMBEDDING_REBUILD_STATUS, {
     method: 'GET',
     headers: getAuthHeaders(),
   });
@@ -3798,7 +4093,7 @@ export async function getRebuildProgress(): Promise<{
  */
 export async function fetchLatestVersion(): Promise<AppVersionInfo | null> {
   try {
-    const response = await fetch(`${API_BASE_URL}/download/version.json`);
+    const response = await apiFetch(`${API_BASE_URL}/download/version.json`);
     if (!response.ok) return null;
     const data = (await response.json()) as AppVersionInfo;
     // 基本结构防呆：版本号或下载地址缺失视为无效文件
@@ -3895,7 +4190,7 @@ export interface KgStatsResponse {
 export async function getKgGraph(
   limit: number = 300,
 ): Promise<KgGraphResponse> {
-  const response = await fetch(`${API_ENDPOINTS.KG_GRAPH}?limit=${limit}`, {
+  const response = await apiFetch(`${API_ENDPOINTS.KG_GRAPH}?limit=${limit}`, {
     headers: getAuthHeaders(),
   });
   return handleResponse<KgGraphResponse>(response);
@@ -3905,7 +4200,7 @@ export async function getKgGraph(
 export async function getKgDocumentGraph(
   documentId: number,
 ): Promise<KgDocGraphResponse> {
-  const response = await fetch(
+  const response = await apiFetch(
     `${API_ENDPOINTS.KG_GRAPH}/document/${documentId}`,
     { headers: getAuthHeaders() },
   );
@@ -3914,7 +4209,7 @@ export async function getKgDocumentGraph(
 
 /** 拉取 KG 统计（实体/三元组规模、嵌入覆盖率、top 关系、队列状态、索引快照） */
 export async function getKgStats(): Promise<KgStatsResponse> {
-  const response = await fetch(API_ENDPOINTS.KG_STATS, {
+  const response = await apiFetch(API_ENDPOINTS.KG_STATS, {
     headers: getAuthHeaders(),
   });
   return handleResponse<KgStatsResponse>(response);
@@ -3939,7 +4234,7 @@ export interface KgTriggerResponse {
 
 /** 全量提取：把所有「当前生效版本尚未成功抽取」的文档入队并后台执行 */
 export async function triggerKgExtractAll(): Promise<KgTriggerResponse> {
-  const response = await fetch(API_ENDPOINTS.KG_EXTRACT_ALL, {
+  const response = await apiFetch(API_ENDPOINTS.KG_EXTRACT_ALL, {
     method: 'POST',
     headers: getAuthHeaders(),
   });
@@ -3950,7 +4245,7 @@ export async function triggerKgExtractAll(): Promise<KgTriggerResponse> {
 export async function triggerKgExtractDocument(
   documentId: number,
 ): Promise<KgTriggerResponse> {
-  const response = await fetch(
+  const response = await apiFetch(
     `${API_ENDPOINTS.KG_EXTRACT_DOCUMENT}/${documentId}`,
     {
       method: 'POST',
@@ -3969,7 +4264,7 @@ export async function triggerKgExtractDocument(
 export async function interpretDiskItem(
   req: DiskInterpretRequest,
 ): Promise<DiskInterpretResult> {
-  const response = await fetch(API_ENDPOINTS.DISK_INTERPRET, {
+  const response = await apiFetch(API_ENDPOINTS.DISK_INTERPRET, {
     method: 'POST',
     headers: getAuthHeaders(),
     body: JSON.stringify(req),
@@ -3984,7 +4279,7 @@ export async function interpretDiskItem(
 export async function analyzeDiskReport(
   req: DiskReportRequest,
 ): Promise<DiskReportResult> {
-  const response = await fetch(API_ENDPOINTS.DISK_REPORT, {
+  const response = await apiFetch(API_ENDPOINTS.DISK_REPORT, {
     method: 'POST',
     headers: getAuthHeaders(),
     body: JSON.stringify(req),
@@ -3999,7 +4294,7 @@ export async function analyzeDiskReport(
 export async function askDiskFollowup(
   req: DiskFollowupRequest,
 ): Promise<{ answer: string }> {
-  const response = await fetch(API_ENDPOINTS.DISK_FOLLOWUP, {
+  const response = await apiFetch(API_ENDPOINTS.DISK_FOLLOWUP, {
     method: 'POST',
     headers: getAuthHeaders(),
     body: JSON.stringify(req),
@@ -4018,7 +4313,7 @@ export async function startDiskChat(
   req: DiskChatRequest,
   signal?: AbortSignal,
 ): Promise<Response> {
-  return fetch(API_ENDPOINTS.DISK_CHAT, {
+  return apiFetch(API_ENDPOINTS.DISK_CHAT, {
     method: 'POST',
     headers: getAuthHeaders(),
     body: JSON.stringify(req),
@@ -4033,7 +4328,7 @@ export async function startDiskChat(
 export async function submitDiskToolResult(
   req: DiskToolResultPayload,
 ): Promise<{ accepted: boolean; reason?: string }> {
-  const response = await fetch(API_ENDPOINTS.DISK_TOOL_RESULT, {
+  const response = await apiFetch(API_ENDPOINTS.DISK_TOOL_RESULT, {
     method: 'POST',
     headers: getAuthHeaders(),
     body: JSON.stringify(req),
@@ -4050,7 +4345,7 @@ export async function submitDiskToolResult(
 export async function createDiskDeliveryTask(
   digest: DiskDigest,
 ): Promise<DiskReportTaskView> {
-  const response = await fetch(API_ENDPOINTS.DISK_DELIVERY_TASKS, {
+  const response = await apiFetch(API_ENDPOINTS.DISK_DELIVERY_TASKS, {
     method: 'POST',
     headers: getAuthHeaders(),
     body: JSON.stringify(digest),
@@ -4062,7 +4357,7 @@ export async function createDiskDeliveryTask(
 export async function getDiskDeliveryTask(
   id: string,
 ): Promise<DiskReportTaskView> {
-  const response = await fetch(
+  const response = await apiFetch(
     `${API_ENDPOINTS.DISK_DELIVERY_TASKS}/${encodeURIComponent(id)}`,
     { headers: getAuthHeaders() },
   );
@@ -4073,7 +4368,7 @@ export async function getDiskDeliveryTask(
 export async function retryDiskDeliveryTask(
   id: string,
 ): Promise<DiskReportTaskView> {
-  const response = await fetch(
+  const response = await apiFetch(
     `${API_ENDPOINTS.DISK_DELIVERY_TASKS}/${encodeURIComponent(id)}/retry`,
     { method: 'POST', headers: getAuthHeaders() },
   );
@@ -4085,7 +4380,7 @@ export async function updateDiskDeliveryRecipients(
   id: string,
   input: DiskRecipientInput,
 ): Promise<DiskReportTaskView> {
-  const response = await fetch(
+  const response = await apiFetch(
     `${API_ENDPOINTS.DISK_DELIVERY_TASKS}/${encodeURIComponent(id)}/recipients`,
     {
       method: 'POST',

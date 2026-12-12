@@ -94,6 +94,230 @@ export function sendMetadata(
 }
 
 /**
+ * 发送 agent_status 事件（Supervisor 编排可见性，方案第④项）
+ *
+ * 前端不认识此事件时按未知事件忽略，不影响现有 6 种事件契约（扩展而非破坏）。
+ * 载荷经 zod safeParse 校验，失败只记日志并跳过写入（同 sendCitations 的
+ * fail-open 契约：绝不让校验失败阻断 SSE 关闭）。
+ */
+export const AgentStatusEventSchema = z.object({
+  /** 编排阶段：dispatch=Supervisor 分派决策 / start=专家开始执行 / fallback=回落兜底 */
+  phase: z.enum(['dispatch', 'start', 'fallback']),
+  /** Agent id（general/search/analysis/creative/document 或 direct） */
+  agentId: z.string(),
+  /** Agent 中文名（用于前端直接展示） */
+  agentName: z.string(),
+  /** Supervisor 给该 Agent 的任务说明（dispatch 时有值） */
+  instruction: z.string().optional(),
+  /** 回落原因（fallback 时有值） */
+  reason: z.string().optional(),
+});
+
+export type AgentStatusEvent = z.infer<typeof AgentStatusEventSchema>;
+
+export function sendAgentStatus(
+  res: Response | undefined,
+  event: AgentStatusEvent,
+) {
+  if (!res || res.writableEnded) return;
+  const parsed = AgentStatusEventSchema.safeParse(event);
+  if (!parsed.success) {
+    logger.warn('agent_status 事件载荷校验失败，跳过写入', {
+      module: 'SseWriter',
+      error: parsed.error.message,
+    });
+    return;
+  }
+  res.write(`event: agent_status\ndata: ${JSON.stringify(parsed.data)}\n\n`);
+}
+
+/**
+ * 发送 research_plan 事件（深度研究 Agent 的计划确认请求，方案第⑤项）
+ *
+ * planner 节点产出研究计划后、LangGraph interrupt 暂停等用户确认时发送。
+ * 前端弹计划确认对话框（开始研究 / 取消），确认结果经
+ * POST /chat/research/resume 回传（threadId 关联挂起的图执行）。
+ * 前端不认识此事件时按未知事件忽略（fail-open，同 agent_status）。
+ */
+export const ResearchPlanEventSchema = z.object({
+  /** 研究执行的关联 id（前端确认时回传，用于定位挂起的图线程） */
+  threadId: z.string(),
+  /** 用户原始研究问题 */
+  question: z.string(),
+  /** 研究计划步骤（≤6 条，由 planner LLM 产出） */
+  steps: z
+    .array(
+      z.object({
+        /** 子问题（计划条目） */
+        question: z.string(),
+        /** 检索来源：kb=知识库 / web=联网搜索 / both=两路都查 */
+        source: z.enum(['kb', 'web', 'both']),
+      }),
+    )
+    .max(6),
+});
+
+export type ResearchPlanEvent = z.infer<typeof ResearchPlanEventSchema>;
+
+export function sendResearchPlan(
+  res: Response | undefined,
+  event: ResearchPlanEvent,
+) {
+  if (!res || res.writableEnded) return;
+  const parsed = ResearchPlanEventSchema.safeParse(event);
+  if (!parsed.success) {
+    logger.warn('research_plan 事件载荷校验失败，跳过写入', {
+      module: 'SseWriter',
+      error: parsed.error.message,
+    });
+    return;
+  }
+  res.write(`event: research_plan\ndata: ${JSON.stringify(parsed.data)}\n\n`);
+}
+
+/**
+ * 发送 agent_node 事件（研究图节点级进度可见性，方案第⑤项）
+ *
+ * phase: start=节点开始执行 / end=节点执行完成。
+ * 前端可展示"正在拆解计划 / 正在并行检索 / 正在核查事实…"等进度，
+ * 不认识时按未知事件忽略。
+ */
+export const AgentNodeEventSchema = z.object({
+  phase: z.enum(['start', 'end']),
+  /** 节点名（planner/searcher/merger/fact_checker/writer，编排为 s1/reflection/synthesizer） */
+  node: z.string(),
+  /** 中文标签（前端直接展示） */
+  label: z.string(),
+  /** 附加信息（end 时可带产出摘要，如证据条数） */
+  detail: z.string().optional(),
+  /** 多轮编排 runId（研究图不填，向后兼容） */
+  runId: z.string().optional(),
+  /** 节点类别：step=执行步骤 / reflection=反思评估 / synthesizer=汇总 */
+  kind: z.enum(['step', 'reflection', 'synthesizer']).optional(),
+  /** 节点 id：step 为 s1/s2…；reflection 为 reflection；synthesizer 为 synthesizer。轮次见 round 字段 */
+  stepId: z.string().optional(),
+  /** 当前轮次（从 1 开始） */
+  round: z.number().optional(),
+  /** 该节点的 Agent id（step 时有值） */
+  agentId: z.string().optional(),
+  /**
+   * 节点执行结果：true=成功 / false=失败（仅 end 事件携带）。
+   * 编排的 Agent 级熔断会让单步失败后继续跑其余步骤，
+   * 前端据此把失败节点标红，而不是误判为完成。
+   */
+  ok: z.boolean().optional(),
+});
+
+export type AgentNodeEvent = z.infer<typeof AgentNodeEventSchema>;
+
+export function sendAgentNode(
+  res: Response | undefined,
+  event: AgentNodeEvent,
+) {
+  if (!res || res.writableEnded) return;
+  const parsed = AgentNodeEventSchema.safeParse(event);
+  if (!parsed.success) {
+    logger.warn('agent_node 事件载荷校验失败，跳过写入', {
+      module: 'SseWriter',
+      error: parsed.error.message,
+    });
+    return;
+  }
+  res.write(`event: agent_node\ndata: ${JSON.stringify(parsed.data)}\n\n`);
+}
+
+/**
+ * 发送 orchestration_plan 事件（多轮编排计划可见性）
+ *
+ * runner 在 planOrchestration 判定步骤 ≥ 2、进入图之前发送，前端据此渲染
+ * 整条编排流水线（s1..sN）的初始骨架，后续 agent_node 事件按 stepId 回填进度。
+ * 前端不认识此事件时按未知事件忽略（fail-open，同 agent_node）。
+ */
+export const OrchestrationPlanEventSchema = z.object({
+  /** 本次编排的 runId */
+  runId: z.string(),
+  /** 最大轮次（含首轮） */
+  maxRounds: z.number().int().min(1).max(5),
+  /** 计划步骤（1~4 条） */
+  steps: z
+    .array(
+      z.object({
+        /** 步骤 id（s1/s2…） */
+        stepId: z.string(),
+        /** Agent id（general/research） */
+        agentId: z.string(),
+        /** Agent 中文名（前端直接展示） */
+        agentName: z.string(),
+        /** 该步骤的子任务说明 */
+        instruction: z.string(),
+      }),
+    )
+    .min(1)
+    .max(4),
+});
+
+export type OrchestrationPlanEvent = z.infer<
+  typeof OrchestrationPlanEventSchema
+>;
+
+export function sendOrchestrationPlan(
+  res: Response | undefined,
+  event: OrchestrationPlanEvent,
+): void {
+  if (!res || res.writableEnded) return;
+  const parsed = OrchestrationPlanEventSchema.safeParse(event);
+  if (!parsed.success) {
+    logger.warn('orchestration_plan 事件载荷校验失败，跳过写入', {
+      module: 'SseWriter',
+      error: parsed.error.message,
+    });
+    return;
+  }
+  res.write(
+    `event: orchestration_plan\ndata: ${JSON.stringify(parsed.data)}\n\n`,
+  );
+}
+
+/**
+ * 发送 research_evidence 事件（研究证据增量可见性，方案第⑤项）
+ *
+ * searcher/merger 节点每产出/归并一批证据时发送，前端可实时展示检索命中。
+ * snippet 截断到 120 字符，防止 SSE 帧过大。
+ */
+export const ResearchEvidenceEventSchema = z.object({
+  /** 证据来源：kb=知识库文档 / web=联网网页 */
+  source: z.enum(['kb', 'web']),
+  /** 标题（文档标题或网页 title） */
+  title: z.string(),
+  /** 片段摘要（出站前已截断到 120 字符） */
+  snippet: z.string().max(120),
+  /** 知识库文档 id（kb 来源时存在） */
+  documentId: z.string().optional(),
+  /** 网页 URL（web 来源时存在） */
+  url: z.string().optional(),
+});
+
+export type ResearchEvidenceEvent = z.infer<typeof ResearchEvidenceEventSchema>;
+
+export function sendResearchEvidence(
+  res: Response | undefined,
+  event: ResearchEvidenceEvent,
+) {
+  if (!res || res.writableEnded) return;
+  const parsed = ResearchEvidenceEventSchema.safeParse(event);
+  if (!parsed.success) {
+    logger.warn('research_evidence 事件载荷校验失败，跳过写入', {
+      module: 'SseWriter',
+      error: parsed.error.message,
+    });
+    return;
+  }
+  res.write(
+    `event: research_evidence\ndata: ${JSON.stringify(parsed.data)}\n\n`,
+  );
+}
+
+/**
  * 发送 citations 事件（RAG 引用列表）
  *
  * 流式回答结束后、res.end() 前一次性发送；出口处 zod safeParse 校验载荷，
@@ -285,6 +509,19 @@ export function sendFileCard(
 }
 
 /**
+ * 文档生成失败回执的数据结构
+ *
+ * 既是 document_failed SSE 事件负载，也是随助手消息持久化的字段
+ * （服务端现在是 assistant 消息唯一写入方，失败回执同样由服务端落库）。
+ */
+export interface DocumentFailurePayload {
+  filename: string;
+  format: string;
+  /** 失败原因（面向用户的简短描述） */
+  reason: string;
+}
+
+/**
  * 发送 document_failed 事件（generate_document 生成失败回执）
  *
  * 背景：延迟落盘路径（模型只给 title+format，正文走回复正文通道）在
@@ -293,15 +530,39 @@ export function sendFileCard(
  */
 export function sendDocumentFailed(
   res: Response | undefined,
-  data: {
-    filename: string;
-    format: string;
-    /** 失败原因（面向用户的简短描述） */
-    reason: string;
-  },
+  data: DocumentFailurePayload,
 ) {
   if (!res || res.writableEnded) return;
   res.write(`event: document_failed\ndata: ${JSON.stringify(data)}\n\n`);
+}
+
+/**
+ * 交付回执（delivery_receipt）
+ *
+ * 背景：过去"已发送/已登记"是拼进助手回答正文的，输出自检重写正文时
+ * 会把这段冲掉，用户明明收到了邮件却看不到任何说明。
+ * 现在交付状态作为独立 SSE 事件下发，前端渲染成回执卡片，
+ * 状态不再依赖 LLM 文本。
+ */
+export interface DeliveryReceiptPayload {
+  dedupeKey: string;
+  success: boolean;
+  channel: string;
+  delivered: number;
+  errors?: string[];
+  /** 拒发时的缺失附件清单（与 delivery-executor 的 DeliveryReceipt 对齐） */
+  missingAttachments?: Array<{ filename: string; url: string }>;
+  refIds?: string[];
+  idempotentHit?: boolean;
+  sentAt: number;
+}
+
+export function sendDeliveryReceipt(
+  res: Response | undefined,
+  data: DeliveryReceiptPayload,
+) {
+  if (!res || res.writableEnded) return;
+  res.write(`event: delivery_receipt\ndata: ${JSON.stringify(data)}\n\n`);
 }
 
 /**

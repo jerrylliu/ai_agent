@@ -9,6 +9,8 @@ import {
   buildDocumentBody,
   extractDocumentBody,
   isSystemAssetImageLine,
+  detectRequestedDocumentFormat,
+  extractDocumentTitle,
 } from './doc-body.js';
 
 describe('buildDocumentBody', () => {
@@ -212,5 +214,77 @@ describe('buildDocumentBody 与标记配合', () => {
     expect(
       buildDocumentBody(text, new Set(['https://cdn.example.com/a.png'])),
     ).toBe('用户图片行');
+  });
+});
+
+describe('buildDocumentBody（寒暄清洗）', () => {
+  it('剥离开场白，保留标题与正文', () => {
+    const text = '好的，这是为你整理的报告：\n\n# 科技新闻\n\n正文内容';
+    expect(buildDocumentBody(text, new Set())).toBe(
+      '# 科技新闻\n\n正文内容',
+    );
+  });
+
+  it('剥离结尾客套话', () => {
+    const text = '# 报告\n\n正文内容\n\n希望这份报告对你有帮助。';
+    expect(buildDocumentBody(text, new Set())).toBe('# 报告\n\n正文内容');
+  });
+
+  it('标题行不会被当成开场白', () => {
+    const text = '# 这是标题\n\n正文';
+    expect(buildDocumentBody(text, new Set())).toBe('# 这是标题\n\n正文');
+  });
+
+  it('普通正文不被误删', () => {
+    expect(buildDocumentBody('用户图片行', new Set())).toBe('用户图片行');
+  });
+
+  it('不以冒号结尾的疑似正文不会被误删', () => {
+    const text = '这是第一部分\n\n正文内容';
+    expect(buildDocumentBody(text, new Set())).toBe(text);
+  });
+});
+
+describe('detectRequestedDocumentFormat（交付契约：格式推导）', () => {
+  it('识别 pdf / word / excel / html / markdown', () => {
+    expect(detectRequestedDocumentFormat('生成一个12月科技新闻的pdf文档')).toBe(
+      'pdf',
+    );
+    expect(detectRequestedDocumentFormat('帮我导出成 Word')).toBe('docx');
+    expect(detectRequestedDocumentFormat('做成 xlsx 表格文件')).toBe('xlsx');
+    expect(detectRequestedDocumentFormat('输出成 html 网页文件')).toBe('html');
+    expect(detectRequestedDocumentFormat('给我一份 markdown')).toBe('md');
+  });
+
+  it('未明确格式 → 默认 docx（可编辑）', () => {
+    expect(detectRequestedDocumentFormat('生成一个文档')).toBe('docx');
+    expect(detectRequestedDocumentFormat('')).toBe('docx');
+  });
+});
+
+describe('extractDocumentTitle（交付契约：标题推导）', () => {
+  it('优先取正文里的第一个一/二级标题', () => {
+    const answer = '好的，内容如下：\n\n# 2026年12月科技新闻汇总\n\n正文...';
+    expect(extractDocumentTitle(answer, '生成pdf')).toBe(
+      '2026年12月科技新闻汇总',
+    );
+  });
+
+  it('没有标题时取第一行可读文本，并清理 Markdown 修饰符', () => {
+    const answer = '**科技简报**\n\n正文...';
+    expect(extractDocumentTitle(answer, '生成pdf')).toBe('科技简报');
+  });
+
+  it('正文无可用文本 → 回退用户原话；再兜底为"未命名文档"', () => {
+    expect(
+      extractDocumentTitle('![图](https://x.com/a.png)', '生成科技新闻pdf'),
+    ).toBe('生成科技新闻pdf');
+    expect(extractDocumentTitle('', '')).toBe('未命名文档');
+  });
+
+  it('清理文件名非法字符并截断 40 字', () => {
+    const title = extractDocumentTitle('# a/b:c*?"<>|\n正文', 'x');
+    expect(title).not.toMatch(/[\\/:*?"<>|]/);
+    expect(extractDocumentTitle('# ' + 'a'.repeat(80), 'x').length).toBe(40);
   });
 });

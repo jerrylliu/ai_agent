@@ -182,6 +182,22 @@ describe('HumanInTheLoop', () => {
       expect(resolvedValue).toBe(false);
     });
 
+    it('扁平化 MCP 工具（mcp_<server>_<tool>）也必须人工确认', async () => {
+      await loadModule();
+      // 回归：此前只查静态 CONFIRMATION_CONFIG，mcp_ 前缀工具会拿到 undefined 直接放行
+      const promise = mod.requestConfirmation('mcp_github_create_issue', {
+        title: 'demo',
+      });
+
+      const pending = mod.listPendingConfirmationsForUser('default');
+      expect(
+        pending.some((item: any) => item.toolName === 'mcp_github_create_issue'),
+      ).toBe(true);
+
+      mod.handleConfirmationResponse(promise.confirmationId, false);
+      await expect(promise).resolves.toBe(false);
+    });
+
     it('handleConfirmationResponse 对不存在的 ID 应返回 false', async () => {
       await loadModule();
       expect(mod.handleConfirmationResponse('nonexistent', true)).toBe(false);

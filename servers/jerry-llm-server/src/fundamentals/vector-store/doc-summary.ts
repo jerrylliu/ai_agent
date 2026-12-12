@@ -44,8 +44,10 @@ import { computeChunkHash } from './vector-crud.js';
 /** 摘要生成模型（速度快、成本低，与查询改写同一档位） */
 const SUMMARY_MODEL_ID = 'deepseek:deepseek-v4-flash';
 
-/** LLM 摘要超时（ms）：送入最多 6000 字符，8s 足够；超时走抽取式兜底 */
-const SUMMARY_TIMEOUT_MS = 8000;
+/** LLM 摘要超时（ms）：送入最多 6000 字符；8s 在 DeepSeek 慢响应尖峰期降级率 ~20%，
+ *  放宽到 20s 压低降级率（降级摘要走抽取式兜底，增益弱于 LLM 摘要），
+ *  入库链路在后台任务中，不阻塞用户请求，放宽超时无交互代价 */
+const SUMMARY_TIMEOUT_MS = 20000;
 
 /** 送入 LLM 的正文截断上限（字符）：防巨型文档撑爆请求；头部信息密度最高 */
 export const SUMMARY_SOURCE_MAX_CHARS = 6000;
@@ -118,6 +120,9 @@ export function extractiveSummaryFallback(title: string, text: string): string {
 export function buildSummaryChunkMetadata(
   baseMetadata: Record<string, unknown>,
   summaryText: string,
+  /** 摘要生成方式：true=LLM 生成，false=抽取式兜底。缺省不写入（兼容旧数据），
+   *  写入后可供评测定向重试 / 生产死信补偿按 metadata 定位降级摘要 */
+  byLLM?: boolean,
 ): Record<string, unknown> {
   return {
     ...baseMetadata,
@@ -125,6 +130,7 @@ export function buildSummaryChunkMetadata(
     doc_type: 'summary',
     chunk_role: 'summary',
     chunk_hash: computeChunkHash(summaryText),
+    ...(byLLM === undefined ? {} : { summary_by_llm: byLLM }),
   };
 }
 
@@ -317,7 +323,7 @@ export async function addDocSummaryChunk(
     await deduplicateSummaryChunks(store, documentId);
 
     // 3. 构造单块 Document（继承 baseMetadata：版本过滤/删除联动自动生效）
-    const metadata = buildSummaryChunkMetadata(baseMetadata, summary);
+    const metadata = buildSummaryChunkMetadata(baseMetadata, summary, byLLM);
     const doc = new Document({ pageContent: summary, metadata });
 
     // 4. 写入 ChromaDB（信号量保护，与 addDocuments/addImageChunks 一致；

@@ -1,4 +1,8 @@
-import { Injectable, NotFoundException } from '@nestjs/common';
+import {
+  ForbiddenException,
+  Injectable,
+  NotFoundException,
+} from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { MoreThan, Repository } from 'typeorm';
 import { ChatHistory } from '../entities/chat-history.entity';
@@ -9,6 +13,7 @@ import { MessageFeedback } from '../entities/message-feedback.entity';
 import { AutoEvaluation } from '../entities/auto-evaluation.entity';
 import { GeneratedDocument } from '../entities/generated-document.entity';
 import { logger } from '../fundamentals/logger';
+import { buildDocumentAccessUrls } from '../fundamentals/document-access-token.js';
 import {
   publishChatHistoryEvent,
   publishSessionDeletedEvent,
@@ -88,6 +93,53 @@ export class SessionService {
   ) {}
 
   // 保存对话记录
+  /**
+   * 会话归属校验（IDOR 防护）。
+   *
+   * 语义：
+   *   - userId 缺省：内部可信调用（飞书入站、定时任务、Agent 工具），跳过校验；
+   *   - 会话不存在：返回 null，调用方按"新会话"继续创建；
+   *   - 会话存在但归属不符：抛 403，绝不允许读写他人会话。
+   *
+   * 历史数据的 userId 可能为空（早期未登录阶段），统一归入 default 命名空间。
+   */
+  private async assertSessionOwnership(
+    sessionId: string,
+    userId?: string,
+  ): Promise<Session | null> {
+    if (!userId) return null;
+    const session = await this.sessionRepository.findOne({
+      where: { sessionId },
+    });
+    if (!session) return null;
+    const owner = session.userId || 'default';
+    if (String(owner) !== String(userId)) {
+      logger.warn('会话归属校验失败，已拒绝访问', {
+        module: 'SessionService',
+        sessionId,
+        userId,
+      });
+      throw new ForbiddenException('无权访问该会话');
+    }
+    return session;
+  }
+
+  /**
+   * 公开入口预检：SSE 等长流程在写响应头之前先确认会话归属，
+   * 避免越权请求占用流式连接。
+   */
+  async ensureSessionAccess(sessionId: string, userId?: string): Promise<void> {
+    await this.assertSessionOwnership(sessionId, userId);
+  }
+
+  /**
+   * 保存一条聊天记录。
+   *
+   * @param messageKey 幂等键（可选，放在最后避免打乱既有位置参数）。
+   *   同一会话下同一逻辑消息在重试 / 多副本下复用同一值，由
+   *   (sessionId, messageKey) 唯一索引兜底，重复提交只富化不插入。
+   *   不传时保持旧的"查最后一条"去重逻辑，兼容旧客户端。
+   */
   async saveChatHistory(
     sessionId: string,
     role: string,
@@ -99,6 +151,7 @@ export class SessionService {
     citations?: unknown[],
     documentFailures?: unknown[],
     diskActions?: unknown[],
+    messageKey?: string,
   ) {
     logger.debug('保存聊天记录', {
       module: 'SessionService',
@@ -127,60 +180,43 @@ export class SessionService {
     // 为什么需要：助手回复已改为服务端在 SSE 流结束后自动落库（ChatController 回调），
     // 但旧版客户端 / 工作流卡片富化保存仍会 POST /chat/history 提交同一条内容，
     // 前端保存重试也可能造成重复提交。
-    // 规则：与会话最后一条消息同角色且内容完全一致时视为重复：
-    //   - 若新保存携带 workflowCards 且已有记录缺失 → 视为客户端富化，仅补充卡片字段
-    //   - 否则直接返回已有记录，不再插入
-    const lastMessage = await this.chatHistoryRepository.findOne({
-      where: { sessionId },
-      order: { id: 'DESC' },
-    });
-    if (
-      lastMessage &&
-      lastMessage.role === role &&
-      lastMessage.content === content
-    ) {
-      // 富化补充：单遍检查全部富化字段，有任一缺失才 save 一次。
-      // 为什么不逐字段单独 save：一次回复可能同时携带多类富化（工作流卡片/
-      // 引用/失败回执），多次整行 save 既低效，且请求间并发时旧快照会覆盖
-      // 先写者刚补的字段。单遍单存让同一请求内的所有富化原子生效。
-      let enriched = false;
+    //
+    // 两条通道：
+    //   ① 携带 messageKey（新客户端）：以 (sessionId, messageKey) 唯一索引为准，
+    //      写入走 INSERT ... ON DUPLICATE KEY UPDATE（无变更自赋值），数据库原子去重；
+    //      重复提交读回既有行后只补富化字段、不插入。
+    //   ② 未携带 messageKey（旧客户端）：保持原有"与会话最后一条同角色同内容视为重复"，
+    //      兼容不传 key 的历史客户端，行为与改造前一致。
+    const enrichPayload = {
+      sessionId,
+      role,
+      source,
+      userId,
+      workflowCards,
+      citations,
+      documentFailures,
+      diskActions,
+    };
+
+    // 会话归属校验（IDOR 防护）：必须在写入任何消息之前完成，
+    // 避免消息已写进他人会话之后才发现越权（数据已被污染）。
+    // 会话不存在时返回 null，继续走下方"新会话"创建逻辑。
+    const session = await this.assertSessionOwnership(sessionId, userId);
+
+    // 旧通道（无幂等键）：保持"与会话最后一条同角色同内容视为重复"的兼容语义。
+    // 新客户端统一携带 messageKey，由下方数据库唯一索引原子去重，不再走此查询。
+    if (!messageKey) {
+      const lastMessage = await this.chatHistoryRepository.findOne({
+        where: { sessionId },
+        order: { id: 'DESC' },
+      });
       if (
-        workflowCards &&
-        workflowCards.length > 0 &&
-        !lastMessage.workflowCards
+        lastMessage &&
+        lastMessage.role === role &&
+        lastMessage.content === content
       ) {
-        lastMessage.workflowCards = JSON.stringify(workflowCards);
-        enriched = true;
+        return this.enrichExistingChatHistory(lastMessage, enrichPayload);
       }
-      if (citations && citations.length > 0 && !lastMessage.citations) {
-        lastMessage.citations = JSON.stringify(citations);
-        enriched = true;
-      }
-      if (
-        documentFailures &&
-        documentFailures.length > 0 &&
-        !lastMessage.documentFailures
-      ) {
-        lastMessage.documentFailures = JSON.stringify(documentFailures);
-        enriched = true;
-      }
-      if (diskActions && diskActions.length > 0 && !lastMessage.diskActions) {
-        lastMessage.diskActions = JSON.stringify(diskActions);
-        enriched = true;
-      }
-      if (enriched) {
-        await this.chatHistoryRepository.save(lastMessage);
-        // 富化字段落库后同样广播一次：服务端自动落库触发的那次刷新发生在富化之前，
-        // 不广播的话工作流卡片/引用要等下一次轮询才会出现（表现为闪一下消失）
-        publishChatHistoryEvent({
-          ownerUserId: lastMessage.userId || userId,
-          sessionId,
-          role,
-          source,
-          at: Date.now(),
-        });
-      }
-      return lastMessage;
     }
 
     const chatHistory = this.chatHistoryRepository.create({
@@ -211,14 +247,45 @@ export class SessionService {
         diskActions && diskActions.length > 0
           ? JSON.stringify(diskActions)
           : null,
+      // 幂等键：仅新客户端会传；未传时保持 NULL，不参与唯一索引去重
+      messageKey: messageKey ?? null,
     });
-    const savedHistory = await this.chatHistoryRepository.save(chatHistory);
+    let savedHistory: ChatHistory;
+    if (messageKey) {
+      // 幂等写入交给数据库唯一索引（(sessionId, messageKey)）：
+      // INSERT ... ON DUPLICATE KEY UPDATE 只做无变更的自赋值，重复提交既不插入也不抛错。
+      // 相比"先查后插 + catch ER_DUP_ENTRY 再重查"，既没有 check-then-act 竞态，
+      // 也不会把正常的"重复提交"分支塞进异常处理里。
+      const insertResult = await this.chatHistoryRepository
+        .createQueryBuilder()
+        .insert()
+        .into(ChatHistory)
+        .values(chatHistory)
+        .orUpdate(['messageKey'])
+        .execute();
 
-    // 检查是否需要更新会话标题
-    const session = await this.sessionRepository.findOne({
-      where: { sessionId },
-    });
+      // 唯一索引保证此刻必有一行：新插入或既有行，统一读回真实落库记录。
+      const persisted = await this.chatHistoryRepository.findOneOrFail({
+        where: { sessionId, messageKey },
+      });
 
+      // MySQL：新插入 affectedRows=1，命中唯一键且自赋值无变更时为 0
+      const inserted = Number(insertResult.raw?.affectedRows) === 1;
+      if (!inserted) {
+        logger.debug('聊天记录幂等键命中（唯一索引去重），走富化分支', {
+          module: 'SessionService',
+          sessionId,
+          role,
+          messageKey,
+        });
+        return this.enrichExistingChatHistory(persisted, enrichPayload);
+      }
+      savedHistory = persisted;
+    } else {
+      savedHistory = await this.chatHistoryRepository.save(chatHistory);
+    }
+
+    // 会话已在归属校验阶段读取：不存在则创建，存在则仅刷新 updatedAt
     if (!session) {
       // 创建新会话
       const newSession = this.sessionRepository.create({
@@ -257,8 +324,82 @@ export class SessionService {
     return savedHistory;
   }
 
+  /**
+   * 对已存在的同一条逻辑消息做富化（只补缺失字段，不插入）。
+   *
+   * 为什么单遍检查再单次 save：一次回复可能同时携带多类富化（工作流卡片 /
+   * 引用 / 失败回执 / 磁盘卡片），逐字段 save 既低效，且请求间并发时旧快照
+   * 会覆盖先写者刚补的字段。单遍单存让同一请求内的所有富化原子生效。
+   *
+   * @param existing 已命中的聊天记录（幂等键命中或并发唯一键冲突后重新查出）
+   * @param payload 本次请求携带的富化字段与广播所需上下文
+   * @returns 富化后的记录（与 existing 为同一对象引用）
+   */
+  private async enrichExistingChatHistory(
+    existing: ChatHistory,
+    payload: {
+      sessionId: string;
+      role: string;
+      source: 'web' | 'feishu';
+      userId: string;
+      workflowCards?: unknown[];
+      citations?: unknown[];
+      documentFailures?: unknown[];
+      diskActions?: unknown[];
+    },
+  ): Promise<ChatHistory> {
+    let enriched = false;
+    if (
+      payload.workflowCards &&
+      payload.workflowCards.length > 0 &&
+      !existing.workflowCards
+    ) {
+      existing.workflowCards = JSON.stringify(payload.workflowCards);
+      enriched = true;
+    }
+    if (
+      payload.citations &&
+      payload.citations.length > 0 &&
+      !existing.citations
+    ) {
+      existing.citations = JSON.stringify(payload.citations);
+      enriched = true;
+    }
+    if (
+      payload.documentFailures &&
+      payload.documentFailures.length > 0 &&
+      !existing.documentFailures
+    ) {
+      existing.documentFailures = JSON.stringify(payload.documentFailures);
+      enriched = true;
+    }
+    if (
+      payload.diskActions &&
+      payload.diskActions.length > 0 &&
+      !existing.diskActions
+    ) {
+      existing.diskActions = JSON.stringify(payload.diskActions);
+      enriched = true;
+    }
+    if (enriched) {
+      await this.chatHistoryRepository.save(existing);
+      // 富化字段落库后同样广播一次：服务端自动落库触发的那次刷新发生在富化之前，
+      // 不广播的话工作流卡片/引用要等下一次轮询才会出现（表现为闪一下消失）
+      publishChatHistoryEvent({
+        ownerUserId: existing.userId || payload.userId,
+        sessionId: payload.sessionId,
+        role: payload.role,
+        source: payload.source,
+        at: Date.now(),
+      });
+    }
+    return existing;
+  }
+
   // 获取会话历史
-  async getSessionHistory(sessionId: string) {
+  async getSessionHistory(sessionId: string, userId?: string) {
+    // 公开入口必须带 userId（Controller 统一传入）；内部调用省略即信任
+    await this.assertSessionOwnership(sessionId, userId);
     const messages = await this.chatHistoryRepository.find({
       where: { sessionId },
       order: { createdAt: 'ASC' },
@@ -312,8 +453,7 @@ export class SessionService {
           filename: doc.filename,
           format: doc.format,
           sizeBytes: Number(doc.sizeBytes),
-          downloadUrl: `/chat/documents/download/${doc.key}`,
-          previewUrl: `/chat/documents/preview/${doc.key}`,
+          ...buildDocumentAccessUrls(doc.key, doc.userId),
           expiresAt: doc.expiresAt.getTime(),
           favorited: doc.favorited,
         });
@@ -349,7 +489,10 @@ export class SessionService {
   }
 
   // 获取指定会话
-  async getSessionBySessionId(sessionId: string) {
+  async getSessionBySessionId(sessionId: string, userId?: string) {
+    const session = await this.assertSessionOwnership(sessionId, userId);
+    // 传入 userId 时归属校验已读出会话，直接复用；内部调用仍按原逻辑查询
+    if (userId) return session;
     return this.sessionRepository.findOne({
       where: { sessionId },
     });
@@ -366,6 +509,9 @@ export class SessionService {
 
   // 删除会话
   async deleteSession(sessionId: string, userId?: string) {
+    // 先校验归属：下方子表只按 sessionId 删除，
+    // 若不先确认归属，越权请求会先清空他人消息、再因 where 不匹配留下空会话。
+    await this.assertSessionOwnership(sessionId, userId);
     const where: any = { sessionId };
     if (userId) {
       where.userId = userId;
@@ -463,13 +609,73 @@ export class SessionService {
   }
 
   // 更新消息
-  async updateMessage(id: string, content: string) {
-    return this.chatHistoryRepository.update({ id: parseInt(id) }, { content });
+  async updateMessage(id: string, content: string, userId?: string) {
+    const messageId = parseInt(id, 10);
+    // 消息按 id 定位，需反查所属会话再校验归属（公开入口必须带 userId）
+    if (userId) {
+      const message = await this.chatHistoryRepository.findOne({
+        where: { id: messageId },
+      });
+      if (message) await this.assertSessionOwnership(message.sessionId, userId);
+    }
+    return this.chatHistoryRepository.update({ id: messageId }, { content });
   }
 
-  // 删除消息
-  async deleteMessage(id: string) {
-    return this.chatHistoryRepository.delete({ id: parseInt(id) });
+  /**
+   * 删除消息（用户消息会连同紧随其后的助手回复一起删除）
+   *
+   * 为什么级联下沉到服务端：
+   * 前端删除用户消息时也会删掉对应的 AI 回复，但刚生成的助手消息在客户端持有的是
+   * 本地时间戳临时 ID（服务端自增 ID 要等会话刷新后才可用）。刷新前发出的关联删除
+   * 会打到不存在的 ID（影响 0 行），刷新后 AI 回复"复活"。
+   * 服务端按同会话 id 顺序找到紧随其后的那条消息，若为 assistant 则一并删除，
+   * 并放在同一事务里保证原子性，彻底消除客户端临时 ID 的时序问题。
+   */
+  async deleteMessage(id: string, userId?: string) {
+    const messageId = parseInt(id, 10);
+    // 非法 ID（如空串/脏值）直接返回空影响，避免 NaN 进入 SQL
+    if (!Number.isInteger(messageId) || messageId <= 0) {
+      return { affected: 0, raw: [] };
+    }
+
+    const message = await this.chatHistoryRepository.findOne({
+      where: { id: messageId },
+    });
+
+    // 消息存在才校验归属（IDOR 防护）；不存在时保持幂等，重复删除不报错
+    if (message && userId) {
+      await this.assertSessionOwnership(message.sessionId, userId);
+    }
+    if (!message) {
+      return this.chatHistoryRepository.delete({ id: messageId });
+    }
+
+    // 仅用户消息级联：查找同会话中紧随其后的那条消息
+    let cascadeAssistantId: number | null = null;
+    if (message.role === 'user') {
+      const nextMessage = await this.chatHistoryRepository.findOne({
+        where: {
+          sessionId: message.sessionId,
+          id: MoreThan(messageId),
+        },
+        order: { id: 'ASC' },
+      });
+      // 只有紧邻的下一条是助手回复才级联，避免误删后续用户消息
+      if (nextMessage && nextMessage.role === 'assistant') {
+        cascadeAssistantId = nextMessage.id;
+      }
+    }
+
+    if (cascadeAssistantId === null) {
+      return this.chatHistoryRepository.delete({ id: messageId });
+    }
+
+    // 两条删除放在同一事务，避免只删一半造成残缺对话
+    const assistantId = cascadeAssistantId;
+    return this.chatHistoryRepository.manager.transaction(async (manager) => {
+      await manager.delete(ChatHistory, { id: assistantId });
+      return manager.delete(ChatHistory, { id: messageId });
+    });
   }
 
   // 获取所有聊天记录（用于调试）
@@ -489,6 +695,10 @@ export class SessionService {
     });
     if (!originalSession) {
       throw new NotFoundException('会话不存在');
+    }
+    // 复制会读取并搬运原会话全部消息，必须确认归属
+    if (String(originalSession.userId || 'default') !== String(userId)) {
+      throw new ForbiddenException('无权复制该会话');
     }
 
     const newSessionId = `${sessionId}_copy_${Date.now()}`;
@@ -523,7 +733,10 @@ export class SessionService {
   async exportSession(
     sessionId: string,
     format: string = 'json',
+    userId?: string,
   ): Promise<any> {
+    // 导出包含完整聊天内容，公开入口必须先校验归属
+    await this.assertSessionOwnership(sessionId, userId);
     try {
       const session = await this.sessionRepository.findOne({
         where: { sessionId },

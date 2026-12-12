@@ -55,6 +55,19 @@ jest.mock('../config', () => ({
   },
 }));
 
+// 部分隔离 PERSIST_DIR：保留 store-state 全部真实函数（本 spec 大量断言内存状态机），
+// 仅把 PERSIST_DIR 常量重定向到系统临时目录——否则 beforeEach 的 clearBM25Index()
+// 会删除真实生产目录 chromadb_data/bm25_index.json（2026-12-04 曾因此清空生产索引）。
+jest.mock('./store-state', () => {
+  const actual = jest.requireActual('./store-state');
+  const os = require('os');
+  const path = require('path');
+  return {
+    ...actual,
+    PERSIST_DIR: path.join(os.tmpdir(), 'vector-store-spec'),
+  };
+});
+
 // ==================== text-splitter 测试 ====================
 
 describe('text-splitter', () => {

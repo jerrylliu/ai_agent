@@ -14,7 +14,11 @@
  */
 
 import { logger } from '../logger';
-import { executeWorkflow, type ToolExecutor } from './workflow-engine';
+import {
+  executeWorkflow,
+  type ToolExecutor,
+  type WorkflowProgressCard,
+} from './workflow-engine';
 import {
   getPipelineTemplate,
   listPipelineTemplates,
@@ -93,7 +97,13 @@ export interface ExecuteWorkflowResult {
 
 export async function executeExecuteWorkflow(
   params: ExecuteWorkflowParams,
-  context?: { userId?: string; sessionId?: string; res?: any },
+  context?: {
+    userId?: string;
+    sessionId?: string;
+    res?: any;
+    /** 请求级工作流卡片收集器：本工具登记后随 onUsageComplete 由服务端落库 */
+    workflowCards?: WorkflowProgressCard[];
+  },
 ): Promise<ExecuteWorkflowResult> {
   const { templateId, userInput } = params;
 
@@ -169,6 +179,12 @@ export async function executeExecuteWorkflow(
     totalDurationMs: result.totalDurationMs,
     wallClockMs: Date.now() - startTime,
   });
+
+  // 登记进度卡片：每次 execute_workflow 调用至多 push 一次，
+  // 由服务端在流结束时随助手回复落库（前端不再富化补写）
+  if (result.progress && context?.workflowCards) {
+    context.workflowCards.push(result.progress);
+  }
 
   return {
     workflowId: result.workflowId,

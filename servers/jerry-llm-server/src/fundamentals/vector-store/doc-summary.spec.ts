@@ -115,5 +115,15 @@ describe('DocSummary 纯函数', () => {
       expect(meta.content).toBeUndefined();
       expect(meta.pageContent).toBeUndefined();
     });
+
+    it('summary_by_llm：传入时写入生成方式标记，缺省不写入（兼容旧数据）', () => {
+      // 评测定向重试 / 生产死信补偿按该字段定位降级摘要
+      const tagged = buildSummaryChunkMetadata(base, '摘要内容', true);
+      expect(tagged.summary_by_llm).toBe(true);
+      const fallback = buildSummaryChunkMetadata(base, '摘要内容', false);
+      expect(fallback.summary_by_llm).toBe(false);
+      const legacy = buildSummaryChunkMetadata(base, '摘要内容');
+      expect('summary_by_llm' in legacy).toBe(false);
+    });
   });
 });

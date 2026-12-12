@@ -16,7 +16,7 @@ import ChatBubble from './ChatBubble';
 /* =====================================================================
  * Mock MarkdownRenderer — 简单透出 children
  * ==================================================================*/
-vi.mock('./MarkdownRenderer', () => ({
+vi.mock('@/components/Markdown/MarkdownRenderer', () => ({
   default: ({ children }: { children: string }) => <span data-testid="md">{children}</span>,
 }));
 
@@ -120,6 +120,31 @@ describe('ChatBubble', () => {
     it('应渲染 AI 消息内容', () => {
       render(<ChatBubble {...aiProps} />);
       expect(screen.getByTestId('md')).toHaveTextContent('你好，我是 AI 助手');
+    });
+
+    it('聊天前处理：引用标注【文档 X】替换为 #cite-N 占位链接（chip 渲染约定）', () => {
+      const props = {
+        ...aiProps,
+        message: {
+          ...aiProps.message,
+          content: '根据（【文档 2】）所述',
+        },
+      };
+      render(<ChatBubble {...props} />);
+      expect(screen.getByTestId('md')).toHaveTextContent('[2](#cite-2)');
+    });
+
+    it('聊天前处理：think 块不出现在渲染内容里', () => {
+      const props = {
+        ...aiProps,
+        message: {
+          ...aiProps.message,
+          content: '<think>推理</think>最终答案',
+        },
+      };
+      render(<ChatBubble {...props} />);
+      expect(screen.getByTestId('md')).toHaveTextContent('最终答案');
+      expect(screen.getByTestId('md')).not.toHaveTextContent('推理');
     });
 
     it('AI 消息应有反馈按钮（复制、点赞、点踩）', () => {

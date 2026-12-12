@@ -60,6 +60,25 @@ export interface WorkflowProgress {
   totalDurationMs?: number;
 }
 
+/**
+ * 交付回执（delivery_receipt SSE 事件）
+ *
+ * 独立于回答正文：输出自检重写正文时，回执卡片仍然保留，
+ * 用户不会出现"邮件已发但回答里只字未提"的感知断层。
+ */
+export interface DeliveryReceipt {
+  dedupeKey: string;
+  success: boolean;
+  channel: string;
+  delivered: number;
+  errors?: string[];
+  /** 拒发时的缺失附件清单（后端 delivery-executor 未解析成功的引用） */
+  missingAttachments?: Array<{ filename: string; url: string }>;
+  refIds?: string[];
+  idempotentHit?: boolean;
+  sentAt: number;
+}
+
 export interface Message {
   id: string;
   content: string;
@@ -85,8 +104,15 @@ export interface Message {
   documentCards?: MessageDocumentCard[];
   /** AI 消息携带的工作流进度卡片（execute_workflow 执行摘要，完成后可回看） */
   workflowCards?: WorkflowProgress[];
+  /** AI 消息携带的交付回执（delivery_receipt SSE 事件归集，不依赖回答正文） */
+  deliveryReceipts?: DeliveryReceipt[];
   /** AI 消息携带的引用来源（可验证生成：答案中（【文档 X】）标注的解析结果） */
   citations?: CitationItem[];
+  /**
+   * 消息状态（仅前端内存态，不随历史持久化）：
+   *   error=本轮请求异常结束，气泡上提供「重试」入口；aborted=用户主动停止
+   */
+  status?: 'loading' | 'error' | 'aborted';
   /**
    * AI 输出自检状态（方案 C：草稿态显示）：
    *   draft=流式草稿（半透明+"校验中"）；passed=自检通过（✓ 徽章）；

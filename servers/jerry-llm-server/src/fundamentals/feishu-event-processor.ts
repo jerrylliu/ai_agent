@@ -266,6 +266,8 @@ export type FeishuPromptInvoker = (args: {
   userId: string;
   res: any;
   isCancelled: () => boolean;
+  /** 飞书消息 id：作为聊天记录幂等键的来源，事件重投时不会重复落库 */
+  messageId?: string;
 }) => Promise<void>;
 
 /**
@@ -278,6 +280,11 @@ export type FeishuAssistantPersister = (args: {
   sessionId: string;
   userId: string;
   content: string;
+  /**
+   * 幂等键（`${飞书消息id}:assistant`）。
+   * 飞书事件可能重投/重复投递，没有该键时同一条回复会落多行。
+   */
+  messageKey?: string;
 }) => Promise<void>;
 
 /**
@@ -584,6 +591,7 @@ export async function processIncomingMessage(
         userId: `feishu:${parsed.senderOpenId}`,
         res: fake.res,
         isCancelled: () => timedOut,
+        messageId: parsed.messageId,
       });
     } finally {
       clearTimeout(timeoutHandle);
@@ -628,6 +636,7 @@ export async function processIncomingMessage(
           sessionId,
           userId: `feishu:${parsed.senderOpenId}`,
           content: finalContent,
+          messageKey: `${parsed.messageId}:assistant`,
         });
       } catch (e: any) {
         logger.warn('飞书：assistant 历史落库失败（忽略，不影响用户）', {

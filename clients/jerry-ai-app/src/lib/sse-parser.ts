@@ -22,7 +22,7 @@
  */
 
 import type { ToolStatusEvent, SessionAction, ReviewResultEvent } from './api';
-import type { CitationItem } from '@/types/session';
+import type { CitationItem, DeliveryReceipt } from '@/types/session';
 import type { DiskReportChannel } from '@/types/disk';
 
 export interface SSEEvent {
@@ -43,6 +43,85 @@ export interface ConfirmationRequestEvent {
   paramsSummary: string;
   riskLevel: 'low' | 'medium' | 'high';
   message: string;
+}
+
+/**
+ * 深度研究计划确认请求事件（方案第⑤项）
+ * 后端 planner 拆解计划 → LangGraph interrupt 暂停时推送，
+ * 前端弹计划确认对话框，用户选择经 resumeResearch API 回传
+ */
+export interface ResearchPlanEvent {
+  threadId: string;
+  question: string;
+  steps: Array<{
+    question: string;
+    source: 'kb' | 'web' | 'both';
+  }>;
+}
+
+/** 研究图节点进度事件（agent_node：正在拆解/检索/核查/撰写） */
+export interface AgentNodeEvent {
+  phase: 'start' | 'end';
+  node: string;
+  label: string;
+  detail?: string;
+  /** 多轮编排：同一次编排运行的标识（旧研究 Agent 事件无此字段） */
+  runId?: string;
+  /** 多轮编排：节点类型（step=步骤、reflection=反思、synthesizer=汇总） */
+  kind?: 'step' | 'reflection' | 'synthesizer';
+  /** 多轮编排：步骤 ID（step 为 s1..sN，反思为 reflection-r{round}，汇总为 synthesizer） */
+  stepId?: string;
+  /** 多轮编排：所属轮次（从 1 开始） */
+  round?: number;
+  /** 多轮编排：步骤绑定的 Agent ID */
+  agentId?: string;
+  /** 节点执行结果：true=成功 / false=失败（仅 end 事件携带，Agent 级熔断后仍会继续后续步骤） */
+  ok?: boolean;
+}
+
+/** 多轮编排计划（orchestration_plan：一次编排运行开始前推送） */
+export interface OrchestrationPlanEvent {
+  /** 本次编排运行标识 */
+  runId: string;
+  /** 最大轮次 */
+  maxRounds: number;
+  /** 编排步骤（按执行顺序） */
+  steps: Array<{
+    stepId: string;
+    agentId: string;
+    agentName: string;
+    instruction: string;
+  }>;
+}
+
+/** 编排运行快照（GET /chat/orchestration-plan 返回，刷新后还原真实 DAG） */
+export interface OrchestrationSnapshot {
+  /** 计划骨架 */
+  plan: OrchestrationPlanEvent;
+  /** 本次运行已发生的节点事件（按到达顺序） */
+  events: AgentNodeEvent[];
+  /** 运行结果状态：刷新后据此渲染未完成/失败节点 */
+  status: 'running' | 'done' | 'failed';
+  /** 快照更新时间（毫秒时间戳） */
+  updatedAt: number;
+}
+
+/** 研究证据增量事件（searcher/merger 产出时实时推送） */
+export interface ResearchEvidenceEvent {
+  source: 'kb' | 'web';
+  title: string;
+  snippet: string;
+  documentId?: string;
+  url?: string;
+}
+
+/** Agent 生命周期状态事件（agent_status：分派开始/fallback 回落，审查 P0-1 修正） */
+export interface AgentStatusEvent {
+  phase: 'dispatch' | 'start' | 'fallback';
+  agentId: string;
+  agentName: string;
+  /** fallback 时的原因码（如 research_agent_failed） */
+  reason?: string;
 }
 
 /**
@@ -191,11 +270,23 @@ export function handleSSEEvents(
     onToolStatus?: (event: ToolStatusEvent) => void;
     onConfirmationRequest?: (event: ConfirmationRequestEvent) => void;
     onConfirmationResolved?: (event: { id: string; confirmed: boolean; source: 'web' | 'feishu' }) => void;
+    /** 深度研究计划确认请求（方案第⑤项，弹计划确认对话框） */
+    onResearchPlan?: (event: ResearchPlanEvent) => void;
+    /** 研究图节点进度（前端可展示"正在并行检索…"，不展示则忽略） */
+    onAgentNode?: (event: AgentNodeEvent) => void;
+    /** Agent 生命周期状态（Supervisor 分派 / Agent fallback 回落） */
+    onAgentStatus?: (event: AgentStatusEvent) => void;
+    /** 多轮编排计划（orchestration_plan：渲染 DAG 前拿到步骤列表） */
+    onOrchestrationPlan?: (event: OrchestrationPlanEvent) => void;
+    /** 研究证据增量（前端可实时展示检索命中，不展示则忽略） */
+    onResearchEvidence?: (event: ResearchEvidenceEvent) => void;
     onFileCard?: (event: FileCardEvent) => void;
     /** 磁盘分析入口卡片（用户点击才打开窗口） */
     onDiskActionCard?: (event: DiskActionCardEvent) => void;
     /** generate_document 生成失败回执（延迟落盘失败时后端推送） */
     onDocumentFailed?: (event: DocumentFailedEvent) => void;
+    /** 交付回执（邮件/飞书真实发送结果，独立于回答正文） */
+    onDeliveryReceipt?: (event: DeliveryReceipt) => void;
     onWorkflowEvent?: (event: WorkflowEvent) => void;
     onCitations?: (event: { citations: CitationItem[] }) => void;
     onContent?: (text: string) => void;
@@ -253,6 +344,51 @@ export function handleSSEEvents(
         }
         break;
       }
+      case 'research_plan': {
+        try {
+          const planEvent: ResearchPlanEvent = JSON.parse(event.eventData);
+          callbacks.onResearchPlan?.(planEvent);
+        } catch (e) {
+          console.warn('解析 research_plan 事件失败:', e);
+        }
+        break;
+      }
+      case 'agent_node': {
+        try {
+          const nodeEvent: AgentNodeEvent = JSON.parse(event.eventData);
+          callbacks.onAgentNode?.(nodeEvent);
+        } catch (e) {
+          console.warn('解析 agent_node 事件失败:', e);
+        }
+        break;
+      }
+      case 'agent_status': {
+        try {
+          const statusEvent: AgentStatusEvent = JSON.parse(event.eventData);
+          callbacks.onAgentStatus?.(statusEvent);
+        } catch (e) {
+          console.warn('解析 agent_status 事件失败:', e);
+        }
+        break;
+      }
+      case 'orchestration_plan': {
+        try {
+          const planEvent: OrchestrationPlanEvent = JSON.parse(event.eventData);
+          callbacks.onOrchestrationPlan?.(planEvent);
+        } catch (e) {
+          console.warn('解析 orchestration_plan 事件失败:', e);
+        }
+        break;
+      }
+      case 'research_evidence': {
+        try {
+          const evidenceEvent: ResearchEvidenceEvent = JSON.parse(event.eventData);
+          callbacks.onResearchEvidence?.(evidenceEvent);
+        } catch (e) {
+          console.warn('解析 research_evidence 事件失败:', e);
+        }
+        break;
+      }
       case 'file_card': {
         try {
           const fileEvent: FileCardEvent = JSON.parse(event.eventData);
@@ -277,6 +413,15 @@ export function handleSSEEvents(
           callbacks.onDocumentFailed?.(failedEvent);
         } catch (e) {
           console.warn('解析 document_failed 事件失败:', e);
+        }
+        break;
+      }
+      case 'delivery_receipt': {
+        try {
+          const receipt = JSON.parse(event.eventData) as DeliveryReceipt;
+          callbacks.onDeliveryReceipt?.(receipt);
+        } catch (e) {
+          console.warn('解析 delivery_receipt 事件失败:', e);
         }
         break;
       }
@@ -330,6 +475,14 @@ export function handleSSEEvents(
           callbacks.onReviewResult?.(reviewEvent);
         } catch (e) {
           console.warn('解析 review_result 事件失败:', e);
+        }
+        break;
+      }
+      default: {
+        // 审查修正（P2-8）：未知事件类型 dev 环境 warn——前后端契约漂移可察觉，
+        // 不再完全静默丢弃（heartbeat 等无 UI 语义的事件保留静默）
+        if (import.meta.env.DEV) {
+          console.warn('[sse-parser] 未处理的事件类型:', event.eventType);
         }
         break;
       }

@@ -7,7 +7,8 @@
  *   3. 无 contexts → 跳过 judge（纯对话/纯工具回答没有核对依据）
  *   4. onlineJudgeEnabled=false → 跳过 judge
  *   5. judgeOne 返回 null（模型异常/解析失败）→ 不回写，行保留规则分
- *   6. judge 模型创建失败（如 Key 未配置）→ 静默跳过，不抛异常
+ *   6. judge 主选模型创建失败（如 Key 未配置）→ 回退 deepseek 判分，judgeModel 落库写真实生效值；
+ *      全部候选失败 → 静默跳过（告警只发一次），不抛异常
  *   7. 回归保护：规则分计算行为不变
  */
 
@@ -222,10 +223,10 @@ describe('autoEvaluate 在线 judge 集成', () => {
     expect(repo.update).not.toHaveBeenCalled();
   });
 
-  it('judge 模型创建失败（Key 未配置）→ 静默跳过判分，规则分正常返回', async () => {
+  it('judge 主选模型创建失败（Key 未配置）→ 回退 deepseek 判分，judgeModel 落库写回退值', async () => {
     const repo = makeAutoEvalRepo();
     const service = buildService(repo);
-    // Once：只让下一次 createLLM 抛错，避免 implementation 泄漏到后续测试
+    // Once：只让下一次 createLLM（主选 zhipu）抛错，回退 deepseek 走默认 mock 成功
     (createLLM as jest.Mock).mockImplementationOnce(() => {
       throw new Error('智谱模型需要 API Key');
     });
@@ -238,8 +239,37 @@ describe('autoEvaluate 在线 judge 集成', () => {
     await flushAsync();
 
     expect(saved.id).toBe(42);
+    expect(judgeOne).toHaveBeenCalledTimes(1);
+    expect(repo.update).toHaveBeenCalledTimes(1);
+    // 落库 judgeModel 必须写真实生效的回退模型 id，而非主选配置值（审计可信）
+    expect(repo.update.mock.calls[0][1].judgeModel).toBe(
+      'deepseek:deepseek-v4-flash',
+    );
+  });
+
+  it('judge 全部候选模型创建失败 → 静默跳过判分，规则分正常返回', async () => {
+    const repo = makeAutoEvalRepo();
+    const service = buildService(repo);
+    // 回退链恰好两次 createLLM（主选 zhipu → 备选 deepseek），各抛错一次；
+    // 用 Once 而非永久 implementation，避免泄漏到后续用例
+    (createLLM as jest.Mock).mockImplementationOnce(() => {
+      throw new Error('API Key 未配置');
+    }).mockImplementationOnce(() => {
+      throw new Error('API Key 未配置');
+    });
+    (judgeOne as jest.Mock).mockResolvedValue(FAITHFUL_FALSE_VERDICT);
+
+    const saved = await service.autoEvaluate({
+      ...BASE_PARAMS,
+      retrievedContexts: ['ctx-1'],
+    });
+    await flushAsync();
+
+    expect(saved.id).toBe(42);
     expect(judgeOne).not.toHaveBeenCalled();
     expect(repo.update).not.toHaveBeenCalled();
+    // 告警只发一次（每条消息刷屏防护）
+    expect(logger.warn).toHaveBeenCalledTimes(1);
   });
 
   it('contexts 超长/超量 → 截断到保护上限后送给 judge', async () => {

@@ -5,6 +5,7 @@ export const API_ENDPOINTS = {
   BASE_URL: API_BASE_URL,
   PROMPT: `${API_BASE_URL}/chat/prompt`,
   CHAT_HISTORY: `${API_BASE_URL}/chat/history`,
+  ORCHESTRATION_PLAN: `${API_BASE_URL}/chat/orchestration-plan`,
   ALL_CHAT_HISTORY: `${API_BASE_URL}/chat/all-history`,
   KNOWLEDGE_UPLOAD: `${API_BASE_URL}/knowledge/upload`,
   KNOWLEDGE_STATUS: `${API_BASE_URL}/knowledge/status`,

@@ -2,24 +2,28 @@
  * PreviewPane - 文档预览组件（方案三第二步：原模原样查看）
  *
  * 双标签（编辑/预览）中的预览态渲染器，按文件类型分流：
+ * - md：走**网页渲染**（与聊天同一个 MarkdownRenderer）——服务端 exportVersion
+ *   的 md 出口由 document.contentJson 反序列化得到 markdown，预览直接渲染这份
+ *   文本，与"导出 .md"下载到的是**同一份字节**，所见即所得由数据源保证；
+ *   跟随应用主题（非固定白纸），标题带锚点 id 支持正文目录跳转，
+ *   图表懒渲染（大文档首屏只渲染可见区）；
  * - docx：exportVersion 现取最新内容生成 docx Blob（编辑保存后即所见），
  *   docx-preview 按原始 OOXML 渲染（字体/表格边框/页面布局原样）；
  * - pdf：版本原始 fileUrl 经 pdfjs-dist 按页渲染 canvas（版面分毫不差；
- *   PDF 编辑不改动原始字节，fileUrl 即最新内容）；
- * - xlsx/txt/md：无独立预览（xlsx 网格本身就是原样视图，txt/md 即纯文本），
- *   由调用方控制不进入预览态。
+ *   PDF 编辑不改动原始字节，fileUrl 即最新内容）。
  *
  * 渲染纪律：
- * - 每次挂载/文件变更只渲染一次；组件卸载与重渲染前清理 DOM 与 pdf.js 资源，
- *   防止 canvas 泄漏（pdfjs 的 worker/page 组件必须显式 destroy）。
- * - docx-preview 与 pdfjs 都是浏览器端渲染，无服务端开销。
+ * - docx/pdf 每次挂载/文件变更只渲染一次；组件卸载与重渲染前清理 DOM 与 pdf.js
+ *   资源，防止 canvas 泄漏（pdfjs 的 worker/page 组件必须显式 destroy）；
+ * - md 走 React 渲染树，不碰 innerHTML（会被 React 的重渲染逻辑打架）。
  */
 
 import { useEffect, useRef, useState } from 'react';
 import { Loader2, FileWarning } from 'lucide-react';
 import { exportVersion } from '../../lib/api';
+import { MarkdownRenderer } from '@/components/Markdown';
 
-export type PreviewKind = 'docx' | 'pdf';
+export type PreviewKind = 'docx' | 'pdf' | 'md';
 
 interface PreviewPaneProps {
   kind: PreviewKind;
@@ -84,6 +88,14 @@ export function PreviewPane({
   const containerRef = useRef<HTMLDivElement>(null);
   const [loading, setLoading] = useState(true);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  /** 放大查看的图片地址（点击预览里的图片打开，图表类内容靠它看细节） */
+  const [zoomSrc, setZoomSrc] = useState<string | null>(null);
+  /**
+   * md 预览文本：直接取服务端 exportVersion 的 md 出口（与"导出 .md"同一份字节）。
+   * 不在前端做 tiptap→markdown 转换——那会形成第二套序列化实现，
+   * "预览与导出一模一样"就只剩口头承诺。
+   */
+  const [mdText, setMdText] = useState<string | null>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -93,6 +105,26 @@ export function PreviewPane({
     const render = async () => {
       setLoading(true);
       setErrorMsg(null);
+
+      // md：取 markdown 文本，交给 React 渲染（不碰 innerHTML，避免与 React 打架）
+      if (kind === 'md') {
+        setMdText(null);
+        try {
+          const blob = await exportVersion(documentId, versionId, 'md');
+          if (cancelled) return;
+          const text = await blob.text();
+          if (!cancelled) setMdText(text);
+        } catch (err: unknown) {
+          if (!cancelled) {
+            const message = err instanceof Error ? err.message : String(err);
+            setErrorMsg(`预览加载失败：${message}`);
+          }
+        } finally {
+          if (!cancelled) setLoading(false);
+        }
+        return;
+      }
+
       const container = containerRef.current;
       if (!container) return;
       container.innerHTML = '';
@@ -175,6 +207,18 @@ export function PreviewPane({
     };
   }, [kind, documentId, versionId, pdfUrl]);
 
+  /** 预览容器内点击：图片优先放大，其余交给锚点拦截 */
+  const handleContainerClick = (e: React.MouseEvent<HTMLDivElement>): void => {
+    const img = (e.target as HTMLElement).closest('img');
+    if (img?.src) {
+      e.preventDefault();
+      e.stopPropagation();
+      setZoomSrc(img.src);
+      return;
+    }
+    handlePreviewClick(e);
+  };
+
   return (
     <div className="h-full flex flex-col overflow-hidden">
       {loading && (
@@ -192,17 +236,63 @@ export function PreviewPane({
           </p>
         </div>
       )}
-      {/* 渲染容器：始终挂载（loading 态隐藏而非卸载，避免 ref 抖动）。
-          点击拦截见 handlePreviewClick——docx 内部锚链接（静态目录）会污染
-          hash 路由跳去聊天页，必须在容器层拦截改容器内滚动 */}
-      <div
-        ref={containerRef}
-        title={title}
-        onClickCapture={handlePreviewClick}
-        className={`flex-1 min-h-0 overflow-auto bg-white text-black ${
-          loading || errorMsg ? 'hidden' : ''
-        }`}
-      />
+      {/* 渲染容器：
+          - docx/pdf 用 ref 容器挂原生 DOM（docx-preview / pdfjs canvas）。
+          - md 用 React 渲染树（MarkdownRenderer）并且**不能**复用 ref 容器：
+            原生容器会被 innerHTML 清空，React 的 DOM 与之冲突。
+          点击拦截见 handlePreviewClick——内部锚链接（静态目录/正文目录）会污染
+          hash 路由跳去聊天页，必须在容器层拦截改容器内滚动。
+          图片点击优先于锚点：超大 mermaid 图表按页宽缩小后文字很小，
+          点击放大是唯一的查看手段 */}
+      {kind === 'md' ? (
+        <div
+          title={title}
+          onClickCapture={handleContainerClick}
+          className={`flex-1 min-h-0 overflow-auto bg-background text-foreground [&_img]:cursor-zoom-in ${
+            loading || errorMsg ? 'hidden' : ''
+          }`}
+        >
+          {/* 阅读列宽：900px 上限 + 居中，长文档正文不会拉成一行到底 */}
+          <div className="mx-auto w-full max-w-[900px] px-6 py-6 text-[15px] leading-relaxed">
+            {mdText !== null && (
+              // 渲染器是纯渲染（无过滤概念）：预览直接渲染 exportVersion('md')
+              // 的原文，与"导出 .md"下载到的字节一致。allowRawHtml：文档里的
+              // <details>/<summary> 等按语义渲染（经 rehype-sanitize 白名单消毒）
+              <MarkdownRenderer headingIds lazyCharts allowRawHtml>
+                {mdText}
+              </MarkdownRenderer>
+            )}
+          </div>
+        </div>
+      ) : (
+        <div
+          ref={containerRef}
+          title={title}
+          onClickCapture={handleContainerClick}
+          className={`flex-1 min-h-0 overflow-auto bg-white text-black [&_img]:cursor-zoom-in ${
+            loading || errorMsg ? 'hidden' : ''
+          }`}
+        />
+      )}
+
+      {/* 图片放大层：全屏黑底，点击任意位置关闭 */}
+      {zoomSrc && (
+        <div
+          className="fixed inset-0 z-[100] flex items-center justify-center bg-black/85 p-2 cursor-zoom-out"
+          onClick={() => setZoomSrc(null)}
+          role="dialog"
+          aria-label="放大查看图片"
+        >
+          <img
+            src={zoomSrc}
+            alt="放大预览"
+            className="max-w-full max-h-full object-contain"
+          />
+          <span className="absolute bottom-4 left-1/2 -translate-x-1/2 text-xs text-white/70">
+            点击任意位置关闭
+          </span>
+        </div>
+      )}
     </div>
   );
 }

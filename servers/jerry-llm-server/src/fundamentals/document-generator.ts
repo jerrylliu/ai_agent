@@ -23,6 +23,8 @@
  *   工具调用方应仅传递 LLM 生成的或可信的 Markdown 内容。
  */
 
+import fs from 'node:fs';
+import path from 'node:path';
 import { marked } from 'marked';
 import {
   Document,
@@ -47,10 +49,15 @@ import ExcelJS from 'exceljs';
 import { PDFDocument } from 'pdf-lib';
 import { getBrowser } from './tools/multimodal-output';
 import { logger } from './logger';
-import { config } from './config';
+import { config, runtimePaths } from './config';
 import { isPrivateHost } from './url-guard';
 import { SHEET_HEADING_RE, sheetTextToXlsx } from './document-parser.js';
 import { addPdfOutline } from './pdf-outline.js';
+import {
+  renderMermaidToPng,
+  replaceMermaidFencesWithImages,
+  type MermaidPng,
+} from './mermaid-render.js';
 
 // ==================== DOCX 目录（静态链接式） ====================
 
@@ -218,7 +225,10 @@ export async function markdownToPdf(
   markdown: string,
   options: MarkdownToPdfOptions = {},
 ): Promise<Buffer> {
-  const html = markdownToHtml(markdown, options);
+  // mermaid 围栏先渲染成 data URL 图片，marked 会将其转为 <img>；
+  // 渲染失败的图表保留原围栏（源码仍可见，不丢内容）
+  const prepared = await replaceMermaidFencesWithImages(markdown);
+  const html = markdownToHtml(prepared, options);
   const format =
     options.format || (config.document.pdfFormat as 'A4' | 'Letter' | 'Legal');
   const margin = options.margin || {
@@ -438,6 +448,8 @@ export async function markdownToDocx(
 
   const lines = markdown.split(/\r?\n/);
   let inCodeBlock = false;
+  /** 当前代码块的语言标记（```mermaid → 'mermaid'） */
+  let codeLang = '';
   const codeBuffer: string[] = [];
   // withToc 时与 collectDocxHeadings 按"遇到的标题顺序"一一配对（两处用同一
   // 标题正则 + 同一跳过代码块规则），锚点编号必须严格同步
@@ -447,26 +459,27 @@ export async function markdownToDocx(
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
 
-    // 代码块（```）
+    // 代码块（```）：mermaid 围栏渲染成图表图片，其余保持等宽段落
     if (line.trim().startsWith('```')) {
       if (inCodeBlock) {
-        // 代码块结束：合并为一个等宽段落
-        paragraphs.push(
-          new Paragraph({
-            children: [
-              new TextRun({
-                text: codeBuffer.join('\n'),
-                font: 'Consolas',
-                size: 20,
-              }),
-            ],
-            shading: { type: 'clear', color: 'auto', fill: 'F3F4F6' },
-          }),
-        );
+        if (codeLang === 'mermaid') {
+          const rendered = await renderMermaidToPng(codeBuffer.join('\n'));
+          // 渲染失败降级为源码文本：图看不到，内容也不能丢
+          paragraphs.push(
+            rendered
+              ? buildDocxMermaidParagraph(rendered)
+              : buildDocxCodeParagraph(codeBuffer),
+          );
+        } else {
+          paragraphs.push(buildDocxCodeParagraph(codeBuffer));
+        }
         codeBuffer.length = 0;
         inCodeBlock = false;
+        codeLang = '';
       } else {
         inCodeBlock = true;
+        codeLang =
+          line.trim().slice(3).trim().split(/\s+/)[0]?.toLowerCase() ?? '';
       }
       continue;
     }
@@ -536,6 +549,11 @@ export async function markdownToDocx(
       } else {
         paragraphs.push(new Paragraph({ text, heading }));
       }
+      continue;
+    }
+
+    // 引用块段落分隔（裸 >）：仅作分段标记，不产出文字
+    if (/^>\s*$/.test(line)) {
       continue;
     }
 
@@ -894,6 +912,42 @@ const IMAGE_FETCH_TIMEOUT_MS = 10_000;
 /** 允许嵌入的图片最大字节数 */
 const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
 
+/**
+ * 识别"本服务自己发布的 /files/ 静态资源"URL，返回对应的磁盘路径。
+ *
+ * 背景（2026-12-12 PDF 图片预览 bug）：文档解析把图片落盘 uploads 并生成
+ * `${config.serverBaseUrl}/files/xxx.jpg` 的绝对 URL 存进 contentJson；
+ * 导出 docx 时服务端自行拉取该 URL，却被下方 SSRF 私网防护拒绝
+ * （dev 环境 serverBaseUrl 是 http://localhost:3000，生产私网部署同理），
+ * 图片降级为字面文本 "![](url)"。自产 URL 不经第三方、无 SSRF 攻击面，
+ * 直接读磁盘：统一修复 dev/私网/生产三种部署，还省一次 HTTP 自拉取。
+ *
+ * 安全约束（url 仍是不可信输入，可能来自 LLM 输出）：
+ *   - origin 必须与 config.serverBaseUrl 完全一致（不匹配走通用 fetch + SSRF 防护）；
+ *   - 仅接受 uploads 根目录的平面文件名（/files/ 静态服务的布局），
+ *     basename 之外的任何成分（子目录、..、%2e 编码穿越）都不合法，直接拒绝；
+ *   - 文件名白名单正则兜底，杜绝特殊字符拼出意外路径。
+ *
+ * @returns 磁盘文件绝对路径；不属于自产 URL 或形态非法返回 null（走原逻辑）
+ */
+export function resolveSelfFilesUrl(url: string): string | null {
+  try {
+    const parsed = new URL(url);
+    const selfOrigin = new URL(config.serverBaseUrl).origin;
+    if (parsed.origin !== selfOrigin) return null;
+    // 严格平面匹配：/files/<单个文件名>。/files/ 静态服务只挂 uploads 根目录，
+    // 任何子路径（sub/a.jpg、..、%2e）都不存在于该布局——basename 截尾会产生
+    // "猜测文件"的误读，必须在路径形态层就拒绝
+    const flat = /^\/files\/([^/]+)$/.exec(parsed.pathname);
+    if (!flat) return null;
+    const name = flat[1];
+    if (!/^[\w][\w.-]*$/.test(name)) return null;
+    return path.join(runtimePaths.uploads, name);
+  } catch {
+    return null;
+  }
+}
+
 async function resolveImageData(
   url: string,
 ): Promise<{ data: Buffer; type: EmbeddableImageType } | null> {
@@ -904,24 +958,35 @@ async function resolveImageData(
       if (!m) return null;
       data = Buffer.from(m[1], 'base64');
     } else if (/^https?:\/\//i.test(url)) {
-      // SSRF 防护：私网/环回地址直接拒绝（放行会被魔数检测兜底，但请求不该发出）
-      const parsed = new URL(url);
-      if (isPrivateHost(parsed.hostname)) {
-        logger.warn('DOCX 图片 URL 指向私网/环回地址，已拒绝拉取', {
-          module: 'DocumentGenerator',
-          hostname: parsed.hostname,
+      // 自有 /files/ 资源直读磁盘（见 resolveSelfFilesUrl JSDoc）；
+      // 文件不存在（已被清理）与 fetch 404 同样降级为文本段落
+      const selfPath = resolveSelfFilesUrl(url);
+      if (selfPath) {
+        try {
+          data = fs.readFileSync(selfPath);
+        } catch {
+          return null;
+        }
+      } else {
+        // SSRF 防护：私网/环回地址直接拒绝（放行会被魔数检测兜底，但请求不该发出）
+        const parsed = new URL(url);
+        if (isPrivateHost(parsed.hostname)) {
+          logger.warn('DOCX 图片 URL 指向私网/环回地址，已拒绝拉取', {
+            module: 'DocumentGenerator',
+            hostname: parsed.hostname,
+          });
+          return null;
+        }
+        // Node 18+ 全局 fetch；timeout 防挂起 + size cap 防内存暴涨
+        const res = await fetch(url, {
+          signal: AbortSignal.timeout(IMAGE_FETCH_TIMEOUT_MS),
         });
-        return null;
+        if (!res.ok) return null;
+        const declaredLength = Number(res.headers.get('content-length') ?? 0);
+        if (declaredLength > MAX_IMAGE_BYTES) return null;
+        data = Buffer.from(await res.arrayBuffer());
+        if (data.length > MAX_IMAGE_BYTES) return null;
       }
-      // Node 18+ 全局 fetch；timeout 防挂起 + size cap 防内存暴涨
-      const res = await fetch(url, {
-        signal: AbortSignal.timeout(IMAGE_FETCH_TIMEOUT_MS),
-      });
-      if (!res.ok) return null;
-      const declaredLength = Number(res.headers.get('content-length') ?? 0);
-      if (declaredLength > MAX_IMAGE_BYTES) return null;
-      data = Buffer.from(await res.arrayBuffer());
-      if (data.length > MAX_IMAGE_BYTES) return null;
     } else {
       return null;
     }
@@ -960,6 +1025,44 @@ async function buildDocxImageParagraph(
         transformation: {
           width: Math.max(1, Math.round(natural.width * scale)),
           height: Math.max(1, Math.round(natural.height * scale)),
+        },
+      }),
+    ],
+  });
+}
+
+/** 代码块 → 单个等宽段落（灰色底纹，与编辑器代码块观感一致） */
+function buildDocxCodeParagraph(codeLines: string[]): Paragraph {
+  return new Paragraph({
+    children: [
+      new TextRun({
+        text: codeLines.join('\n'),
+        font: 'Consolas',
+        size: 20,
+      }),
+    ],
+    shading: { type: 'clear', color: 'auto', fill: 'F3F4F6' },
+  });
+}
+
+/**
+ * mermaid 图表 → 居中图片段落。
+ *
+ * 宽度上限取 600px（A4 去掉 18mm/20mm 页边距后版心约 602px），
+ * 比普通图片的 480px 更宽：图表信息密度高，应尽量用满版心。
+ */
+function buildDocxMermaidParagraph(rendered: MermaidPng): Paragraph {
+  const maxWidth = 600;
+  const scale = Math.min(1, maxWidth / rendered.width);
+  return new Paragraph({
+    alignment: AlignmentType.CENTER,
+    children: [
+      new ImageRun({
+        data: rendered.png,
+        type: 'png',
+        transformation: {
+          width: Math.max(1, Math.round(rendered.width * scale)),
+          height: Math.max(1, Math.round(rendered.height * scale)),
         },
       }),
     ],

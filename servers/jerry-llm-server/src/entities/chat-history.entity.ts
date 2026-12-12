@@ -4,9 +4,16 @@ import {
   PrimaryGeneratedColumn,
   CreateDateColumn,
   UpdateDateColumn,
+  Index,
 } from 'typeorm';
 
 @Entity()
+// 幂等键唯一约束：(sessionId, messageKey)。
+// MySQL 唯一索引允许多个 NULL，存量数据 messageKey 全为 NULL 不受影响；
+// 同一会话下同一条逻辑消息在重试 / 多副本下复用同一个 key，只会落一行。
+@Index('uk_chat_history_session_message_key', ['sessionId', 'messageKey'], {
+  unique: true,
+})
 export class ChatHistory {
   @PrimaryGeneratedColumn()
   id: number;
@@ -68,6 +75,20 @@ export class ChatHistory {
    */
   @Column({ type: 'longtext', nullable: true })
   diskActions: string | null;
+
+  /**
+   * 幂等键：同一条逻辑消息在重试 / 多副本下复用同一个值。
+   * 由客户端生成（assistant 消息用助手消息稳定 id，user 消息用用户消息 id），
+   * 服务端配合 (sessionId, messageKey) 唯一索引做最终去重，不再依赖
+   * "查最后一条消息"的易穿透窗口。旧客户端不传时为 NULL，走原有兼容逻辑。
+   */
+  @Column({
+    type: 'varchar',
+    length: 64,
+    nullable: true,
+    comment: '幂等键：同一条逻辑消息在重试/多副本下复用同一个值',
+  })
+  messageKey: string | null;
 
   @CreateDateColumn()
   createdAt: Date;

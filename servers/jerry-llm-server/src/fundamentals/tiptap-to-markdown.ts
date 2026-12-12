@@ -25,7 +25,9 @@ function escapePipe(text: string): string {
 
 /** 行内节点 → markdown 文本（marks 组装，嵌套 mark 按加粗>斜体>代码包裹） */
 function inlineToMarkdown(node: TiptapNode): string {
-  if (node.type === 'hardBreak') return '\n';
+  // 硬换行输出为"行尾两空格 + 换行"（CommonMark 语义），不能用裸 \n——
+  // 裸换行在渲染时是软换行（合并成空格），Shift+Enter 的强制换行会丢失
+  if (node.type === 'hardBreak') return '  \n';
   if (node.type === 'image') {
     const alt = String(node.attrs?.alt ?? '');
     const src = String(node.attrs?.src ?? '');
@@ -57,17 +59,29 @@ function inlineJoin(nodes: TiptapNode[] | undefined): string {
   return (nodes ?? []).map(inlineToMarkdown).join('').trim();
 }
 
-/** 列表项的块级内容 → markdown 行数组（listItem 内 paragraph + 嵌套 list） */
+/**
+ * 列表项的块级内容 → markdown 行数组（listItem 内 paragraph + 嵌套 list）
+ *
+ * @param indent 本层列表标记前的空格数（顶层为 0）。嵌套层的缩进由**父项
+ *        的内容列**决定（父标记宽度 + 1 个空格）：`- ` 是 2 列，`1. ` 是 3 列。
+ *        此前统一按"每层 2 空格"输出，导致有序列表（内容列 3）下的子列表
+ *        缩进不足，被 CommonMark 解析成同级列表——实测真实文档 9 个 `<ol>`
+ *        往返后变成 17 个，子列表整体被提到顶层。
+ * @param start 有序列表起始序号（Tiptap orderedList 的 start 属性）
+ */
 function listItemsToMarkdown(
   items: TiptapNode[],
   ordered: boolean,
-  depth: number,
+  indent: number,
   lines: string[],
+  start = 1,
 ): void {
-  let seq = 1;
+  let seq = start;
   for (const item of items) {
-    const indent = '  '.repeat(depth);
     const marker = ordered ? `${seq++}.` : '-';
+    const pad = ' '.repeat(indent);
+    /** 内容列：嵌套 list / 续段 / 围栏都必须对齐到这里 */
+    const contentPad = ' '.repeat(indent + marker.length + 1);
     // listItem 首段为文本；嵌套 list 在父行落行后再递归（保序：递归直接
     // 写 lines，若在遍历子内容时先行递归会插到父行之前）
     const parts: string[] = [];
@@ -85,22 +99,25 @@ function listItemsToMarkdown(
       }
     }
     const first = parts.shift() ?? '';
-    lines.push(`${indent}${marker} ${first}`.trimEnd());
+    lines.push(`${pad}${marker} ${first}`.trimEnd());
     // 首段之外的后续段落继续作为列表行输出（罕见，保内容）
     for (const extra of parts) {
-      lines.push(`${indent}  ${extra}`.trimEnd());
+      lines.push(`${contentPad}${extra}`.trimEnd());
     }
     for (const cb of codeBlocks) {
-      lines.push(`${indent}\`\`\``);
-      lines.push(String(cb.content?.[0]?.text ?? ''));
-      lines.push(`${indent}\`\`\``);
+      lines.push(`${contentPad}\`\`\``);
+      for (const codeLine of String(cb.content?.[0]?.text ?? '').split('\n')) {
+        lines.push(codeLine ? `${contentPad}${codeLine}` : '');
+      }
+      lines.push(`${contentPad}\`\`\``);
     }
     for (const sub of nested) {
       listItemsToMarkdown(
         sub.content ?? [],
         sub.type === 'orderedList',
-        depth + 1,
+        indent + marker.length + 1,
         lines,
+        Number(sub.attrs?.start ?? 1) || 1,
       );
     }
   }
@@ -167,17 +184,30 @@ export function tiptapToMarkdown(doc: TiptapNode): string | null {
           node.type === 'orderedList',
           0,
           lines,
+          Number(node.attrs?.start ?? 1) || 1,
         );
         lines.push('');
         break;
       case 'blockquote': {
+        // 段落之间必须输出裸 `>` 行：CommonMark 里连续的 `> 文本` 行是同一个
+        // 段落的软换行，不补空引用行的话多段落引用会被合并成一个段落
+        let emitted = 0;
         for (const child of node.content ?? []) {
+          let text = '';
           if (child.type === 'paragraph') {
-            lines.push(`> ${inlineJoin(child.content)}`);
+            text = inlineJoin(child.content);
+          } else if (child.type === 'image') {
+            text = inlineToMarkdown(child);
           } else if (child.type === 'heading') {
             const level = Math.min(Number(child.attrs?.level ?? 1), 6);
-            lines.push(`> ${'#'.repeat(level)} ${inlineJoin(child.content)}`);
+            text = `${'#'.repeat(level)} ${inlineJoin(child.content)}`;
+          } else {
+            continue;
           }
+          if (!text.trim()) continue;
+          if (emitted > 0) lines.push('>');
+          lines.push(`> ${text}`);
+          emitted++;
         }
         lines.push('');
         break;

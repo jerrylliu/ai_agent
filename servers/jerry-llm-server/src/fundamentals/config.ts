@@ -294,9 +294,45 @@ const KgSchema = z.object({
   hopNeighborWeight: z.coerce.number().min(0).max(1).default(0.5),
 });
 
+// 评测运维 bench 执行层路径/模型覆盖（方案第⑥项）
+// 全部可选：未设置时 bench-runner 落回代码内默认值（E:\ragbench 兼容现状），
+// 换机部署或产物目录迁移时才需要配置，不配置即零影响
+const EvalOpsSchema = z.object({
+  // bench 产物根目录（bench-runner 的 EVAL_OPS_ROOT 默认在其下拼 eval-ops 子目录）
+  ragbenchRoot: z.string().min(1).optional(),
+  // 历史基线 answers.jsonl（500 题主跑重跑版）路径，按 question_id 抽子集做回归对照
+  baselinePath: z.string().min(1).optional(),
+  // 评测模型（'provider:model' 格式），默认与历史基线同款 deepseek:deepseek-v4-flash
+  model: z.string().min(1).optional(),
+});
+
+// 深度研究图 checkpointer 持久化配置（多副本演进 P1-1）
+//
+// 为什么需要两种驱动：
+// - sqlite（默认）：单进程 / 单副本落盘 ./storage/research/checkpoints.sqlite，
+//   零外部依赖，与引入该配置前行为完全一致
+// - postgres：多副本部署时图状态必须跨进程共享——副本 A 在 confirm 处挂起，
+//   用户确认请求可能被 Nginx 路由到副本 B，只有共享存储才能从断点续跑
+//
+// 注意：驱动选择是部署形态问题，不改变图拓扑；research Agent 未启用时
+// 本配置只影响启动期建表，不产生任何业务行为
+const ResearchCheckpointerSchema = z
+  .object({
+    driver: z.enum(['sqlite', 'postgres']).default('sqlite'),
+    // Postgres 连接串（driver='postgres' 时必填）
+    // 例：postgresql://research:password@postgres:5432/langgraph
+    pgUrl: z.string().default(''),
+  })
+  .refine((v) => v.driver !== 'postgres' || v.pgUrl.length > 0, {
+    message: 'RESEARCH_CHECKPOINTER=postgres 时必须配置 RESEARCH_PG_URL',
+    path: ['pgUrl'],
+  });
+
 // ==================== 顶层 Schema ====================
 
 const RootSchema = z.object({
+  /** 运行环境：development / test / production（用于门禁调试类接口） */
+  nodeEnv: z.string().default('development'),
   port: z.coerce.number().int().positive().default(3000),
   /** JWT 必需，缺失时 fail-fast */
   jwtSecret: z.string().min(1, 'JWT_SECRET 未设置，服务无法启动'),
@@ -326,6 +362,183 @@ const RootSchema = z.object({
    * - 关闭时行为与引入前完全一致；存量文档如需补摘要走重新发布
    */
   docTreeEnabled: zBoolFromString(false),
+
+  /**
+   * 单次 LLM 调用超时（毫秒），默认 600000 = 10 分钟
+   * - 审查 P2 遗留修复：createLLM 未传 timeout 时 DeepSeek 偶发连接挂起会让调用
+   *   无限期阻塞（eval-ops analyzer 曾真实卡 16 分钟）
+   * - 生效范围：ChatOpenAI 系 provider（deepseek/zhipu）；ollama 本地推理不适用
+   * - 默认值取宽松口径（覆盖最长的研究 writer 流式输出），可按场景用环境变量收紧
+   */
+  llmTimeoutMs: z.coerce.number().int().positive().default(600000),
+
+  /**
+   * 多跳检索最大跳数（1-5），默认 2
+   * - 原先硬编码在 search-knowledge-base.ts / multi-hop-search.ts，提为环境变量
+   *   便于做 {2,3,4} 扫参（跳数增加 → 召回可能提升但噪声与延迟线性放大）
+   */
+  retrievalMaxHops: z.coerce
+    .number()
+    .int()
+    .min(1)
+    .max(5)
+    .default(2)
+    .describe('多跳检索最大跳数（1-5），默认 2'),
+
+  /**
+   * Doc Tree 章节摘要独立开关（H2/H3 两级），默认 false（显式 opt-in）
+   * - 开启后发布文档会在文档级摘要之外追加 H2/H3 章节摘要块
+   *   （chunk_role='section_summary'，chunk_index 哨兵 -2/-3）
+   * - 与 docTreeEnabled 相互独立：可只开章节摘要，也可只开文档摘要
+   */
+  docTreeSectionSummaryEnabled: zBoolFromString(false).describe(
+    'Doc Tree 章节摘要（H2/H3）独立开关，默认 false',
+  ),
+
+  /**
+   * LangGraph Supervisor 编排开关（默认 false）
+   * - 开启后 promptTemplate 先经 supervisor 图做 LLM 结构化决策
+   *   （选择哪个专家 Agent / 直接回答），决策后仍复用现有执行层
+   * - 关闭时行为与关键词路由 + FC 主链路完全一致（零开销）
+   */
+  supervisorEnabled: zBoolFromString(false).describe(
+    'LangGraph Supervisor 编排开关，默认 false',
+  ),
+
+  /**
+   * 深度研究 Agent（第⑤项）总开关，默认 false（显式 opt-in）
+   * - 开启后注册 research AgentCard，Supervisor 可决策移交至研究图
+   *   （planner → interrupt 计划确认 → Send 并行检索 → 事实核查回环 → 写报告）
+   * - 关闭时 AgentCard 不注册，Supervisor 决策枚举不含 research，
+   *   prompt.ts 研究分支不可达，行为与第④项完全一致
+   */
+  researchAgentEnabled: zBoolFromString(false).describe(
+    '深度研究 Agent 开关，默认 false',
+  ),
+
+  /**
+   * 多轮多 Agent 编排（P2）总开关，默认 false：
+   * - 开启后，复杂问题先由 planner 拆成多个子任务，按轮执行 specialist
+   *   （general 直答 / research 研究图），每轮产物写共享工作区 Blackboard，
+   *   reflection 判断证据是否足够，不足则补跑，最终 synthesizer 统一汇总输出
+   * - planner 判定为单步任务时直接返回 null，回落现有 Supervisor/FC 链路，
+   *   保证简单对话不被额外编排拖慢
+   */
+  multiAgentOrchestratorEnabled: zBoolFromString(false).describe(
+    '多轮多 Agent 编排开关，默认 false',
+  ),
+
+  /** 多轮编排最大执行轮次（防止 reflection 无限补跑；含首轮） */
+  orchestratorMaxRounds: z.coerce
+    .number()
+    .int()
+    .min(1)
+    .max(5)
+    .default(3)
+    .describe('多轮编排最大轮次（1-5，默认 3）'),
+
+  /** 行为识别（Act Router）开关：默认开启，异常自动回落规则 */
+  actRouterEnabled: zBoolFromString(true).describe(
+    '行为识别（Act Router）开关，默认 true；关闭后使用规则兜底',
+  ),
+
+  /** 影子模式：只观测 LLM 路由结果并记录差异，不改决策（灰度期使用） */
+  actRouterShadow: zBoolFromString(false).describe(
+    'Act Router 影子模式，默认 false；开启时决策仍走规则，仅记录差异',
+  ),
+
+  /**
+   * 会话回合动作（TurnAction）总开关，默认开启。
+   *
+   * 开启后，"重试/继续/取消/确认/修改/澄清应答"这类指代型指令会在进入
+   * Supervisor 与研究管线之前被解析成显式动作，并绑定到会话作业上重放；
+   * 关闭时退回旧行为（所有输入按新任务处理），用于紧急回滚。
+   */
+  turnActionEnabled: zBoolFromString(true).describe(
+    '会话回合动作解析开关，默认 true；关闭即回滚到旧行为',
+  ),
+
+  /** TurnAction 影子模式：只记录解析结果，不改变执行行为（灰度期使用） */
+  turnActionShadow: zBoolFromString(false).describe(
+    'TurnAction 影子模式，默认 false；开启时只记录解析结果，行为不变',
+  ),
+
+  /** 会话作业保留时长（小时）：过期作业不可再重放/继续 */
+  turnActionJobTtlHours: z.coerce
+    .number()
+    .int()
+    .min(1)
+    .max(24 * 30)
+    .default(72)
+    .describe('会话作业保留时长（小时，默认 72）'),
+
+  /**
+   * 计划覆盖 judge 的跳过阈值（企业通用的成本阈值策略）：
+   * 多交付物问题短于该字符数时，跳过 LLM 覆盖校验（问题越短，多交付物诉求越弱）。
+   * 设为 0 表示不因长度跳过，始终校验。
+   */
+  orchestratorJudgeMinQuestionChars: z.coerce
+    .number()
+    .int()
+    .min(0)
+    .max(200)
+    .default(20)
+    .describe('问题短于该字符数时跳过计划覆盖 judge（0=不跳过，默认 20）'),
+
+  /**
+   * 评测运维 Agent（第⑥项）总开关，默认 false（显式 opt-in）
+   * - 开启后注册 eval-ops AgentCard，Supervisor 可决策移交至评测图
+   *   （change_detector → case_selector → runner 子进程跑 bench → analyzer 归因 → reporter 报告）
+   * - runner 子进程强制 SUPERVISOR_ENABLED=false（防评测题递归走 Supervisor）
+   * - 关闭时 AgentCard 不注册，评测分支不可达，行为与第⑤项完全一致
+   */
+  evalOpsAgentEnabled: zBoolFromString(false).describe(
+    '评测运维 Agent 开关，默认 false',
+  ),
+
+  /**
+   * 文档入库质检 Agent（第⑦项）总开关，默认 false（显式 opt-in）
+   * - 开启后注册 doc-qa AgentCard（Supervisor 可决策移交质检图），且发布成功后
+   *   自动触发 fire-and-forget 质检
+   * - 质检本身 ≈1 次 LLM 调用（advisor 修复建议），规则检查零成本
+   * - 关闭时 AgentCard 不注册、发布 hook 不触发，行为与第⑥项完全一致
+   */
+  docQaAgentEnabled: zBoolFromString(false).describe(
+    '文档入库质检 Agent 开关，默认 false',
+  ),
+
+  /**
+   * 知识库运维 Agent 开关（方案第⑧项，默认关闭显式 opt-in）。
+   * - 巡检主链路零 LLM（规则判定），报告总结 ≈1 次 LLM 调用
+   * - 关闭时 AgentCard 不注册、聊天入口分支不可达，CLI 巡检不受此开关限制
+   */
+  kbOpsAgentEnabled: zBoolFromString(false).describe(
+    '知识库运维 Agent 开关，默认 false',
+  ),
+
+  /** 章节摘要最小长度门槛（字符）：低于此值的章节跳过，避免噪声节点 */
+  docTreeMinSectionChars: z.coerce
+    .number()
+    .int()
+    .min(0)
+    .default(200)
+    .describe('章节摘要最小章节长度门槛（字符），默认 200'),
+
+  /** 每文档最多生成的 H2 摘要数，超限按章节字数最长优先保留 */
+  docTreeMaxH2PerDoc: z.coerce
+    .number()
+    .int()
+    .min(1)
+    .default(12)
+    .describe('每文档 H2 摘要数量上限，默认 12'),
+
+  /** 每个 H2 下最多生成的 H3 摘要数，超限按章节字数最长优先保留 */
+  docTreeMaxH3PerH2: z.coerce
+    .number()
+    .int()
+    .min(1)
+    .default(8)
+    .describe('每个 H2 下 H3 摘要数量上限，默认 8'),
 
   /**
    * 二段式检索：宽召回候选池宽度（rerank 精排前的召回数量上限）
@@ -428,7 +641,9 @@ const RootSchema = z.object({
   scannedPdf: ScannedPdfSchema,
   docScan: DocScanSchema,
   kg: KgSchema,
+  evalOps: EvalOpsSchema,
   outputReview: OutputReviewSchema,
+  researchCheckpointer: ResearchCheckpointerSchema,
 });
 
 // ==================== 解析 process.env ====================
@@ -440,14 +655,35 @@ const RootSchema = z.object({
 function buildRawConfig() {
   const env = process.env;
   return {
+    nodeEnv: env.NODE_ENV,
     port: env.PORT,
     jwtSecret: env.JWT_SECRET,
 
     bm25Engine: env.BM25_ENGINE,
     semanticCacheEnabled: env.SEMANTIC_CACHE_ENABLED,
     docTreeEnabled: env.DOC_TREE_ENABLED,
+    retrievalMaxHops: env.RETRIEVAL_MAX_HOPS,
+    docTreeSectionSummaryEnabled: env.DOC_TREE_SECTIONS_ENABLED,
+    supervisorEnabled: env.SUPERVISOR_ENABLED,
+    researchAgentEnabled: env.RESEARCH_AGENT_ENABLED,
+    multiAgentOrchestratorEnabled: env.MULTI_AGENT_ORCHESTRATOR_ENABLED,
+    orchestratorMaxRounds: env.ORCHESTRATOR_MAX_ROUNDS,
+    actRouterEnabled: env.ACT_ROUTER_ENABLED,
+    actRouterShadow: env.ACT_ROUTER_SHADOW,
+    turnActionEnabled: env.TURN_ACTION_ENABLED,
+    turnActionShadow: env.TURN_ACTION_SHADOW,
+    turnActionJobTtlHours: env.TURN_ACTION_JOB_TTL_HOURS,
+    orchestratorJudgeMinQuestionChars:
+      env.ORCHESTRATOR_JUDGE_MIN_QUESTION_CHARS,
+    evalOpsAgentEnabled: env.EVAL_OPS_AGENT_ENABLED,
+    docQaAgentEnabled: env.DOC_QA_AGENT_ENABLED,
+    kbOpsAgentEnabled: env.KB_OPS_AGENT_ENABLED,
+    docTreeMinSectionChars: env.DOC_TREE_MIN_SECTION_CHARS,
+    docTreeMaxH2PerDoc: env.DOC_TREE_MAX_H2_PER_DOC,
+    docTreeMaxH3PerH2: env.DOC_TREE_MAX_H3_PER_H2,
     rerankCandidatePool: env.RETRIEVAL_CANDIDATE_POOL,
     retrievalMinSimilarity: env.RETRIEVAL_MIN_SIMILARITY,
+    llmTimeoutMs: env.LLM_TIMEOUT_MS,
 
     ollamaBaseUrl: env.OLLAMA_BASE_URL,
     chromaUrl: env.CHROMA_URL,
@@ -609,6 +845,15 @@ function buildRawConfig() {
       embedBatchSize: env.KG_EMBED_BATCH_SIZE,
       hopNeighborWeight: env.KG_HOP_NEIGHBOR_WEIGHT,
     },
+    evalOps: {
+      ragbenchRoot: env.RAGBENCH_ROOT,
+      baselinePath: env.EVAL_OPS_BASELINE,
+      model: env.EVAL_OPS_MODEL,
+    },
+    researchCheckpointer: {
+      driver: env.RESEARCH_CHECKPOINTER,
+      pgUrl: env.RESEARCH_PG_URL,
+    },
   };
 }
 
@@ -656,6 +901,9 @@ export const config = {
   port: parsed.port,
   jwtSecret: parsed.jwtSecret,
 
+  /** 运行环境：development / test / production */
+  nodeEnv: parsed.nodeEnv,
+
   /** BM25 引擎选型：'minisearch' | 'tantivy'（进程级全局单例，启动时确定） */
   bm25Engine: parsed.bm25Engine,
 
@@ -665,11 +913,67 @@ export const config = {
   /** Doc Tree v1 总开关（文档级摘要节点入库，默认 false，显式 opt-in） */
   docTreeEnabled: parsed.docTreeEnabled,
 
+  /** 多跳检索最大跳数（默认 2，环境变量 RETRIEVAL_MAX_HOPS 覆盖） */
+  retrievalMaxHops: parsed.retrievalMaxHops,
+
+  /** Doc Tree 章节摘要（H2/H3）独立开关（默认 false，显式 opt-in） */
+  docTreeSectionSummaryEnabled: parsed.docTreeSectionSummaryEnabled,
+
+  /** LangGraph Supervisor 编排开关（默认 false，显式 opt-in） */
+  supervisorEnabled: parsed.supervisorEnabled,
+
+  /** 深度研究 Agent 开关（默认 false，显式 opt-in） */
+  researchAgentEnabled: parsed.researchAgentEnabled,
+
+  /** 多轮多 Agent 编排开关（默认 false，显式 opt-in） */
+  multiAgentOrchestratorEnabled: parsed.multiAgentOrchestratorEnabled,
+
+  /** 多轮编排最大执行轮次（默认 3） */
+  orchestratorMaxRounds: parsed.orchestratorMaxRounds,
+
+  /** 行为识别（Act Router）开关与影子模式 */
+  actRouterEnabled: parsed.actRouterEnabled,
+  actRouterShadow: parsed.actRouterShadow,
+
+  /** 会话回合动作（TurnAction）开关、影子模式与作业保留时长 */
+  turnActionEnabled: parsed.turnActionEnabled,
+  turnActionShadow: parsed.turnActionShadow,
+  turnActionJobTtlHours: parsed.turnActionJobTtlHours,
+
+  /** 计划覆盖 judge 的跳过阈值（默认 20 字符） */
+  orchestratorJudgeMinQuestionChars: parsed.orchestratorJudgeMinQuestionChars,
+
+  /** 评测运维 Agent 开关（默认 false，显式 opt-in） */
+  evalOpsAgentEnabled: parsed.evalOpsAgentEnabled,
+
+  /** 文档入库质检 Agent 开关（默认 false，显式 opt-in） */
+  docQaAgentEnabled: parsed.docQaAgentEnabled,
+  /** 知识库运维 Agent 开关（默认 false，显式 opt-in） */
+  kbOpsAgentEnabled: parsed.kbOpsAgentEnabled,
+
+  /** 评测运维 bench 执行层路径/模型覆盖（全可选，未设置走 bench-runner 代码内默认值） */
+  evalOps: parsed.evalOps,
+
+  /**
+   * 研究图 checkpointer 持久化驱动（sqlite 单副本 / postgres 多副本共享）
+   * 详见 ResearchCheckpointerSchema 注释
+   */
+  researchCheckpointer: parsed.researchCheckpointer,
+  /** 章节摘要最小长度门槛（字符） */
+  docTreeMinSectionChars: parsed.docTreeMinSectionChars,
+  /** 每文档 H2 摘要上限 */
+  docTreeMaxH2PerDoc: parsed.docTreeMaxH2PerDoc,
+  /** 每 H2 下 H3 摘要上限 */
+  docTreeMaxH3PerH2: parsed.docTreeMaxH3PerH2,
+
   /** 二段式检索：宽召回候选池宽度（rerank 精排前的召回数量上限，默认 30） */
   rerankCandidatePool: parsed.rerankCandidatePool,
 
   /** 向量检索最小相似度阈值（cosine 距离，默认 0.55；阈值分档实验用 env 覆盖） */
   retrievalMinSimilarity: parsed.retrievalMinSimilarity,
+
+  /** 单次 LLM 调用超时（毫秒，默认 600000=10 分钟；createLLM 的 DeepSeek/智谱分支生效） */
+  llmTimeoutMs: parsed.llmTimeoutMs,
 
   db: parsed.db,
 

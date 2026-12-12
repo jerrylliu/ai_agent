@@ -1,0 +1,361 @@
+{
+  "version": "1.0",
+  "description": "Supervisor 路由评测集：50 条标注用例，覆盖 5 个 FC 专家 + direct，含边界与复合意图。expected 为可接受标签数组（复合意图允许多个合理答案）。",
+  "cases": [
+    {
+      "id": "r001",
+      "message": "帮我查一下知识库里关于向量检索的文档",
+      "expected": ["search"],
+      "difficulty": "easy",
+      "category": "single"
+    },
+    {
+      "id": "r002",
+      "message": "联网搜索一下今年 AI 编程助手的市场排名",
+      "expected": ["search"],
+      "difficulty": "easy",
+      "category": "single"
+    },
+    {
+      "id": "r003",
+      "message": "知识库里有讲 Rerank 原理的内容吗",
+      "expected": ["search"],
+      "difficulty": "easy",
+      "category": "single"
+    },
+    {
+      "id": "r004",
+      "message": "帮我找一下公司的差旅报销规定",
+      "expected": ["search", "document"],
+      "difficulty": "medium",
+      "category": "boundary",
+      "note": "查找类请求，文档专家也合理"
+    },
+    {
+      "id": "r005",
+      "message": "抓取这个网页并总结要点 https://example.com/article",
+      "expected": ["search", "document"],
+      "difficulty": "medium",
+      "category": "compound",
+      "note": "抓取 + 总结两步"
+    },
+    {
+      "id": "r006",
+      "message": "知识库里关于 MySQL 索引优化的资料有哪些",
+      "expected": ["search"],
+      "difficulty": "easy",
+      "category": "single"
+    },
+    {
+      "id": "r007",
+      "message": "帮我查一下 Redis 分布式锁的常见实现方式",
+      "expected": ["search"],
+      "difficulty": "easy",
+      "category": "single"
+    },
+    {
+      "id": "r008",
+      "message": "搜索最近的行业研究报告并整理成文档",
+      "expected": ["search", "document"],
+      "difficulty": "medium",
+      "category": "compound"
+    },
+    {
+      "id": "r009",
+      "message": "这份 PDF 原文在哪里可以下载",
+      "expected": ["search"],
+      "difficulty": "medium",
+      "category": "context",
+      "note": "依赖上下文中的「这份」"
+    },
+    {
+      "id": "r010",
+      "message": "知识库中是否有关于数据安全规范的文档",
+      "expected": ["search"],
+      "difficulty": "easy",
+      "category": "single"
+    },
+    {
+      "id": "r011",
+      "message": "帮我找一下飞书应用优化的内培视频",
+      "expected": ["search"],
+      "difficulty": "easy",
+      "category": "single"
+    },
+    {
+      "id": "r012",
+      "message": "先用知识库查一下 RAG 的流程，再画个流程图",
+      "expected": ["search", "creative", "analysis"],
+      "difficulty": "hard",
+      "category": "compound",
+      "note": "检索 + 可视化，多个合理落点"
+    },
+    {
+      "id": "r013",
+      "message": "帮我算一下 1234 乘以 5678 等于多少",
+      "expected": ["analysis"],
+      "difficulty": "easy",
+      "category": "single"
+    },
+    {
+      "id": "r014",
+      "message": "把这组数据做成柱状图：1月100，2月150，3月120",
+      "expected": ["analysis"],
+      "difficulty": "easy",
+      "category": "single"
+    },
+    {
+      "id": "r015",
+      "message": "统计知识库里文档的总字数和平均字数",
+      "expected": ["analysis", "search"],
+      "difficulty": "medium",
+      "category": "compound"
+    },
+    {
+      "id": "r016",
+      "message": "用折线图展示过去 6 个月的销售额趋势",
+      "expected": ["analysis"],
+      "difficulty": "easy",
+      "category": "single"
+    },
+    {
+      "id": "r017",
+      "message": "计算复利：本金 10000，年利率 5%，10 年后是多少",
+      "expected": ["analysis"],
+      "difficulty": "easy",
+      "category": "single"
+    },
+    {
+      "id": "r018",
+      "message": "帮我分析这组数据的平均值、中位数和标准差",
+      "expected": ["analysis"],
+      "difficulty": "medium",
+      "category": "single"
+    },
+    {
+      "id": "r019",
+      "message": "生成一个饼图展示各渠道销售占比",
+      "expected": ["analysis"],
+      "difficulty": "easy",
+      "category": "single"
+    },
+    {
+      "id": "r020",
+      "message": "这个月环比增长率是多少：(1200-1000)/1000",
+      "expected": ["analysis"],
+      "difficulty": "easy",
+      "category": "single"
+    },
+    {
+      "id": "r021",
+      "message": "把这些数字从大到小排序并求和：12, 7, 33, 9",
+      "expected": ["analysis"],
+      "difficulty": "easy",
+      "category": "single"
+    },
+    {
+      "id": "r022",
+      "message": "做一个季度营收对比图，数据我稍后发你",
+      "expected": ["analysis"],
+      "difficulty": "easy",
+      "category": "single"
+    },
+    {
+      "id": "r023",
+      "message": "帮我画一张赛博朋克风格的城市夜景",
+      "expected": ["creative"],
+      "difficulty": "easy",
+      "category": "single"
+    },
+    {
+      "id": "r024",
+      "message": "生成一张猫咪在太空的图片",
+      "expected": ["creative"],
+      "difficulty": "easy",
+      "category": "single"
+    },
+    {
+      "id": "r025",
+      "message": "把这篇文章整理成思维导图",
+      "expected": ["creative", "document"],
+      "difficulty": "medium",
+      "category": "compound"
+    },
+    {
+      "id": "r026",
+      "message": "用思维导图梳理多智能体架构的关键模块",
+      "expected": ["creative"],
+      "difficulty": "easy",
+      "category": "single"
+    },
+    {
+      "id": "r027",
+      "message": "生成一张科技感的产品发布会封面图",
+      "expected": ["creative"],
+      "difficulty": "easy",
+      "category": "single"
+    },
+    {
+      "id": "r028",
+      "message": "帮我做一个产品发布会的视觉概念图",
+      "expected": ["creative"],
+      "difficulty": "easy",
+      "category": "single"
+    },
+    {
+      "id": "r029",
+      "message": "把知识库里的部署流程画成思维导图",
+      "expected": ["creative", "search"],
+      "difficulty": "medium",
+      "category": "compound"
+    },
+    {
+      "id": "r030",
+      "message": "生成一张水彩风格的山景图，尺寸 1024x1024",
+      "expected": ["creative"],
+      "difficulty": "easy",
+      "category": "single"
+    },
+    {
+      "id": "r031",
+      "message": "帮我写一篇关于 RAG 技术的介绍文档",
+      "expected": ["document"],
+      "difficulty": "easy",
+      "category": "single"
+    },
+    {
+      "id": "r032",
+      "message": "更新知识库里那篇部署指南，补充 HTTPS 配置",
+      "expected": ["document"],
+      "difficulty": "easy",
+      "category": "single"
+    },
+    {
+      "id": "r033",
+      "message": "总结一下这篇长文档的核心观点",
+      "expected": ["document"],
+      "difficulty": "easy",
+      "category": "single"
+    },
+    {
+      "id": "r034",
+      "message": "对比这两份文档的差异",
+      "expected": ["document"],
+      "difficulty": "easy",
+      "category": "single"
+    },
+    {
+      "id": "r035",
+      "message": "把会议记录整理成一份正式文档",
+      "expected": ["document"],
+      "difficulty": "easy",
+      "category": "single"
+    },
+    {
+      "id": "r036",
+      "message": "在知识库里创建一篇新人入职指南",
+      "expected": ["document"],
+      "difficulty": "easy",
+      "category": "single"
+    },
+    {
+      "id": "r037",
+      "message": "把这份 PDF 的内容总结成 500 字",
+      "expected": ["document"],
+      "difficulty": "easy",
+      "category": "single"
+    },
+    {
+      "id": "r038",
+      "message": "对比 v1 和 v2 版本需求文档的改动点",
+      "expected": ["document"],
+      "difficulty": "easy",
+      "category": "single"
+    },
+    {
+      "id": "r039",
+      "message": "帮我润色并更新这篇知识库文档",
+      "expected": ["document"],
+      "difficulty": "easy",
+      "category": "single"
+    },
+    {
+      "id": "r040",
+      "message": "基于知识库内容写一份本周工作总结",
+      "expected": ["document", "search"],
+      "difficulty": "medium",
+      "category": "compound"
+    },
+    {
+      "id": "r041",
+      "message": "什么是多智能体系统",
+      "expected": ["general"],
+      "difficulty": "easy",
+      "category": "single"
+    },
+    {
+      "id": "r042",
+      "message": "解释一下什么是 RAG",
+      "expected": ["general", "search"],
+      "difficulty": "medium",
+      "category": "boundary",
+      "note": "概念解释，general 与 search 都合理"
+    },
+    {
+      "id": "r043",
+      "message": "我应该如何规划自己的 AI 学习路线",
+      "expected": ["general"],
+      "difficulty": "medium",
+      "category": "single"
+    },
+    {
+      "id": "r044",
+      "message": "向量数据库和传统数据库有什么区别",
+      "expected": ["general"],
+      "difficulty": "easy",
+      "category": "single"
+    },
+    {
+      "id": "r045",
+      "message": "帮我想几个产品名字",
+      "expected": ["general", "creative"],
+      "difficulty": "medium",
+      "category": "boundary"
+    },
+    {
+      "id": "r046",
+      "message": "你好",
+      "expected": ["direct"],
+      "difficulty": "easy",
+      "category": "single"
+    },
+    {
+      "id": "r047",
+      "message": "谢谢",
+      "expected": ["direct"],
+      "difficulty": "easy",
+      "category": "single"
+    },
+    {
+      "id": "r048",
+      "message": "早上好",
+      "expected": ["direct"],
+      "difficulty": "easy",
+      "category": "single"
+    },
+    {
+      "id": "r049",
+      "message": "你是谁",
+      "expected": ["direct", "general"],
+      "difficulty": "medium",
+      "category": "boundary"
+    },
+    {
+      "id": "r050",
+      "message": "再见",
+      "expected": ["direct"],
+      "difficulty": "easy",
+      "category": "single"
+    }
+  ]
+}

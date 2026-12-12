@@ -74,7 +74,8 @@ import { logger, closeLogger } from '../../src/fundamentals/logger.js';
 import { getRuntimeConfig } from '../../src/fundamentals/runtime-config.js';
 import { initializeVectorStore } from '../../src/fundamentals/vector-store/store-state.js';
 import { getSearchInfraFailureCount, resetSearchInfraFailureCount } from '../../src/fundamentals/vector-store/vector-search.js';
-import { promptTemplate, type UsageData } from '../../src/fundamentals/prompt.js';
+import { promptTemplate } from '../../src/fundamentals/prompt.js';
+import type { UsageData } from '../../src/fundamentals/usage-data.js';
 import { getRedis, waitForRedisReady } from '../../src/fundamentals/redis-client.js';
 import {
   loadApiKeysFromStorage,

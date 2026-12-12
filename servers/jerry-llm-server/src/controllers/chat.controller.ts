@@ -17,6 +17,10 @@ import {
   Res,
   UseGuards,
   Req,
+  BadRequestException,
+  ForbiddenException,
+  NotFoundException,
+  UnauthorizedException,
 } from '@nestjs/common';
 import { Throttle } from '@nestjs/throttler';
 import type { Response } from 'express';
@@ -27,7 +31,7 @@ import { UsageService } from '../services/usage.service';
 import { EvaluationService } from '../services/evaluation.service';
 import { ToolUsageService } from '../services/tool-usage.service';
 import { GeneratedDocumentService } from '../services/generated-document.service.js';
-import { OptionalAuthGuard } from '../auth/optional-auth.guard.js';
+import { OptionalAuthGuard, PublicRoute } from '../auth/optional-auth.guard.js';
 import { RateLimitGuard } from '../auth/rate-limit.guard.js';
 import { AuthService } from '../auth/auth.service.js';
 import { subscribeChatHistoryEvents } from '../fundamentals/chat-event-bus.js';
@@ -42,6 +46,12 @@ import {
   listRecentlyResolvedForUser,
 } from '../fundamentals/human-in-the-loop.js';
 import { logger } from '../fundamentals/logger';
+import { config } from '../fundamentals/config.js';
+import { getOrchestrationSnapshot } from '../fundamentals/orchestrator/plan-store.js';
+import {
+  buildDocumentAccessUrls,
+  verifyDocumentAccessToken,
+} from '../fundamentals/document-access-token.js';
 import {
   acquireLock,
   type DistributedLock,
@@ -53,6 +63,7 @@ import {
 } from '../fundamentals/prompt-injection-guard.js';
 import { z } from 'zod';
 import { ZodValidationPipe } from '../fundamentals/zod-validation.pipe.js';
+import type { TurnActionKind } from '../fundamentals/turn/turn-contract.js';
 import {
   deleteFeishuChatSessionBySessionId,
   findFeishuChatSessionBySessionId,
@@ -63,6 +74,83 @@ import {
   uploadImage,
 } from '../fundamentals/feishu-notify.service.js';
 import { splitMarkdownImages } from '../fundamentals/feishu/feishu-markdown-image.js';
+
+// ==================== 深度研究计划确认 DTO（方案第⑤项，zod 同源推导） ====================
+
+const ResearchResumeSchema = z.object({
+  threadId: z
+    .string()
+    .min(1)
+    .max(100)
+    .describe('研究线程 id（research_plan SSE 事件回传）'),
+  confirmed: z.boolean().describe('true=按计划开始研究 / false=取消研究'),
+});
+type ResearchResumeDto = z.infer<typeof ResearchResumeSchema>;
+
+// ==================== 聊天消息幂等键归一化 ====================
+
+/**
+ * 归一化客户端传来的幂等键（clientMessageId）。
+ *
+ * prompt / history 两个入口的请求体都是内联类型（非 DTO class），全局
+ * ValidationPipe 的 class-validator/whitelist 对其不生效，因此在这里手动
+ * 校验类型并截断到数据库列长度（varchar(64)），避免超长值直接触发 DB 报错。
+ *
+ * 安全边界：客户端可任意构造该值，若直接入库，知道他人 sessionId 的调用方
+ * 可以用同一个 key 让两条逻辑消息互相吞并（唯一索引幂等命中）。这里用
+ * 认证后的 userId 派生命名空间前缀，服务端签名化后再落库：
+ *   - 不同用户的相同原始 key 不会碰撞
+ *   - 用户伪造他人 key 也落在自己的命名空间下，无法影响他人数据
+ *
+ * @param raw 请求体中的原始值（可能缺失或非字符串）
+ * @param userId 认证后的用户 id（未登录为 default）
+ * @returns 合法的服务端命名空间化幂等键；缺失/非法时返回 undefined
+ */
+function normalizeClientMessageId(
+  raw: unknown,
+  userId: string,
+): string | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const trimmed = raw.trim();
+  if (!trimmed) return undefined;
+
+  // 助手键形如 `${用户消息id}:assistant`，派生后必须保留后缀，
+  // 否则会被截断成与用户消息相同的 key → 撞唯一索引。
+  const ASSISTANT_SUFFIX = ':assistant';
+  const hasAssistantSuffix = trimmed.endsWith(ASSISTANT_SUFFIX);
+  const core = hasAssistantSuffix
+    ? trimmed.slice(0, -ASSISTANT_SUFFIX.length)
+    : trimmed;
+  const namespace = crypto
+    .createHash('sha256')
+    .update(`msgkey:${userId}`)
+    .digest('hex')
+    .slice(0, 12);
+  const maxCoreLength = 64 - (hasAssistantSuffix ? ASSISTANT_SUFFIX.length : 0);
+  const base = `u${namespace}:${core}`.slice(0, maxCoreLength);
+  return hasAssistantSuffix ? `${base}${ASSISTANT_SUFFIX}` : base;
+}
+
+/**
+ * 判断请求是否来自本机。
+ * 仅用于调试类接口门禁（/chat/all-history），不作为鉴权手段。
+ */
+function isLoopbackRequest(req: any): boolean {
+  const candidates = [
+    req?.ip,
+    req?.socket?.remoteAddress,
+    req?.connection?.remoteAddress,
+  ];
+  return candidates.some((ip) => {
+    if (typeof ip !== 'string') return false;
+    const normalized = ip.replace(/^::ffff:/, '');
+    return (
+      normalized === '127.0.0.1' ||
+      normalized === '::1' ||
+      normalized === 'localhost'
+    );
+  });
+}
 
 // @Controller('chat') 声明该类为 NestJS 控制器，路由前缀为 /chat
 // 即该控制器下所有路由都以 /chat 开头
@@ -104,7 +192,7 @@ export class ChatController {
     // @Body() 从请求体中提取参数
     @Body()
     body: {
-      message?: string; // 用户输入的消息文本
+      message?: string; // 用户输入的消息文本（纯话语，不含文档全文）
       images?: string[]; // 用户上传的图片 URL 数组（多模态模型支持）
       history?: Array<{ role: string; content: string; images?: string[] }>; // 历史对话上下文
       sessionId?: string; // 当前会话 ID，用于关联对话记录
@@ -113,6 +201,23 @@ export class ChatController {
       injectMemory?: boolean; // 是否注入记忆到上下文
       imageModel?: string; // 图片生成模型偏好
       autoOpenDisk?: boolean; // 客户端已开启"识别到磁盘意图自动打开分析窗口"（仅影响工具回复措辞）
+      clientMessageId?: string; // 客户端幂等键（助手消息稳定 id）：重试/多副本下复用，避免重复落库
+      /**
+       * 聊天直传文档块（指令-数据分离）：文档全文走结构化字段传输，
+       * 意图检测/路由/注入检测等判定类逻辑只看 message 话语；
+       * prompt 组装时才拼回上下文。旧客户端不传该字段时行为不变。
+       */
+      documentBlocks?: Array<{
+        fileName: string;
+        text: string;
+        truncated?: boolean;
+        fileUrl?: string;
+      }>;
+      /**
+       * 客户端显式回合动作（UI 按钮触发）：重试/重新生成/继续/取消。
+       * 不传时由服务端按文本 + 会话作业状态解析（旧客户端兼容）。
+       */
+      turnAction?: { kind?: string; targetJobId?: string };
     },
     // @Res() 注入 Express 原生 Response 对象，用于手动控制流式响应
     @Res() res: Response,
@@ -134,6 +239,42 @@ export class ChatController {
       });
       return;
     }
+
+    // 会话归属校验（IDOR 防护）：在建立 SSE 长连接之前拒绝越权请求。
+    // 新会话（sessionId 尚未落库）不拦截，由 saveChatHistory 首条消息时创建。
+    if (body.sessionId) {
+      await this.sessionService.ensureSessionAccess(body.sessionId, req.userId);
+    }
+
+    // 幂等键：在本请求内固定下来，流结束时随助手回复一起落库。
+    // 放在闭包外取值，onAssistantReply 回调直接复用同一个值（不经过 UsageData 传递）。
+    const clientMessageId = normalizeClientMessageId(
+      body.clientMessageId,
+      String(req.userId ?? 'default'),
+    );
+
+    // 回合动作白名单：客户端只允许声明"对上一轮的操作"，
+    // 其余动作（new_task/confirm/deny/clarify_response）必须由服务端按作业状态解析，
+    // 避免客户端伪造确认/澄清语义。
+    const allowedClientTurnActions = [
+      'retry',
+      'regenerate',
+      'continue',
+      'cancel',
+    ];
+    const turnAction =
+      body.turnAction?.kind &&
+      allowedClientTurnActions.includes(body.turnAction.kind)
+        ? {
+            kind: body.turnAction.kind as TurnActionKind,
+            // 边界收敛：只接受字符串，避免客户端传对象/数字进 TypeORM 查询条件
+            targetJobId:
+              typeof body.turnAction.targetJobId === 'string' &&
+              body.turnAction.targetJobId
+                ? body.turnAction.targetJobId
+                : undefined,
+          }
+        : undefined;
 
     // 设置 SSE 响应头：内容类型为 text/event-stream
     res.setHeader('Content-Type', 'text/event-stream');
@@ -214,9 +355,15 @@ export class ChatController {
         // 为什么：此前助手回复依赖客户端流结束后调 POST /chat/history 保存，
         // 客户端网络抖动会导致回复已展示但未入库，随后被会话刷新"抹掉"（消失）。
         // 改为服务端内网落库后，数据完整性不再依赖客户端网络。
-        // 幂等性：SessionService.saveChatHistory 对同角色同内容的重复保存会去重，
-        // 旧版客户端的 /chat/history 保存与此处不会产生双写重复。
-        (reply: string, citations?: unknown[], diskActions?: unknown[]) => {
+        // 幂等性：本次请求的 clientMessageId 作为消息幂等键落库，
+        // 同一逻辑消息的重试 / 多副本只落一行（DB 唯一索引兜底）。
+        (
+          reply: string,
+          citations?: unknown[],
+          diskActions?: unknown[],
+          workflowCards?: unknown[],
+          documentFailures?: unknown[],
+        ) => {
           if (!body.sessionId) return;
           const sessionId = body.sessionId;
           const uid = req.userId;
@@ -230,12 +377,17 @@ export class ChatController {
               uid,
               undefined,
               undefined,
-              undefined,
+              // 工作流卡片：由 execute_workflow 在请求级收集器中登记，
+              // 服务端是 assistant 消息唯一写入方，随回复一并落库
+              workflowCards,
               citations,
+              // 文档生成失败回执：延迟落盘失败时收集，同样随回复落库
+              documentFailures,
               // 磁盘入口卡片：由工具在请求级收集器中登记，落库行从源头携带，
               // 自动保存广播触发的会话刷新即可直接渲染卡片（不闪失）
-              undefined,
               diskActions,
+              // 幂等键：本次请求的 clientMessageId，重试/多副本下复用同一值
+              clientMessageId,
             )
             .then((saved) => {
               logger.info('服务端已自动落库助手回复', {
@@ -268,6 +420,10 @@ export class ChatController {
         },
         // 客户端是否开启"自动打开磁盘分析窗口"：仅用于让工具回复措辞与真实行为一致
         body.autoOpenDisk,
+        // 聊天直传文档块：指令-数据分离，判定类逻辑只看 message 话语
+        body.documentBlocks,
+        // 客户端显式回合动作（UI 重试/继续/取消按钮），缺省由服务端解析
+        turnAction,
       );
     } finally {
       // 必须在 finally 释放：业务异常 / 客户端断开 / 正常完成都要释放锁
@@ -298,21 +454,23 @@ export class ChatController {
    * Web 端无需 5 秒轮询即可立刻感知并刷新（轮询保留为断线兜底）。
    *
    * 鉴权：EventSource 无法自定义请求头，token 通过 query 传入，
-   * 与 WebSocket 网关同一套 verifyToken；无 token 视为 default 用户。
+   * 支持登录 token 与匿名 token（verifyToken → verifyAnonymousToken）；
+   * 两者皆无效返回 401，不再回退 default（@PublicRoute 跳过请求头守卫）。
    * 事件体只含信号（sessionId/role/source），不含正文，前端收到后走既有接口拉取。
    */
   @Get('events')
+  @PublicRoute()
   async chatEvents(
     @Query('token') token: string | undefined,
     @Res() res: Response,
   ) {
-    // 解析 owner：与 OptionalAuthGuard 同义，未登录归 default
-    let ownerUserId = 'default';
-    if (token) {
-      const decoded = this.authService.verifyToken(token);
-      if (decoded) {
-        ownerUserId = String(decoded.sub);
-      }
+    const ownerUserId = this.resolveEventStreamUserId(token);
+    if (!ownerUserId) {
+      res.status(401).json({
+        success: false,
+        message: '缺少有效身份凭证',
+      });
+      return;
     }
 
     res.setHeader('Content-Type', 'text/event-stream');
@@ -407,6 +565,7 @@ export class ChatController {
       citations?: unknown[];
       documentFailures?: unknown[];
       diskActions?: unknown[];
+      clientMessageId?: string; // 客户端幂等键（用户消息用其消息 id）：重试下只落一行
     },
     @Req() req: any,
   ) {
@@ -421,6 +580,10 @@ export class ChatController {
       body.citations,
       body.documentFailures,
       body.diskActions,
+      normalizeClientMessageId(
+        body.clientMessageId,
+        String(req.userId ?? 'default'),
+      ),
     );
 
     void this.syncWebMessageToFeishu(
@@ -621,8 +784,27 @@ export class ChatController {
    * 获取指定会话的聊天历史记录
    */
   @Get('history') // 映射 GET 请求到 /chat/history
-  async getSessionHistory(@Query('sessionId') sessionId: string) {
-    return this.sessionService.getSessionHistory(sessionId);
+  async getSessionHistory(
+    @Query('sessionId') sessionId: string,
+    @Req() req: any,
+  ) {
+    return this.sessionService.getSessionHistory(sessionId, req.userId);
+  }
+
+  /**
+   * GET /chat/orchestration-plan?sessionId=xxx
+   * 获取该会话最近一次多轮编排运行快照（计划 + 节点事件 + 运行状态），
+   * 用于刷新页面后还原真实 DAG：已完成节点保持完成，失败节点标红。
+   */
+  @Get('orchestration-plan')
+  async getSessionOrchestrationPlan(
+    @Query('sessionId') sessionId: string,
+    @Req() req: any,
+  ) {
+    if (!sessionId) return { snapshot: null };
+    // 编排快照含用户指令与子任务内容，必须先校验会话归属
+    await this.sessionService.ensureSessionAccess(sessionId, req.userId);
+    return { snapshot: await getOrchestrationSnapshot(sessionId) };
   }
 
   /**
@@ -630,7 +812,12 @@ export class ChatController {
    * 获取所有聊天记录（用于调试和管理）
    */
   @Get('all-history') // 映射 GET 请求到 /chat/all-history
-  async getAllChatHistory() {
+  async getAllChatHistory(@Req() req: any) {
+    // 该接口是跨用户的全局导出，无法按会话归属校验，只能限定使用环境：
+    // 生产环境直接 404（不暴露接口存在），开发环境仅允许本机访问。
+    if (config.nodeEnv === 'production' || !isLoopbackRequest(req)) {
+      throw new NotFoundException();
+    }
     return this.sessionService.getAllChatHistory();
   }
 
@@ -668,9 +855,10 @@ export class ChatController {
   @Get('sessions/:sessionId/export')
   async exportSession(
     @Param('sessionId') sessionId: string,
+    @Req() req: any,
     @Query('format') format: string = 'json',
   ) {
-    return this.sessionService.exportSession(sessionId, format);
+    return this.sessionService.exportSession(sessionId, format, req.userId);
   }
 
   /**
@@ -678,8 +866,11 @@ export class ChatController {
    * 获取指定会话下的所有消息记录
    */
   @Get('sessions/:sessionId/messages') // 映射 GET 请求到 /chat/sessions/:sessionId/messages
-  async getSessionMessages(@Param('sessionId') sessionId: string) {
-    return this.sessionService.getSessionHistory(sessionId);
+  async getSessionMessages(
+    @Param('sessionId') sessionId: string,
+    @Req() req: any,
+  ) {
+    return this.sessionService.getSessionHistory(sessionId, req.userId);
   }
 
   /**
@@ -687,8 +878,11 @@ export class ChatController {
    * 获取指定会话的详细信息
    */
   @Get('sessions/:sessionId') // 映射 GET 请求到 /chat/sessions/:sessionId
-  async getSessionBySessionId(@Param('sessionId') sessionId: string) {
-    return this.sessionService.getSessionBySessionId(sessionId);
+  async getSessionBySessionId(
+    @Param('sessionId') sessionId: string,
+    @Req() req: any,
+  ) {
+    return this.sessionService.getSessionBySessionId(sessionId, req.userId);
   }
 
   /**
@@ -756,8 +950,9 @@ export class ChatController {
   async updateMessage(
     @Param('id') id: string,
     @Body() body: { content: string },
+    @Req() req: any,
   ) {
-    return this.sessionService.updateMessage(id, body.content);
+    return this.sessionService.updateMessage(id, body.content, req.userId);
   }
 
   /**
@@ -765,37 +960,42 @@ export class ChatController {
    * 删除指定消息
    */
   @Delete('messages/:id') // 映射 DELETE 请求到 /chat/messages/:id
-  async deleteMessage(@Param('id') id: string) {
-    return this.sessionService.deleteMessage(id);
+  async deleteMessage(@Param('id') id: string, @Req() req: any) {
+    return this.sessionService.deleteMessage(id, req.userId);
   }
 
   // ==================== 生成文档下载/预览接口 ====================
 
   /**
-   * GET /chat/documents/download/:key
+   * GET /chat/documents/download/:key?t=<token>
    * 下载 generate_document 工具生成的文件（带 Content-Disposition: attachment）
-   * 鉴权：登录用户只能下载自己 userId 的文档；'default' 用户共享 'default' 文档
+   * 鉴权：URL 必须携带签名令牌（绑定 key + 归属 userId），或请求方身份与文档归属一致；
+   *       两者皆不满足返回 404（不暴露文档是否存在）。
    */
   @Get('documents/download/:key')
+  @PublicRoute()
   async downloadGeneratedDocument(
     @Param('key') key: string,
+    @Query('t') token: string | undefined,
     @Res() res: Response,
     @Req() req: any,
   ) {
-    await this.serveGeneratedDocument(key, req.userId, res, 'attachment');
+    await this.serveGeneratedDocument(key, token, req, res, 'attachment');
   }
 
   /**
-   * GET /chat/documents/preview/:key
+   * GET /chat/documents/preview/:key?t=<token>
    * 内联预览（用于浏览器内嵌 iframe / 调用系统应用）
    */
   @Get('documents/preview/:key')
+  @PublicRoute()
   async previewGeneratedDocument(
     @Param('key') key: string,
+    @Query('t') token: string | undefined,
     @Res() res: Response,
     @Req() req: any,
   ) {
-    await this.serveGeneratedDocument(key, req.userId, res, 'inline');
+    await this.serveGeneratedDocument(key, token, req, res, 'inline');
   }
 
   /**
@@ -804,7 +1004,8 @@ export class ChatController {
    */
   @Get('documents/favorites')
   async listFavoriteDocuments(@Req() req: any) {
-    const userId = req.userId || 'default';
+    const userId = req.userId;
+    if (!userId) throw new UnauthorizedException('缺少有效身份凭证');
     const docs = await this.generatedDocumentService.listFavorites(userId);
     return {
       success: true,
@@ -813,8 +1014,7 @@ export class ChatController {
         filename: doc.filename,
         format: doc.format,
         sizeBytes: Number(doc.sizeBytes),
-        downloadUrl: `/chat/documents/download/${doc.key}`,
-        previewUrl: `/chat/documents/preview/${doc.key}`,
+        ...buildDocumentAccessUrls(doc.key, doc.userId),
         expiresAt: doc.expiresAt.getTime(),
         favorited: doc.favorited,
       })),
@@ -829,9 +1029,20 @@ export class ChatController {
    */
   @Head('documents/preview/:key')
   @Head('documents/download/:key')
-  async headGeneratedDocument(@Param('key') key: string, @Res() res: Response) {
+  @PublicRoute()
+  async headGeneratedDocument(
+    @Param('key') key: string,
+    @Query('t') token: string | undefined,
+    @Req() req: any,
+    @Res() res: Response,
+  ) {
+    const requester = this.resolveDocumentRequester(key, token, req);
+    if (!requester) {
+      res.status(404).end();
+      return;
+    }
     const entity = await this.generatedDocumentService.findByKey(key);
-    if (!entity) {
+    if (!entity || entity.userId !== requester) {
       res.status(404).end();
       return;
     }
@@ -847,10 +1058,11 @@ export class ChatController {
    */
   @Delete('documents/:key')
   async deleteGeneratedDocument(@Param('key') key: string, @Req() req: any) {
-    const ok = await this.generatedDocumentService.deleteByKey(
-      key,
-      req.userId || null,
-    );
+    const userId = req.userId;
+    // 不把 null 传给 Service：null 在 Service 中表示"跳过归属校验"（内部入口），
+    // 对外接口缺失身份必须拒绝，避免将来误用变成 fail-open
+    if (!userId) throw new UnauthorizedException('缺少有效身份凭证');
+    const ok = await this.generatedDocumentService.deleteByKey(key, userId);
     if (!ok) {
       return { success: false, message: '文档不存在或无权删除' };
     }
@@ -868,9 +1080,11 @@ export class ChatController {
     @Body() body: { favorited: boolean },
     @Req() req: any,
   ) {
+    const userId = req.userId;
+    if (!userId) throw new UnauthorizedException('缺少有效身份凭证');
     const entity = await this.generatedDocumentService.setFavorite(
       key,
-      req.userId || null,
+      userId,
       !!body.favorited,
     );
     if (!entity) {
@@ -880,22 +1094,53 @@ export class ChatController {
   }
 
   /**
+   * 解析 SSE 事件流的 owner（query token，无法用请求头）：
+   * 登录 token 优先；未登录时接受匿名 token。无有效凭证返回 null。
+   */
+  private resolveEventStreamUserId(token: string | undefined): string | null {
+    if (!token) return null;
+    const decoded = this.authService.verifyToken(token);
+    if (decoded) return String(decoded.sub);
+    return this.authService.verifyAnonymousToken(token);
+  }
+
+  /**
+   * 解析文档请求方身份（下载/预览/HEAD 共用）：
+   *   1. URL 令牌验签 → 归属 userId（浏览器原生 <a download> / <iframe> 的唯一通道，
+   *      原生导航无法携带 Authorization / X-Anon-Token 请求头）
+   *   2. 回退到请求头身份（fetch 调用方带 Authorization 或 X-Anon-Token）
+   *   3. 两者皆无 → null（拒绝，不再默认放行）
+   */
+  private resolveDocumentRequester(
+    key: string,
+    token: string | undefined,
+    req: any,
+  ): string | null {
+    const fromToken = verifyDocumentAccessToken(key, token);
+    if (fromToken) return fromToken;
+    const requesterId = req?.userId;
+    if (requesterId && requesterId !== 'default') return requesterId;
+    return null;
+  }
+
+  /**
    * 公共流式响应实现
    *
-   * 鉴权策略：基于 capability URL 模式 —— key 是 80bit 熵的随机值，本身即作为访问凭证，
-   * 与图片/思维导图等已有产物的访问模式保持一致。这样浏览器原生 <a download> 链接
-   * 不再需要附带 Authorization header（原生 <a> 也无法附带），下载/预览始终可用。
-   *
+   * 鉴权策略：URL 签名令牌（绑定 key + 归属 userId）或请求头身份，二者满足其一。
+   * 裸 key 不再构成访问凭证——key 经日志/转发泄漏时无法越权。
    * 鉴权失败/不存在时返回美观的 HTML 错误页（含返回按钮），而不是裸 JSON。
    */
   private async serveGeneratedDocument(
     key: string,
-    userId: string,
+    token: string | undefined,
+    req: any,
     res: Response,
     disposition: 'attachment' | 'inline',
   ) {
-    // 传 null 跳过 userId 校验：依靠 key 不可猜测保护
-    const result = await this.generatedDocumentService.read(key, null);
+    const requester = this.resolveDocumentRequester(key, token, req);
+    const result = requester
+      ? await this.generatedDocumentService.read(key, requester)
+      : null;
     if (!result) {
       // 内容协商：API 调用方（前端 fetch 显式带 Accept: application/json）返回 JSON；
       // 浏览器导航返回美观 HTML 错误页
@@ -919,7 +1164,7 @@ export class ChatController {
         module: 'ChatController',
         key,
         disposition,
-        userId,
+        userId: requester,
       });
       return;
     }
@@ -939,7 +1184,7 @@ export class ChatController {
       module: 'ChatController',
       key,
       disposition,
-      userId,
+      userId: requester,
       sizeBytes: buffer.length,
     });
   }
@@ -1038,6 +1283,8 @@ export class ChatController {
     },
     @Req() req: any,
   ) {
+    // 反馈写库同样带 sessionId，先确认归属，避免向他人会话注入评估数据
+    await this.sessionService.ensureSessionAccess(body.sessionId, req.userId);
     return this.evaluationService.submitFeedback({
       userId: req.userId,
       ...body,
@@ -1170,6 +1417,54 @@ export class ChatController {
       body.confirmed,
     );
     return { success, confirmationId: body.confirmationId };
+  }
+
+  // ==================== 深度研究确认接口（方案第⑤项） ====================
+
+  /**
+   * POST /chat/research/resume
+   * 用户对深度研究计划的确认/拒绝（LangGraph interrupt 的 resume 端点）。
+   *
+   * 确认后续跑在原 /chat/prompt 请求的 SSE 连接上（本端点只 resolve 挂起，
+   * 不承载研究输出——与 /chat/confirm 的工具确认同模式）。
+   */
+  @Post('research/resume')
+  async handleResearchResume(
+    @Body(
+      new ZodValidationPipe(ResearchResumeSchema, { label: 'ResearchResume' }),
+    )
+    body: ResearchResumeDto,
+    @Req() req: any,
+  ) {
+    try {
+      // 运行时动态 import：research-agent → tools/index → web-crawler → puppeteer
+      // 的静态链会让 chat.controller.spec 在解析期加载 puppeteer 直接崩
+      // （puppeteer 是 ESM-only 包）。端点运行时才加载，模块缓存后零开销。
+      const { resolveResearchConfirmation } =
+        await import('../fundamentals/research-agent/index.js');
+      // P1-3：跨副本场景下会先查 Redis 元数据并转发给 owner 副本，故为异步
+      const resolved = await resolveResearchConfirmation(
+        body.threadId,
+        req.userId ?? 'default',
+        body.confirmed,
+      );
+      if (!resolved) {
+        // 无挂起：确认超时已自动取消 / 服务重启丢失挂起句柄
+        throw new BadRequestException(
+          '研究线程不存在或已失效（可能确认已超时取消）',
+        );
+      }
+      return { success: true, threadId: body.threadId };
+    } catch (err) {
+      if (err instanceof BadRequestException) throw err;
+      const { ResearchAgentError } =
+        await import('../fundamentals/research-agent/index.js');
+      if (err instanceof ResearchAgentError) {
+        // 用户归属校验失败：跨用户操作他人的研究线程
+        throw new ForbiddenException(err.message);
+      }
+      throw err;
+    }
   }
 
   // ==================== 会话标签/分类管理接口 ====================

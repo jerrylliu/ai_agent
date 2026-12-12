@@ -26,6 +26,8 @@ import {
   sendFileCard,
   sendDocumentFailed,
   sendDiskActionCard,
+  sendOrchestrationPlan,
+  sendAgentNode,
   parseSSEFrame,
 } from './sse-writer';
 import { logger } from './logger';
@@ -525,6 +527,134 @@ describe('sse-writer', () => {
           reason: 'y',
         }),
       ).not.toThrow();
+    });
+  });
+
+  describe('sendOrchestrationPlan', () => {
+    beforeEach(() => {
+      jest.clearAllMocks();
+    });
+
+    it('应写入标准 orchestration_plan 帧', () => {
+      const res = createMockResponse();
+      sendOrchestrationPlan(res as any, {
+        runId: 'orch-1',
+        maxRounds: 3,
+        steps: [
+          {
+            stepId: 's1',
+            agentId: 'general',
+            agentName: '通用助手',
+            instruction: '梳理背景',
+          },
+          {
+            stepId: 's2',
+            agentId: 'research',
+            agentName: '深度研究专家',
+            instruction: '检索证据',
+          },
+        ],
+      });
+
+      expect(res.write).toHaveBeenCalledTimes(1);
+      const frames = parseSSEFrame(res.write.mock.calls[0][0]);
+      expect(frames).toHaveLength(1);
+      expect(frames[0].eventType).toBe('orchestration_plan');
+      const data = JSON.parse(frames[0].eventData);
+      expect(data.runId).toBe('orch-1');
+      expect(data.steps.map((s: { stepId: string }) => s.stepId)).toEqual([
+        's1',
+        's2',
+      ]);
+    });
+
+    it('载荷非法（steps 为空 / 超 4 条）时应跳过写入且不抛错', () => {
+      const res = createMockResponse();
+      expect(() =>
+        sendOrchestrationPlan(res as any, {
+          runId: 'orch-1',
+          maxRounds: 3,
+          steps: [],
+        }),
+      ).not.toThrow();
+      expect(() =>
+        sendOrchestrationPlan(res as any, {
+          runId: 'orch-1',
+          maxRounds: 9,
+          steps: Array.from({ length: 5 }, (_, i) => ({
+            stepId: `s${i + 1}`,
+            agentId: 'general',
+            agentName: '通用助手',
+            instruction: 'x',
+          })),
+        }),
+      ).not.toThrow();
+      expect(res.write).not.toHaveBeenCalled();
+      expect(logger.warn).toHaveBeenCalledTimes(2);
+    });
+
+    it('res 未传或已结束时应静默返回', () => {
+      const res = createMockResponse();
+      res.writableEnded = true;
+      const payload = {
+        runId: 'orch-1',
+        maxRounds: 3,
+        steps: [
+          {
+            stepId: 's1',
+            agentId: 'general',
+            agentName: '通用助手',
+            instruction: 'x',
+          },
+        ],
+      };
+      expect(() => sendOrchestrationPlan(undefined, payload)).not.toThrow();
+      expect(() => sendOrchestrationPlan(res as any, payload)).not.toThrow();
+      expect(res.write).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('sendAgentNode', () => {
+    beforeEach(() => {
+      jest.clearAllMocks();
+    });
+
+    it('扩展后的可选字段（runId/kind/stepId/round/agentId）应写入', () => {
+      const res = createMockResponse();
+      sendAgentNode(res as any, {
+        phase: 'start',
+        node: 's1',
+        label: '通用助手',
+        detail: '梳理背景',
+        runId: 'orch-1',
+        kind: 'step',
+        stepId: 's1',
+        round: 1,
+        agentId: 'general',
+      });
+
+      const frames = parseSSEFrame(res.write.mock.calls[0][0]);
+      expect(frames[0].eventType).toBe('agent_node');
+      const data = JSON.parse(frames[0].eventData);
+      expect(data.kind).toBe('step');
+      expect(data.stepId).toBe('s1');
+      expect(data.runId).toBe('orch-1');
+      expect(data.round).toBe(1);
+      expect(data.agentId).toBe('general');
+    });
+
+    it('仅传原有字段（向后兼容）也应写入', () => {
+      const res = createMockResponse();
+      sendAgentNode(res as any, {
+        phase: 'end',
+        node: 'writer',
+        label: '撰写报告',
+      });
+      const data = JSON.parse(
+        parseSSEFrame(res.write.mock.calls[0][0])[0].eventData,
+      );
+      expect(data.phase).toBe('end');
+      expect(data.kind).toBeUndefined();
     });
   });
 });

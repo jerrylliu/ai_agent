@@ -1,0 +1,13 @@
+services:
+  rag-eval:
+    build: .
+    container_name: rag-eval
+    ports:
+      - "8100:8100"
+    env_file:
+      - .env
+    volumes:
+      # 评测数据与报告通过挂载目录与宿主机共享，避免把大数据打进镜像
+      - ./reports:/app/reports
+      - ./data:/app/data:ro
+    restart: unless-stopped

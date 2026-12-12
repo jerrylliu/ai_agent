@@ -61,11 +61,17 @@ export class ModelController {
       }
       // 调用服务层切换模型，返回新模型的配置信息
       const config = switchModel(body.modelId);
-      // 返回切换结果：成功标志、提示消息、当前模型配置
+      // 安全：apiKey 绝不能出现在响应体里（否则任何调用方都能拿到明文密钥），
+      // 这里只回显前端需要的非敏感字段
       return {
         success: true,
         message: `已切换到模型: ${body.modelId}`,
-        currentModel: config,
+        currentModel: {
+          provider: config.provider,
+          model: config.model,
+          temperature: config.temperature,
+          baseUrl: config.baseUrl,
+        },
       };
     } catch (error: any) {
       logger.error('切换模型失败', {

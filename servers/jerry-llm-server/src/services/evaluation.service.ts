@@ -207,32 +207,59 @@ export class EvaluationService {
    * 污染用户正在使用的对话模型（与 kg-extract.service 同款纪律）。
    */
   private judgeLlmInstance: BaseChatModel | null = null;
+  /** 实际生效的 judge 模型 id（主选不可用时回退，落库/日志必须写真实生效值） */
+  private judgeModelInUse: string | null = null;
   /** createLLM 失败（如 Key 未配置）的告警只发一次，避免每条消息刷屏 */
   private judgeUnavailableWarned = false;
 
   /**
-   * 获取 judge 模型实例（失败返回 null，调用方静默跳过判分）。
+   * judge 模型回退链：主选（ONLINE_JUDGE_MODEL，默认 zhipu:glm-5.3）createLLM 失败
+   * （典型原因：对应厂商 API Key 未配置）时自动降级 deepseek——与 A/B 评测 judge
+   * 同款模型，Key 已在对话主链路可用，保证在线判分不因单一厂商缺 Key 而静默失效。
+   * 回退结果记入 judgeModelInUse，落库与日志写真实生效的模型 id（审计可信）。
+   */
+  private getJudgeModelCandidates(): string[] {
+    const fallback = 'deepseek:deepseek-v4-flash';
+    return config.onlineJudgeModel === fallback
+      ? [fallback]
+      : [config.onlineJudgeModel, fallback];
+  }
+
+  /**
+   * 获取 judge 模型实例（按回退链逐个尝试，全部失败返回 null，调用方静默跳过判分）。
    * Key 来源与对话模型一致：Redis 恢复（启动时 loadApiKeysFromStorage）→ .env 兜底。
    */
   private getJudgeLlm(): BaseChatModel | null {
     if (this.judgeLlmInstance) return this.judgeLlmInstance;
-    try {
-      this.judgeLlmInstance = createLLM(
-        buildModelConfig(config.onlineJudgeModel),
-      );
-      this.judgeUnavailableWarned = false;
-      return this.judgeLlmInstance;
-    } catch (err: unknown) {
-      if (!this.judgeUnavailableWarned) {
-        this.judgeUnavailableWarned = true;
-        logger.warn('在线 judge 模型不可用，判分跳过（规则分不受影响）', {
-          module: 'EvaluationService',
-          judgeModel: config.onlineJudgeModel,
-          error: err instanceof Error ? err.message : String(err),
-        });
+    let lastError = '';
+    for (const modelId of this.getJudgeModelCandidates()) {
+      try {
+        this.judgeLlmInstance = createLLM(buildModelConfig(modelId));
+        if (modelId !== config.onlineJudgeModel) {
+          logger.warn('judge 主选模型不可用，已回退到备用模型', {
+            module: 'EvaluationService',
+            primary: config.onlineJudgeModel,
+            fallback: modelId,
+            primaryError: lastError,
+          });
+        }
+        this.judgeModelInUse = modelId;
+        this.judgeUnavailableWarned = false;
+        return this.judgeLlmInstance;
+      } catch (err: unknown) {
+        lastError = err instanceof Error ? err.message : String(err);
       }
-      return null;
     }
+    if (!this.judgeUnavailableWarned) {
+      this.judgeUnavailableWarned = true;
+      logger.warn('在线 judge 模型不可用，判分跳过（规则分不受影响）', {
+        module: 'EvaluationService',
+        judgeModel: config.onlineJudgeModel,
+        fallbackChain: this.getJudgeModelCandidates().join(' → '),
+        error: lastError,
+      });
+    }
+    return null;
   }
 
   /**
@@ -318,12 +345,13 @@ export class EvaluationService {
           ? JSON.stringify(verdict.unfaithful_claims)
           : null,
       judgeReason: verdict.reason,
-      judgeModel: config.onlineJudgeModel,
+      // 写真实生效的 judge 模型 id（主选缺 Key 回退后 config 值与实际不符，审计必须可信）
+      judgeModel: this.judgeModelInUse ?? config.onlineJudgeModel,
     });
     logger.info('在线 judge 判分完成', {
       module: 'EvaluationService',
       evaluationId,
-      judgeModel: config.onlineJudgeModel,
+      judgeModel: this.judgeModelInUse ?? config.onlineJudgeModel,
       faithful: verdict.faithful,
       relevant: verdict.relevant,
       unfaithfulClaimCount: verdict.unfaithful_claims.length,

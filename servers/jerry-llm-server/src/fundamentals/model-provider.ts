@@ -4,7 +4,7 @@ import { BaseChatModel } from '@langchain/core/language_models/chat_models';
 import { readFileSync } from 'fs';
 import { join } from 'path';
 import { logger } from './logger.js';
-import { config } from './config.js';
+import { config as appConfig } from './config.js';
 import { llmRateLimiter } from './llm-rate-limiter.js';
 import { encrypt, decrypt, isEncrypted } from './crypto.js';
 import { getRedis, isRedisReady } from './redis-client.js';
@@ -240,9 +240,9 @@ function resolveModelCapabilities(modelId: string): AvailableModel | undefined {
   };
 }
 
-const DEEPSEEK_BASE_URL = config.deepseekBaseUrl;
-const ZHIPU_BASE_URL = config.zhipuBaseUrl;
-const OLLAMA_BASE_URL = config.ollamaBaseUrl;
+const DEEPSEEK_BASE_URL = appConfig.deepseekBaseUrl;
+const ZHIPU_BASE_URL = appConfig.zhipuBaseUrl;
+const OLLAMA_BASE_URL = appConfig.ollamaBaseUrl;
 
 let currentModelId = 'ollama:minicpm';
 let deepseekApiKey = '';
@@ -500,6 +500,8 @@ export function createLLM(config?: ModelConfig): BaseChatModel {
       model: modelConfig.model,
       temperature: modelConfig.temperature ?? 0.7,
       apiKey: modelConfig.apiKey,
+      // 审查 P2 遗留修复：不传 timeout 时上游挂起会无限期阻塞（eval-ops 曾真实卡 16 分钟）
+      timeout: appConfig.llmTimeoutMs,
       configuration: {
         baseURL: modelConfig.baseUrl || DEEPSEEK_BASE_URL,
       },
@@ -523,6 +525,8 @@ export function createLLM(config?: ModelConfig): BaseChatModel {
       model: modelConfig.model,
       temperature: modelConfig.temperature ?? 0.7,
       apiKey: modelConfig.apiKey,
+      // 同 DeepSeek 分支：超时护栏防上游挂起阻塞
+      timeout: appConfig.llmTimeoutMs,
       configuration: {
         baseURL: modelConfig.baseUrl || ZHIPU_BASE_URL,
       },

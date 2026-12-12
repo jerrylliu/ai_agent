@@ -1,17 +1,26 @@
 # =============================================================================
-# 生产部署编排（应用 + MySQL + Redis + ChromaDB + Nginx）
+# 生产部署编排（应用 + MySQL + Redis + ChromaDB + Postgres + Nginx）
 #
 # 与 docker-compose.dev.yml 的区别：
 #   - 应用本身进容器（本文件构建镜像），dev 版只编排依赖
-#   - MySQL / Redis / Chroma 不暴露任何公网端口，仅 nginx 发布 80/443
+#   - MySQL / Redis / Chroma / Postgres 不暴露任何公网端口，仅 nginx 发布 80/443
 #   - 启用 Redis（REDIS_ENABLED=true）+ 密码；全部服务带健康检查与自动重启
+#   - Postgres 仅供研究图 checkpointer 使用（多副本共享 LangGraph 图状态，P1-1）
 #
 # 使用方式（在 docker/ 目录下执行）：
 #   cd servers/jerry-llm-server/docker
 #   docker compose -f docker-compose.prod.yml --env-file ../.env up -d --build
 #
+# 双副本灰度（P1-4）：
+#   docker compose -f docker-compose.prod.yml --env-file ../.env up -d --scale app=2
+#   - app 未固定 container_name，才允许 --scale 扩容
+#   - 副本间通过 Postgres（图状态）+ Redis（单飞锁 / 确认总线）共享执行态
+#   - nginx upstream 使用 Docker DNS 动态解析，副本扩缩容无需 reload
+#   - 查看/进入容器用服务名：docker compose logs/exec app（多副本时 exec 需 --index 1）
+#
 # 前置步骤：
 #   1. cp .env.example .env（在 servers/jerry-llm-server/ 下）并完成【生产必改】项
+#      （含 RESEARCH_PG_PASSWORD，compose 强制要求，未设置会拒绝执行）
 #   2. 数据库结构：首次启动前执行迁移
 #      docker compose -f docker-compose.prod.yml --env-file ../.env run --rm app \
 #        node dist/src/typeorm-data-source.js migration:run   # 见文件末尾说明
@@ -30,7 +39,8 @@ services:
       context: ../../..
       dockerfile: servers/jerry-llm-server/Dockerfile
     image: jerry-llm-server:latest
-    container_name: jerry-app
+    # 不固定 container_name：否则 compose 拒绝 --scale app=2（双副本灰度 P1-4）
+    # 运维命令改用服务名：docker compose logs/exec app
     restart: unless-stopped
     env_file:
       - ../.env
@@ -47,6 +57,10 @@ services:
       REDIS_PORT: 6379
       REDIS_PASSWORD: ${REDIS_PASSWORD}
       CHROMA_URL: http://chroma:8000
+      # 研究图 checkpointer 走 Postgres（多副本共享图状态，P1-1）
+      # 连接串中的主机名必须是服务名 postgres；密码由 .env 提供（缺失时 compose 拒绝执行）
+      RESEARCH_CHECKPOINTER: postgres
+      RESEARCH_PG_URL: postgresql://research:${RESEARCH_PG_PASSWORD:?RESEARCH_PG_PASSWORD 未设置：请先在 .env 中配置 Postgres 密码}@postgres:5432/langgraph
       # 生产强制关闭表结构自动同步，一律走迁移
       TYPEORM_SYNCHRONIZE: "false"
     volumes:
@@ -65,6 +79,8 @@ services:
       redis:
         condition: service_healthy
       chroma:
+        condition: service_healthy
+      postgres:
         condition: service_healthy
     networks:
       - backend
@@ -126,6 +142,28 @@ services:
     networks:
       - backend
 
+  # ==================== Postgres 16（不暴露公网，研究图 checkpointer） ====================
+  # 用途：多副本部署时 LangGraph 图状态跨进程共享（PostgresSaver.setup() 建表）
+  # 数据只属于研究图 checkpointer，与业务主库 MySQL 完全隔离
+  postgres:
+    image: postgres:16-alpine
+    container_name: jerry-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: research
+      POSTGRES_DB: langgraph
+      POSTGRES_PASSWORD: ${RESEARCH_PG_PASSWORD:?RESEARCH_PG_PASSWORD 未设置：请先在 .env 中配置 Postgres 密码}
+      TZ: Asia/Shanghai
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U research -d langgraph"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    networks:
+      - backend
+
   # ==================== Nginx（唯一对外入口） ====================
   nginx:
     image: nginx:alpine
@@ -159,6 +197,7 @@ volumes:
   mysql-data:
   redis-data:
   chroma-data:
+  postgres-data:
 
 # =============================================================================
 # 数据库迁移说明（TYPEORM_SYNCHRONIZE=false 后表结构唯一来源是迁移文件）

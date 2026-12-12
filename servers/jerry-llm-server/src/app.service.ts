@@ -1,13 +1,16 @@
 import { Injectable } from '@nestjs/common';
 import type { Response } from 'express';
 import { promptTemplate as promptInvoke } from './fundamentals/prompt';
+import type { TurnActionKind } from './fundamentals/turn/turn-contract.js';
 import { ragWithLLM } from './fundamentals/rag-service';
 import { logger } from './fundamentals/logger';
 import { SummaryService } from './services/summary.service';
 import { MemoryService } from './services/memory.service';
 import { UsageService } from './services/usage.service';
+import { AgentUsageLedgerService } from './services/agent-usage-ledger.service';
 import { EvaluationService } from './services/evaluation.service';
-import type { UsageData } from './fundamentals/prompt';
+import type { UsageData } from './fundamentals/usage-data';
+import type { ChatDocumentBlock } from './fundamentals/document-context';
 
 @Injectable()
 export class AppService {
@@ -16,6 +19,7 @@ export class AppService {
     private readonly memoryService: MemoryService,
     private readonly usageService: UsageService,
     private readonly evaluationService: EvaluationService,
+    private readonly agentUsageLedgerService: AgentUsageLedgerService,
   ) {}
 
   getHello(): string {
@@ -40,9 +44,20 @@ export class AppService {
       reply: string,
       citations?: unknown[],
       diskActions?: unknown[],
+      /** 工作流完成卡片：服务端是 assistant 消息唯一写入方，随回复一起落库 */
+      workflowCards?: unknown[],
+      /** 文档生成失败回执：同上，由服务端落库 */
+      documentFailures?: unknown[],
     ) => void,
     /** 客户端是否开启"自动打开磁盘分析窗口"：透传到工具上下文，仅影响回复措辞 */
     autoOpenDisk?: boolean,
+    /**
+     * 聊天直传文档块（指令-数据分离）：prompt 组装时拼回上下文，
+     * 意图检测/路由/注入检测等判定类逻辑只看 message 话语
+     */
+    documentBlocks?: ChatDocumentBlock[],
+    /** 客户端显式回合动作（UI 按钮）；缺省由服务端按文本 + 作业状态解析 */
+    turnAction?: { kind: TurnActionKind; targetJobId?: string },
   ) {
     // 获取会话摘要（如果摘要功能已启用）
     let sessionSummary: string | undefined;
@@ -94,6 +109,24 @@ export class AppService {
             error: String(err),
           });
         });
+        // P0-4 成本台账：按 Agent 归因 token 与估算成本（fire-and-forget，失败不阻断）
+        this.agentUsageLedgerService
+          .record({
+            userId: usage.userId,
+            sessionId: usage.sessionId,
+            agentId: usage.agentId,
+            agentName: usage.agentName,
+            modelId: usage.modelId,
+            inputTokens: usage.inputTokens,
+            outputTokens: usage.outputTokens,
+            responseTimeMs: usage.responseTimeMs,
+          })
+          .catch((err) => {
+            logger.error('记录 Agent 成本台账失败', {
+              module: 'AppService',
+              error: String(err),
+            });
+          });
         // 自动评估：异步执行，不阻塞主流程
         if (usage.assistantMessage) {
           this.evaluationService
@@ -126,15 +159,28 @@ export class AppService {
           // 使服务端落库行从源头携带引用，避免前端富化保存不广播导致首渲丢失
           // diskActions 同理：卡片由 suggest_disk_cleanup 登记在请求级收集器中，
           // 落库行从源头携带，会话刷新重建消息时卡片不会消失
+          // workflowCards / documentFailures：服务端是 assistant 消息唯一写入方，
+          // 前端不再补写，必须随本次落库一起携带
           onAssistantReply(
             usage.assistantMessage,
             usage.citations,
             usage.diskActions,
+            usage.workflowCards,
+            usage.documentFailures,
           );
         }
       },
       imageModel,
       autoOpenDisk,
+      documentBlocks,
+      turnAction,
+      // 短回执（澄清追问 / 取消回执 / 无重试目标提示）不属于 FC/RAG 完成路径，
+      // 不会触发 onUsageComplete；这里单独回调，保证刷新后助手侧提示仍在
+      (reply: string) => {
+        if (onAssistantReply && sessionId && reply.trim()) {
+          onAssistantReply(reply);
+        }
+      },
     );
   }
 

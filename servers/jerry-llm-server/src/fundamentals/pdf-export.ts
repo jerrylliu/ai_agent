@@ -12,45 +12,9 @@
  * @format pdf 与 @format docx 语义一致：重造版面而非原始文件字节。
  */
 
-import puppeteer, { type Browser } from 'puppeteer';
 import { logger } from './logger.js';
-import { launchBrowser } from './web-crawler.js';
-
-/** 单例浏览器：打印任务复用同一个实例（Chrome 冷启动 1-2s，复用后近乎零开销） */
-let sharedBrowser: Browser | null = null;
-let launchingPromise: Promise<Browser> | null = null;
-
-/**
- * 获取共享浏览器实例（懒加载 + 并发安全）。
- * 断开时（进程退出/浏览器崩溃）自动置空，下次调用重建。
- */
-async function getSharedBrowser(): Promise<Browser> {
-  if (sharedBrowser && sharedBrowser.connected) return sharedBrowser;
-  if (!launchingPromise) {
-    launchingPromise = launchBrowser()
-      .then((browser) => {
-        sharedBrowser = browser;
-        // 浏览器异常断开时清理单例，下次调用重新拉起
-        browser.once('disconnected', () => {
-          sharedBrowser = null;
-        });
-        return browser;
-      })
-      .finally(() => {
-        launchingPromise = null;
-      });
-  }
-  return launchingPromise;
-}
-
-/** 进程退出时关闭浏览器（避免留下孤儿 Chrome 进程） */
-export async function closePdfExportBrowser(): Promise<void> {
-  if (sharedBrowser) {
-    const browser = sharedBrowser;
-    sharedBrowser = null;
-    await browser.close().catch(() => undefined);
-  }
-}
+import { getSharedBrowser } from './shared-browser.js';
+import { replaceMermaidFencesWithImages } from './mermaid-render.js';
 
 // ==================== HTML 模板（固定样式，与文档生成侧风格统一） ====================
 
@@ -133,6 +97,9 @@ function markdownToPrintableHtml(markdown: string, title?: string): string {
   }
   pre code { background: none; padding: 0; }
   img { max-width: 100%; }
+  /* 图表图片：居中、禁止被分页切断，保证一张图完整落在一页内 */
+  .doc-image { margin: 10pt 0; text-align: center; break-inside: avoid; }
+  .doc-image img { max-width: 100%; height: auto; }
   hr { border: none; border-top: 0.5pt solid #d1d5db; margin: 12pt 0; }
 </style>
 </head>
@@ -189,6 +156,23 @@ function markdownToBasicHtml(md: string): string {
       continue;
     }
 
+    // 图片行：整行 ![alt](url|data-uri)，mermaid 图表就以此形态注入
+    const image = /^!\[([^\]]*)\]\((\S+)\)\s*$/.exec(line.trim());
+    if (image) {
+      closeList();
+      closeTable();
+      const src = image[2];
+      // 只放行 data 图片与 http(s)/相对路径，杜绝 javascript: 之类的协议注入
+      if (/^(data:image\/|https?:\/\/|\/)/i.test(src)) {
+        out.push(
+          `<p class="doc-image"><img src="${src}" alt="${escapeHtml(image[1])}" /></p>`,
+        );
+      } else {
+        out.push(`<p>${inline(line)}</p>`);
+      }
+      continue;
+    }
+
     // 表格行：| a | b | 形态（含分隔行）
     if (/^\s*\|.*\|\s*$/.test(line)) {
       const cells = line
@@ -228,6 +212,11 @@ function markdownToBasicHtml(md: string): string {
     if (/^\s*(-{3,}|\*{3,})\s*$/.test(line)) {
       closeList();
       out.push('<hr />');
+      continue;
+    }
+
+    // 引用块段落分隔（裸 >）：只作分段，不产出空引用框
+    if (/^>\s*$/.test(line)) {
       continue;
     }
 
@@ -297,7 +286,10 @@ export async function markdownToPdf(
   markdown: string,
   options?: { title?: string },
 ): Promise<Buffer> {
-  const html = markdownToPrintableHtml(markdown, options?.title);
+  // mermaid 围栏在进入同步 HTML 转换前先渲染成 data URL 图片；
+  // 渲染失败的图表保留原围栏，导出里仍能看到源码
+  const prepared = await replaceMermaidFencesWithImages(markdown);
+  const html = markdownToPrintableHtml(prepared, options?.title);
   const browser = await getSharedBrowser();
 
   const page = await browser.newPage();
