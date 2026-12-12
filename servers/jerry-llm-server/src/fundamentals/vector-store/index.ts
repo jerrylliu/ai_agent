@@ -100,6 +100,21 @@ export {
   buildSummaryChunkMetadata,
 } from './doc-summary.js';
 
+// ==================== Doc Tree：H2/H3 章节摘要节点（多层化） ====================
+export {
+  splitMarkdownSections,
+  isSectionPathUnder,
+  findSectionPathByOffset,
+  applySectionBudget,
+  buildSectionChunkMetadata,
+  deduplicateSectionSummaryChunks,
+  addDocSectionSummaryChunks,
+  addDocTreeNodes,
+  SECTION_PATH_SEPARATOR,
+} from './doc-tree.js';
+
+export type { MarkdownSection, SectionBudgetOptions } from './doc-tree.js';
+
 // ==================== 检索 ====================
 export {
   searchKnowledgeBase,

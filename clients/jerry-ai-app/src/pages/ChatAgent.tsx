@@ -35,7 +35,7 @@ import { useUpdateCheck } from "../hooks/useUpdateCheck";
 import { AuthDialog } from "../components/Auth";
 import { UpdateDialog } from "../components/Update";
 import { DataPersonBackground } from "../components/Background";
-import { clearKnowledgeBase, respondToConfirmation } from "../lib/api";
+import { clearKnowledgeBase, respondToConfirmation, respondToResearchPlan } from "../lib/api";
 import { DocumentManager } from "../components/Document";
 import { KnowledgeSourceManager } from "../components/KnowledgeSource";
 import { ErrorBoundary } from "../components/ui/error-boundary";
@@ -217,6 +217,13 @@ const ChatAgent: React.FC = () => {
     isMessagesLoading,
     toolStatuses,
     workflowStatus,
+    agentStatus,
+    agentNodes,
+    agentNodeEvents,
+    orchestrationPlan,
+    restoredOrchestrationStatus,
+    streamStalled,
+    streamFailed,
     messagesEndRef,
     knowledgeBaseStatus,
     pendingImages,
@@ -224,6 +231,7 @@ const ChatAgent: React.FC = () => {
     parsingFile,
     sessionHasContent,
     sendMessage,
+    retryLastTurn,
     sendFile,
     clearPendingImages,
     removePendingImage,
@@ -326,6 +334,31 @@ const ChatAgent: React.FC = () => {
       }
     } catch (error: any) {
       confirm.showAlert("确认响应失败: " + (error.message || "网络错误"));
+    }
+  };
+
+  /**
+   * 深度研究计划确认（方案第⑤项）：确认/取消后经 resume 端点回传，
+   * 研究图从断点续跑，输出继续在原消息的 SSE 流上流出。
+   * success=false 表示挂起已失效（超时自动取消/服务重启丢失），提示用户重新发起。
+   */
+  const researchPlanTriggeredRef = useRef(false);
+  const handleResearchPlanDecision = async (confirmed: boolean) => {
+    const plan = confirm.researchPlan;
+    if (!plan) return;
+    confirm.clearResearchPlan();
+    try {
+      const result = await respondToResearchPlan(plan.threadId, confirmed);
+      if (!result.success) {
+        // 确认超时后不再让用户自己猜怎么办：服务端支持把"重试"识别为回合动作，
+        // 重放上一轮研究请求（不会把"重试"当成研究主题），这里直接给出可执行路径
+        confirm.showAlert(
+          "研究已失效（确认超时被自动取消）。请发送「重试」，或点击消息上的「重试」按钮重新发起研究。",
+        );
+      }
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "网络错误";
+      confirm.showAlert("研究确认响应失败: " + message);
     }
   };
 
@@ -442,9 +475,11 @@ const ChatAgent: React.FC = () => {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // 注：软键盘适配不在这里做——Android WebView 默认 adjustResize 会在键盘弹起时
-  // 自动收缩原生窗口，h-full 布局自然跟随。此前用 visualViewport 写 CSS 变量的
-  // 方案在「桌面加载后切设备模拟器」场景会残留过期高度，导致底部被裁出屏幕，已移除。
+  // 注：软键盘适配不在这里做——Android 11+ 原生侧已切 SOFT_INPUT_ADJUST_NOTHING，
+  // 窗口不随键盘收缩，避让统一由 insets 桥注入的 --safe-keyboard 承担（各容器 calc 引用）；
+  // Android 10- 仍走 manifest adjustResize 的窗口收缩（--safe-keyboard 恒 0，布局自然跟随）。
+  // 此前用 visualViewport 写 CSS 变量的方案在「桌面加载后切设备模拟器」场景会残留过期高度，
+  // 导致底部被裁出屏幕，已移除。
 
   // 移动端默认收起侧边栏（抽屉形态）；桌面端保持默认展开的行为不变
   useEffect(() => {
@@ -754,15 +789,28 @@ const ChatAgent: React.FC = () => {
                 磨砂玻璃只在消息气泡层（见 ChatBubble 的 cyberpunk-msg-frosted） */}
             {messages.length > 0 && (
               <div
-                className={`absolute inset-0 flex flex-col overflow-hidden ${
-                  isMobile ? "bottom-[104px]" : "bottom-[90px]"
-                }`}
+                className="absolute inset-x-0 top-0 flex flex-col overflow-hidden"
+                style={{
+                  // 键盘避让：Android 11+ 原生侧已切 SOFT_INPUT_ADJUST_NOTHING，
+                  // 窗口不随键盘收缩，列表底部需让出键盘高度；
+                  // 桌面端 / Android 10-（窗口收缩路径）--safe-keyboard 恒为 0，行为不变
+                  bottom: isMobile
+                    ? "calc(104px + var(--safe-keyboard))"
+                    : "calc(90px + var(--safe-keyboard))",
+                }}
               >
                 <MessageList
                   messages={messages}
                   isTyping={isTyping}
                   toolStatuses={toolStatuses}
                   workflowStatus={workflowStatus}
+                  agentStatus={agentStatus}
+                  agentNodes={agentNodes}
+                  agentNodeEvents={agentNodeEvents}
+                  orchestrationPlan={orchestrationPlan}
+                  orchestrationStatusOverride={restoredOrchestrationStatus}
+                  streamStalled={streamStalled}
+                  streamFailed={streamFailed}
                   messagesEndRef={messagesEndRef}
                   currentSessionId={currentSessionId}
                   feedbackState={toast.feedbackState}
@@ -780,6 +828,7 @@ const ChatAgent: React.FC = () => {
                   onUpdateMessage={updateMessage}
                   onDeleteMessage={handleDeleteMessage}
                   onAlert={handleAlert}
+                  onRetry={retryLastTurn}
                   isSessionSwitchRef={isSessionSwitchRef}
                   isAtBottomRef={isAtBottomRef}
                 />
@@ -797,8 +846,11 @@ const ChatAgent: React.FC = () => {
                   width: inputMode === "center" ? "80%" : "95%",
                   // 底部模式：用 bottom 吸附，让容器随预览区高度自适应向上撑开
                   // env(safe-area-inset-bottom)：手势导航手机上避免被系统条遮挡
-                  // 居中模式：保持 top 43% 居中显示
-                  top: inputMode === "center" ? "43%" : "auto",
+                  // 居中模式：按「键盘上方的可用高度」的 43% 居中——Android 11+ 窗口
+                  // 不随键盘收缩（SOFT_INPUT_ADJUST_NOTHING），若仍用全屏的 43%，
+                  // 键盘弹出时输入框会被键盘遮住；键盘未弹出时 --safe-keyboard 为 0，
+                  // 等价于原来的 top 43%
+                  top: inputMode === "center" ? "calc((100% - var(--safe-keyboard)) * 0.43)" : "auto",
                   bottom:
                     inputMode === "center"
                       ? "auto"
@@ -1113,6 +1165,31 @@ const ChatAgent: React.FC = () => {
         onConfirm={() => {
           toolConfirmTriggeredRef.current = true;
           handleToolConfirmation(true);
+        }}
+      />
+
+      {/* 深度研究计划确认弹窗（方案第⑤项）：展示拆解出的研究计划，用户确认后
+          后端从 LangGraph interrupt 断点续跑（并行检索 → 核查 → 写报告） */}
+      <ConfirmDialog
+        key={confirm.researchPlan?.threadId ?? "research-none"}
+        open={!!confirm.researchPlan}
+        onOpenChange={(open) => {
+          if (!open && !researchPlanTriggeredRef.current) {
+            handleResearchPlanDecision(false);
+          }
+          researchPlanTriggeredRef.current = false;
+        }}
+        title="深度研究计划确认"
+        description={
+          confirm.researchPlan
+            ? `研究问题：${confirm.researchPlan.question}\n\n研究计划（${confirm.researchPlan.steps.length} 个子问题）：\n${confirm.researchPlan.steps.map((s, i) => `${i + 1}. ${s.question}（${s.source === "kb" ? "知识库" : s.source === "web" ? "联网" : "知识库+联网"}）`).join("\n")}\n\n确认后将并行检索知识库与联网信息，核查证据后生成带引用的研究报告。`
+            : ""
+        }
+        confirmLabel="开始研究"
+        cancelLabel="取消"
+        onConfirm={() => {
+          researchPlanTriggeredRef.current = true;
+          handleResearchPlanDecision(true);
         }}
       />
     </FavoriteDocProvider>

@@ -132,9 +132,10 @@ jest.mock('@langchain/core/messages', () => ({
 
 import {
   detectToolIntent,
+  hasToolOnlyDeliverable,
   SAFE_LOCKABLE_TOOLS,
   ToolIntentDetection,
-} from './prompt';
+} from './fc-intent';
 import {
   routeRequest,
   getAgent,
@@ -205,6 +206,38 @@ describe('Agent 能力协商逻辑（P2）', () => {
     it('"清理聊天记录" → 不触发磁盘入口（只有清理没有磁盘对象）', () => {
       const result = detectToolIntent('清理聊天记录');
       expect(result.specificTool).toBeUndefined();
+    });
+  });
+
+  // ==================== 编排准入拦截：工具型交付物 ====================
+  describe('hasToolOnlyDeliverable 编排准入拦截', () => {
+    it('图片 / 图表 / 思维导图请求应走 FC，不进多轮编排', () => {
+      expect(hasToolOnlyDeliverable('生成一张关于星空的图片')).toBe(true);
+      expect(hasToolOnlyDeliverable('再生成一张西安最近天气的图表')).toBe(true);
+      expect(hasToolOnlyDeliverable('帮我创建一个思维导图来整理思路')).toBe(
+        true,
+      );
+    });
+
+    it('多交付物组合句同样命中（图片 + 图表）', () => {
+      expect(
+        hasToolOnlyDeliverable(
+          '生成一张关于星空的图片，再生成一张西安最近天气的图表',
+        ),
+      ).toBe(true);
+    });
+
+    it('纯分析/检索问题不命中（仍允许多 Agent 编排）', () => {
+      expect(
+        hasToolOnlyDeliverable(
+          '对比单 Agent 与多 Agent 编排的成本差异，并给出选型建议',
+        ),
+      ).toBe(false);
+      expect(hasToolOnlyDeliverable('帮我总结这份文档的重点')).toBe(false);
+    });
+
+    it('磁盘类工具不属于工具型交付物（不拦截编排）', () => {
+      expect(hasToolOnlyDeliverable('我想清理C盘')).toBe(false);
     });
   });
 

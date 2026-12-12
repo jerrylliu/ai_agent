@@ -41,6 +41,11 @@ import {
   DEFAULT_CHILD_CHUNK_SIZE,
   DEFAULT_CHILD_CHUNK_OVERLAP,
 } from './text-splitter.js';
+import {
+  splitMarkdownSections,
+  findSectionPathByOffset,
+  type MarkdownSection,
+} from './doc-tree.js';
 
 // ==================== 文档添加 ====================
 
@@ -218,7 +223,12 @@ export async function addDocuments(
     parentContent?: string;
     parentId?: string;
     chunkRole?: 'parent' | 'child';
+    /** 子块所属章节路径（Doc Tree 让位链前提；无标题文档为空） */
+    sectionPath?: string;
   }> = [];
+
+  // 父块文本 → 章节切分结果缓存：同一父块下的多个子块共用一次切分，避免重复扫描
+  const sectionCache = new Map<string, MarkdownSection[]>();
 
   for (let i = 0; i < texts.length; i++) {
     const text = texts[i];
@@ -282,6 +292,18 @@ export async function addDocuments(
 
         // 只添加子块（用于精准检索，携带 parentId 和 parent_content 关联到父块）
         for (const child of pc.children) {
+          // 轻量扫描父块标题，定位子块所属章节（无标题文档留空，零行为差异）
+          let sectionPath = '';
+          let sections = sectionCache.get(pc.parent.text);
+          if (!sections) {
+            sections = splitMarkdownSections(pc.parent.text);
+            sectionCache.set(pc.parent.text, sections);
+          }
+          if (sections.length > 0) {
+            sectionPath =
+              findSectionPathByOffset(sections, child.offsetInParent) ?? '';
+          }
+
           allChunks.push({
             text: child.text,
             metaIndex: i,
@@ -289,6 +311,7 @@ export async function addDocuments(
             parentContent: pc.parent.text,
             parentId,
             chunkRole: 'child',
+            sectionPath: sectionPath || undefined,
           });
         }
       }
@@ -386,6 +409,10 @@ export async function addDocuments(
           baseMeta.parent_content = chunk.parentContent;
         }
       }
+      // 章节归属（Doc Tree 让位链）：仅子块有值，无标题文档不写字段
+      if (chunk.sectionPath) {
+        baseMeta.section_path = chunk.sectionPath;
+      }
 
       return new Document({
         pageContent: chunk.text,
@@ -471,6 +498,10 @@ export async function addDocuments(
         if (chunk.chunkRole === 'child' && chunk.parentContent) {
           chunkMetadata.parent_content = chunk.parentContent;
         }
+      }
+      // 章节归属：与 ChromaDB 侧同源，保证向量路与 BM25 路让位链判定一致
+      if (chunk.sectionPath) {
+        chunkMetadata.section_path = chunk.sectionPath;
       }
 
       // 去重：删除 BM25 中同 source + chunk_index 的旧条目，避免重复入库导致索引膨胀

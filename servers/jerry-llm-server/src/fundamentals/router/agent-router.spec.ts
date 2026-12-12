@@ -71,6 +71,17 @@ describe('Agent Router（P2）', () => {
       const result = routeRequest('给这个文档生成摘要');
       expect(result.agent.role).toBe('document');
     });
+
+    it('"同步知识源" → knowledge-ops Agent', () => {
+      const result = routeRequest('帮我同步一下知识源');
+      expect(result.agent.role).toBe('knowledge-ops');
+      expect(result.matchedBy).toBe('rule');
+    });
+
+    it('"重建索引" → knowledge-ops Agent', () => {
+      const result = routeRequest('重建索引');
+      expect(result.agent.role).toBe('knowledge-ops');
+    });
   });
 
   describe('兜底逻辑', () => {
@@ -139,7 +150,7 @@ describe('Agent Router（P2）', () => {
   });
 
   describe('Agent 配置正确性', () => {
-    it('listAgents 应返回 5 个 Agent', () => {
+    it('listAgents 应返回 6 个 Agent', () => {
       const agents = listAgents();
       const roles = agents.map((a) => a.role).sort();
       expect(roles).toEqual([
@@ -147,6 +158,7 @@ describe('Agent Router（P2）', () => {
         'creative',
         'document',
         'general',
+        'knowledge-ops',
         'search',
       ]);
     });
@@ -167,6 +179,15 @@ describe('Agent Router（P2）', () => {
       const creative = getAgent('creative');
       expect(creative.toolWhitelist).toContain('generate_image');
       expect(creative.toolWhitelist).toContain('create_mindmap');
+    });
+
+    it('knowledge-ops Agent 应包含知识源/索引运维工具', () => {
+      const agent = getAgent('knowledge-ops');
+      expect(agent.toolWhitelist).toBeDefined();
+      expect(agent.toolWhitelist).toContain('list_knowledge_sources');
+      expect(agent.toolWhitelist).toContain('sync_knowledge_source');
+      expect(agent.toolWhitelist).toContain('rebuild_knowledge_index');
+      expect(agent.toolWhitelist).toContain('create_plan');
     });
 
     it('每个 Agent 都应包含规划类工具（便于触发 plan-execute）', () => {

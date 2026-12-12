@@ -163,16 +163,59 @@ async function validateAttachments(
 
 // ==================== 主流程 ====================
 
+/** 交付执行可选参数 */
+export interface DeliveryExecutionOptions {
+  /**
+   * 本轮新产出的文档（fc://document/{key} + 文件名）。
+   *
+   * 背景（2026-12-07）：generate_document 采用延迟落盘，工具调用当时只返回
+   * "已登记"，不返回 fileUrl；模型无法把它填进 send_notification.attachments，
+   * 于是"生成 PDF 并发我邮箱"会发出一封没有附件的邮件。
+   *
+   * 服务端在收口阶段补齐：**仅当计划本身没有附件**、且通道支持附件
+   * （email / feishu）时，自动附带本轮新产出的文档。只认本轮产物，
+   * 不会误带历史文档；计划已有附件时不干预（避免覆盖模型的选择）。
+   */
+  turnDocuments?: Array<{ url: string; filename: string }>;
+}
+
+/** 通道是否支持文档附件 */
+const ATTACHABLE_CHANNELS = new Set(['email', 'feishu']);
+
+/**
+ * 计算计划实际用于发送的附件列表（含"本轮文档自动附带"补齐）
+ */
+function resolvePlanAttachments(
+  plan: DeliveryPlan,
+  options?: DeliveryExecutionOptions,
+): DeliveryAttachment[] | undefined {
+  if (plan.attachments && plan.attachments.length > 0) return plan.attachments;
+  if (!options?.turnDocuments?.length) return plan.attachments;
+  if (!ATTACHABLE_CHANNELS.has(plan.channel)) return plan.attachments;
+  logger.info('交付执行：计划无附件，自动附带本轮生成的文档', {
+    module: 'DeliveryExecutor',
+    dedupeKey: plan.dedupeKey,
+    channel: plan.channel,
+    documents: options.turnDocuments.map((d) => d.filename),
+  });
+  return options.turnDocuments.map((d) => ({
+    filename: d.filename,
+    url: d.url,
+  }));
+}
+
 /**
  * 执行单个交付计划（幂等 → 校验 → 发送 → 回执）
  *
  * @param plan 交付计划
  * @param workspace 本轮产物注册表
+ * @param options 交付执行可选参数（本轮文档自动附带）
  * @returns 交付回执（成功/拒发/幂等命中均返回结构化回执，不抛异常）
  */
 export async function executeDeliveryPlan(
   plan: DeliveryPlan,
   workspace: DeliveryWorkspace,
+  options?: DeliveryExecutionOptions,
 ): Promise<DeliveryReceipt> {
   const { dedupeKey } = plan;
   const sentAt = Date.now();
@@ -203,7 +246,8 @@ export async function executeDeliveryPlan(
   }
 
   // ---------- 2. 附件完整性校验（发送前闸门） ----------
-  const validation = await validateAttachments(plan.attachments, workspace);
+  const effectiveAttachments = resolvePlanAttachments(plan, options);
+  const validation = await validateAttachments(effectiveAttachments, workspace);
   if (!validation.ok) {
     const receipt: DeliveryReceipt = {
       dedupeKey,
@@ -310,23 +354,26 @@ export async function executeDeliveryPlan(
  *
  * @param plans 本轮登记的全部计划
  * @param workspace 本轮产物注册表
+ * @param options 交付执行可选参数（本轮文档自动附带）
  * @returns 与 plans 等长的回执数组（顺序对应）
  */
 export async function executeDeliveryPlans(
   plans: DeliveryPlan[],
   workspace: DeliveryWorkspace,
+  options?: DeliveryExecutionOptions,
 ): Promise<DeliveryReceipt[]> {
   if (plans.length === 0) return [];
   logger.info('交付执行：开始批量执行', {
     module: 'DeliveryExecutor',
     planCount: plans.length,
     channels: plans.map((p) => p.channel),
+    turnDocuments: options?.turnDocuments?.length || 0,
   });
   // 计划间串行：不同计划可能发往同一收件人，串行保证到达顺序可预期，
   // 也避免并发下两个计划同时通过幂等检查（Redis get/set 非原子）
   const receipts: DeliveryReceipt[] = [];
   for (const plan of plans) {
-    receipts.push(await executeDeliveryPlan(plan, workspace));
+    receipts.push(await executeDeliveryPlan(plan, workspace, options));
   }
   return receipts;
 }

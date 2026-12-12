@@ -33,7 +33,7 @@ import {
   clearBM25Index,
 } from './bm25-index.js';
 import { addDocuments, getAllDocuments } from './vector-crud.js';
-import { addDocSummaryChunk } from './doc-summary.js';
+import { addDocTreeNodes } from './doc-tree.js';
 import { searchKnowledgeBase } from './vector-search.js';
 import { DEFAULT_CHUNK_SIZE, DEFAULT_CHUNK_OVERLAP } from './text-splitter.js';
 
@@ -604,19 +604,22 @@ export async function reindexVersion(
     chunkingStrategy: 'parent-child',
   });
 
-  // ==================== Doc Tree v1：文档级摘要节点 ====================
-  // 重建路径与 publishToVectorStore 同级对齐：正文入库后补摘要块（开关关闭时内部跳过）。
+  // ==================== Doc Tree：文档级摘要 + H2/H3 章节摘要节点 ====================
+  // 重建路径与 publishToVectorStore 同级对齐：正文入库后补摘要节点（开关关闭时内部跳过）。
   // 上方 removeDocumentVersion 已按 versionId 清掉旧摘要，此处重建保持摘要不丢。
   // 失败只记日志，不阻断重建主流程。
-  let summaryAdded = false;
+  let treeResult: { summary: boolean; sections: number } = {
+    summary: false,
+    sections: 0,
+  };
   try {
-    summaryAdded = await addDocSummaryChunk(
+    treeResult = await addDocTreeNodes(
       metadata,
       metadata.documentTitle,
       textContent,
     );
   } catch (summaryError) {
-    logger.warn('重建路径摘要节点入库异常（不影响重建主流程）', {
+    logger.warn('重建路径 Doc Tree 摘要节点入库异常（不影响重建主流程）', {
       module: 'VectorStore',
       versionId,
       documentId,
@@ -632,7 +635,8 @@ export async function reindexVersion(
     versionId,
     documentId,
     chunkCount,
-    summaryAdded,
+    summaryAdded: treeResult.summary,
+    sectionSummariesAdded: treeResult.sections,
   });
   return chunkCount;
 }

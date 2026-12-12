@@ -20,6 +20,8 @@ export interface RerankableResult {
   content: string;
   metadata: any;
   score: number;
+  /** 命中来源列表（向量库/BM25 检索结果可选携带，透传给上层引用定位） */
+  sources?: string[];
   [key: string]: any;
 }
 

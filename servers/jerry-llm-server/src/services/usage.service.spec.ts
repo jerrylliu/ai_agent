@@ -19,7 +19,7 @@ jest.mock('../fundamentals/logger', () => ({
 import { UsageService } from './usage.service';
 import { LlmUsage } from '../entities/llm-usage.entity';
 import type { Repository } from 'typeorm';
-import type { UsageData } from '../fundamentals/prompt';
+import type { UsageData } from '../fundamentals/usage-data';
 
 type UsageRepoMock = { create: jest.Mock; save: jest.Mock };
 

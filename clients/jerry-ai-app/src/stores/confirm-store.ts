@@ -1,4 +1,5 @@
 import { create } from 'zustand';
+import type { ResearchPlanEvent } from '@/lib/api';
 
 interface ToolConfirmation {
   id: string;
@@ -17,6 +18,8 @@ interface ConfirmState {
   alertMessage: string;
   // 工具调用确认弹窗（队列模式，支持多个工具同时请求确认）
   toolConfirmationQueue: ToolConfirmation[];
+  // 深度研究计划确认弹窗（方案第⑤项；null = 无挂起计划）
+  researchPlan: ResearchPlanEvent | null;
 
   // Actions - 删除确认
   confirmDeleteMessage: (messageId: string) => void;
@@ -32,6 +35,10 @@ interface ConfirmState {
   removeToolConfirmationById: (id: string) => void;
   // 当前显示的确认（队列头部）
   currentToolConfirmation: () => ToolConfirmation | null;
+  // Actions - 研究计划确认
+  /** 弹计划确认对话框（按 threadId 幂等，重复推送不重弹） */
+  showResearchPlan: (plan: ResearchPlanEvent) => void;
+  clearResearchPlan: () => void;
 }
 
 export const useConfirmStore = create<ConfirmState>()((set, get) => ({
@@ -40,6 +47,7 @@ export const useConfirmStore = create<ConfirmState>()((set, get) => ({
   alertOpen: false,
   alertMessage: '',
   toolConfirmationQueue: [],
+  researchPlan: null,
 
   confirmDeleteMessage: (messageId) =>
     set({ deleteMsgConfirmOpen: true, deleteMsgTargetId: messageId }),
@@ -73,4 +81,13 @@ export const useConfirmStore = create<ConfirmState>()((set, get) => ({
       toolConfirmationQueue: state.toolConfirmationQueue.filter((c) => c.id !== id),
     })),
   currentToolConfirmation: () => get().toolConfirmationQueue[0] || null,
+
+  showResearchPlan: (plan) =>
+    set((state) =>
+      // 幂等：同一 threadId 的重复推送（流内 + 多端广播）不重弹
+      state.researchPlan?.threadId === plan.threadId
+        ? state
+        : { researchPlan: plan },
+    ),
+  clearResearchPlan: () => set({ researchPlan: null }),
 }));

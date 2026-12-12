@@ -20,6 +20,14 @@ import {
   hasPipelineTemplate,
   listPipelineTemplates,
 } from '../workflow/pipeline-templates';
+// P0-3 单一真相源：关键词路由的 Agent 配置从 Supervisor 注册表派生，
+// 消灭"agent-router.AGENTS 与 DEFAULT_AGENT_CARDS 双轨维护"。
+// 说明：agent-registry 仅用 `import type` 反引本文件的类型（编译期擦除），
+// 因此这里的运行态 import 不构成循环依赖。
+import {
+  DEFAULT_AGENT_CARDS,
+  toAgentConfig,
+} from '../supervisor/agent-registry.js';
 
 // ==================== Agent 定义 ====================
 
@@ -29,11 +37,19 @@ export type AgentRole =
   | 'search'
   | 'analysis'
   | 'creative'
-  | 'document';
+  | 'document'
+  | 'knowledge-ops';
 
 /** Agent 配置 */
 export interface AgentConfig {
-  role: AgentRole;
+  /**
+   * Agent 运行态标识 = AgentCard.id（开放集合）。
+   * 刻意不声明为 AgentRole：research/eval-ops/doc-qa/kb-ops 等长任务子图
+   * Agent 同样经由 toAgentConfig 转换，其 id 不在 AgentRole 内——之前用
+   * `as AgentRole` 强转掩盖这一点，导致下游比较 research 时被迫再
+   * `as string` 转回来。AgentRole 仅约束"关键词可路由"的子集。
+   */
+  role: string;
   /** Agent 名称 */
   name: string;
   /** Agent 简介 */
@@ -50,94 +66,32 @@ export interface RoutingResult {
   agent: AgentConfig;
   /** 推荐预先触发的流水线（可选） */
   suggestedWorkflow?: { templateId: string; reason: string };
-  /** 路由命中策略（用于调试） */
-  matchedBy: 'rule' | 'fallback';
+  /** 路由命中策略（用于调试）：rule=关键词规则 / fallback=规则未命中兜底 /
+   *  llm_supervisor=LangGraph Supervisor LLM 决策 / supervisor_fallback=Supervisor 三层安全网回落 */
+  matchedBy: 'rule' | 'fallback' | 'llm_supervisor' | 'supervisor_fallback';
   /** 命中分数（仅 rule 模式有意义） */
   score?: number;
 }
 
-// ==================== 预置 Agent ====================
+// ==================== 预置 Agent（由注册表派生） ====================
 
-const AGENTS: Record<AgentRole, AgentConfig> = {
-  general: {
-    role: 'general',
-    name: '通用助手',
-    description: '处理日常对话、知识问答、闲聊等通用任务',
-    // general 不限制工具，享有完整能力（兜底 Agent）
-    extraPrompt: '',
-  },
-  search: {
-    role: 'search',
-    name: '信息检索专家',
-    description: '专注于知识库搜索、联网搜索、网页抓取',
-    toolWhitelist: [
-      'search_knowledge_base',
-      'list_knowledge_base',
-      'search_web',
-      'crawl_webpage',
-      'execute_workflow',
-      'create_plan',
-      'update_plan_step',
-      'get_plan',
-    ],
-    extraPrompt:
-      '\n\n你当前是信息检索专家，请优先使用搜索类工具帮助用户查找信息。如果用户的需求是一个多步任务（如搜索后整理为图表/思维导图），请先尝试用 execute_workflow 触发预置流水线。',
-  },
-  analysis: {
-    role: 'analysis',
-    name: '数据分析师',
-    description: '专注于计算、图表生成、数据可视化',
-    toolWhitelist: [
-      'calculate',
-      'generate_chart',
-      'search_knowledge_base',
-      'list_knowledge_base',
-      'suggest_disk_cleanup',
-      'execute_workflow',
-      'create_plan',
-      'update_plan_step',
-      'get_plan',
-    ],
-    extraPrompt:
-      '\n\n你当前是数据分析师，请优先使用计算和图表工具。生成图表时务必调用 generate_chart 而非用文字描述。',
-  },
-  creative: {
-    role: 'creative',
-    name: '创意助手',
-    description: '专注于图片生成、思维导图、创意表达',
-    toolWhitelist: [
-      'generate_image',
-      'create_mindmap',
-      'generate_chart',
-      'search_knowledge_base',
-      'execute_workflow',
-      'create_plan',
-      'update_plan_step',
-      'get_plan',
-    ],
-    extraPrompt:
-      '\n\n你当前是创意助手，请优先使用 generate_image / create_mindmap 等可视化工具。生成图片或思维导图时务必调用对应工具，不要仅用文字描述。',
-  },
-  document: {
-    role: 'document',
-    name: '文档管理专家',
-    description: '专注于文档创建、更新、摘要、对比',
-    toolWhitelist: [
-      'create_document',
-      'update_document',
-      'summarize_document',
-      'compare_documents',
-      'search_knowledge_base',
-      'list_knowledge_base',
-      'execute_workflow',
-      'create_plan',
-      'update_plan_step',
-      'get_plan',
-    ],
-    extraPrompt:
-      '\n\n你当前是文档管理专家，请使用文档相关工具帮助用户管理知识库内容。',
-  },
-};
+/**
+ * 关键词路由使用的 6 个基础 Agent 配置（含 knowledge-ops）。
+ *
+ * 单一真相源：定义在 supervisor/agent-registry.ts 的 DEFAULT_AGENT_CARDS，
+ * 本文件只做运行态转换（toAgentConfig），不再重复维护 name/description/
+ * toolWhitelist/extraPrompt。这样"关键词路由"与"LLM Supervisor 编排"看到
+ * 的是同一份能力边界，改一处即两边同步。
+ *
+ * 注意：此处只取 DEFAULT_AGENT_CARDS 里的基础卡。research/eval-ops/doc-qa/
+ * kb-ops 是长任务子图 Agent，启动后通过 registerAgent() 单独注册，只在
+ * Supervisor 决策链路可达，关键词路由不参与（保持原有分工）。
+ */
+// Object.fromEntries 无法静态证明键对 AgentRole 全覆盖，此处 as 由下方
+// 启动一致性校验兜底：缺卡时模块加载即抛错，而非运行时路由到 undefined。
+const AGENTS: Record<AgentRole, AgentConfig> = Object.fromEntries(
+  DEFAULT_AGENT_CARDS.map((card) => [card.id, toAgentConfig(card)]),
+) as Record<AgentRole, AgentConfig>;
 
 // ==================== 路由规则 ====================
 
@@ -200,6 +154,10 @@ const ROUTING_KEYWORDS: Record<AgentRole, string[]> = {
     '总结文档',
     '文档版本',
   ],
+  // 刻意不使用"知识库"作为关键词：它已属于 search 的高频词，重复会让
+  // "搜索知识库资料"这类检索请求同时命中两个专家而回落 general。
+  // 这里只保留"知识源/索引"这类运维动作词。
+  'knowledge-ops': ['知识源', '索引', '重建索引'],
 };
 
 /**
@@ -210,9 +168,37 @@ const AGENT_PRIORITY: AgentRole[] = [
   'creative',
   'analysis',
   'document',
+  'knowledge-ops',
   'search',
   'general',
 ];
+
+// ==================== 启动一致性校验（fail-fast） ====================
+
+/**
+ * 关键词可路由的角色全集，从 ROUTING_KEYWORDS 派生（单一来源）。
+ * 新增角色只需改 AgentRole 联合类型 + ROUTING_KEYWORDS + AGENT_PRIORITY，
+ * 分数初始化/专家判定/卡片覆盖由下方校验和派生自动跟上，不再手工同步。
+ */
+const ALL_ROLES = Object.keys(ROUTING_KEYWORDS) as AgentRole[];
+
+/**
+ * 防止"加卡忘改类型/规则"的漂移再次发生（knowledge-ops 案例）：
+ * 1. 每个 AgentRole 都必须有对应 DEFAULT_AGENT_CARDS 卡片；
+ * 2. 每个非 general 角色都必须出现在 AGENT_PRIORITY 中。
+ * 任一不满足直接在模块加载时抛错，而不是运行时静默路由异常。
+ */
+const missingCards = ALL_ROLES.filter(
+  (role) => !DEFAULT_AGENT_CARDS.some((card) => card.id === role),
+);
+const missingPriority = ALL_ROLES.filter(
+  (role) => role !== 'general' && !AGENT_PRIORITY.includes(role),
+);
+if (missingCards.length > 0 || missingPriority.length > 0) {
+  throw new Error(
+    `AgentRouter 一致性校验失败：缺 AgentCard [${missingCards.join(', ')}]，缺 AGENT_PRIORITY [${missingPriority.join(', ')}]——请在 agent-registry.DEFAULT_AGENT_CARDS / AGENT_PRIORITY 中补齐`,
+  );
+}
 
 /**
  * Pipeline 模板触发关键词
@@ -269,18 +255,14 @@ export function routeRequest(userInput: string | undefined): RoutingResult {
   const text = userInput.toLowerCase();
 
   // 计算每个 Agent 的关键词命中分数
-  const scores: Record<AgentRole, number> = {
-    general: 0,
-    search: 0,
-    analysis: 0,
-    creative: 0,
-    document: 0,
-  };
+  // 分数表从 ALL_ROLES 派生（不再手工罗列角色——那正是 knowledge-ops
+  // 接入时漏改导致测试失败的同款漂移点）
+  const scores = Object.fromEntries(
+    ALL_ROLES.map((role) => [role, 0]),
+  ) as Record<AgentRole, number>;
 
-  for (const [role, keywords] of Object.entries(ROUTING_KEYWORDS) as Array<
-    [AgentRole, string[]]
-  >) {
-    for (const kw of keywords) {
+  for (const role of ALL_ROLES) {
+    for (const kw of ROUTING_KEYWORDS[role]) {
       if (text.includes(kw.toLowerCase())) {
         scores[role] += 1;
       }
@@ -296,9 +278,9 @@ export function routeRequest(userInput: string | undefined): RoutingResult {
   // 复合意图检测：≥2 个专家 Agent 同时得分，说明任务横跨多个领域
   // （如"查天气→画图表→生成PDF→发邮件"）。单一专家的人格提示会压制跨域
   // 工具的使用倾向，此时回落到 general（完整能力兜底），人格与工具完整性二选一时保工具。
-  const hitSpecialists = (
-    ['search', 'analysis', 'creative', 'document'] as AgentRole[]
-  ).filter((role) => scores[role] > 0);
+  const hitSpecialists = ALL_ROLES.filter(
+    (role) => role !== 'general' && scores[role] > 0,
+  );
   const isComposite = hitSpecialists.length >= 2;
 
   let selectedRole: AgentRole;

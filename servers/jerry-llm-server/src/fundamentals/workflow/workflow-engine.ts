@@ -96,6 +96,30 @@ export interface StepResult {
   durationMs: number;
 }
 
+/**
+ * 工作流进度卡片（与前端 types/session.ts 的 WorkflowProgress 形状一致）
+ *
+ * 为什么由服务端产出：workflowCards 是助手消息的富化字段，服务端现在是
+ * assistant 消息的唯一写入方，必须以同一结构随回复一起落库；前端只负责
+ * 实时渲染 SSE，不再补写历史。
+ */
+export interface WorkflowProgressCard {
+  workflowId: string;
+  name: string;
+  totalSteps: number;
+  steps: Array<{
+    stepId: string;
+    stepIndex: number;
+    description?: string;
+    tool?: string;
+    status: 'running' | 'success' | 'failed' | 'skipped';
+    durationMs?: number;
+    error?: string;
+  }>;
+  status: 'running' | 'completed' | 'failed' | 'partial';
+  totalDurationMs?: number;
+}
+
 /** 流水线执行结果 */
 export interface WorkflowResult {
   workflowId: string;
@@ -103,6 +127,8 @@ export interface WorkflowResult {
   steps: StepResult[];
   totalDurationMs: number;
   finalOutput?: any;
+  /** 供服务端落库的工作流进度卡片（由 steps + stepResults 组装） */
+  progress?: WorkflowProgressCard;
 }
 
 /** 执行上下文 */
@@ -539,12 +565,31 @@ export async function executeWorkflow(
     totalDurationMs,
   });
 
+  // 组装进度卡片：服务端落库 assistant 消息时携带，前端不再补写历史
+  const progress: WorkflowProgressCard = {
+    workflowId: workflow.id,
+    name: workflow.name,
+    totalSteps: workflow.steps.length,
+    steps: stepResults.map((r, i) => ({
+      stepId: r.stepId,
+      stepIndex: i,
+      description: workflow.steps[i]?.description,
+      tool: workflow.steps[i]?.tool,
+      status: r.status,
+      durationMs: r.durationMs,
+      error: r.error,
+    })),
+    status,
+    totalDurationMs,
+  };
+
   return {
     workflowId: workflow.id,
     status,
     steps: stepResults,
     totalDurationMs,
     finalOutput,
+    progress,
   };
 }
 

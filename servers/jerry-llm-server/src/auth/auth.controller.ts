@@ -49,6 +49,20 @@ export class AuthController {
     return this.authService.login(body);
   }
 
+  /**
+   * GET /auth/anonymous-token
+   * 为未登录客户端签发可验证的匿名身份 token。
+   *
+   * 目的：让每个匿名用户拥有独立 userId，避免共享 default 造成会话越权。
+   * 无需鉴权；客户端只在没有登录 token 时获取一次并持久化，后续通过
+   * X-Anon-Token 请求头回传（服务端验签，前端无法伪造成他人身份）。
+   */
+  @Get('anonymous-token')
+  @Throttle({ default: { ttl: 60000, limit: 30 } })
+  async getAnonymousToken() {
+    return { token: this.authService.issueAnonymousToken() };
+  }
+
   @Get('profile')
   @UseGuards(AuthGuard)
   async getProfile(@Req() req: any) {

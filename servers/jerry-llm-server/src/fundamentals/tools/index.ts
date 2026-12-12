@@ -168,6 +168,10 @@ import {
 import {
   buildMcpProxySchema,
   executeMcpProxy,
+  executeFlatMcpTool,
+  getFlatMcpToolSchemas,
+  parseFlatMcpToolName,
+  FLAT_MCP_TOOL_PREFIX,
   validateMcpProxyConfig,
   isMcpProxyAvailable,
   initMcpProxy,
@@ -215,6 +219,8 @@ export interface ToolContext {
    * 必须由每次请求单独创建，否则并发请求会互相污染。
    */
   diskActions?: DiskActionCardPayload[];
+  /** 请求级工作流完成卡片收集器（execute_workflow 登记，随 onUsageComplete 由服务端落库） */
+  workflowCards?: import('../workflow/workflow-engine').WorkflowProgressCard[];
   originalQuery?: string; // 用户原始输入（用于缓存 key 生成，避免 LLM 生成的工具参数有微小差异导致缓存不命中）
   /**
    * 请求级"文档导出意图"收集器（P1）
@@ -522,15 +528,19 @@ function buildToolsMap(): Record<string, ToolDefinition> {
   }
 
   // ---------------- mcp_proxy（接入 MCP 生态） ----------------
-  // 注意：buildMcpProxySchema 在初始化阶段返回的是空 tools 列表的 schema，
-  // 实际工具列表在 initMcpProxy() 完成后才填充；不影响 LLM 通过 description 感知工具用途
+  // 治本修正：schema 用 getter 惰性求值——MCP Server 在 onModuleInit 异步加载，
+  // 模块加载时 runtimeMap 还是空的，若在这里静态求值会得到"空工具列表 + 无 enum"
+  // 的过期 schema 并被所有后续 FC 请求复用（server 参数失去枚举约束）。
+  // getter 让 getToolSchemasForModel 每次请求都拿到反映当前 runtimeMap 的最新 schema。
   if (isMcpProxyAvailable()) {
     tools.mcp_proxy = {
-      schema: buildMcpProxySchema(),
+      get schema() {
+        return buildMcpProxySchema();
+      },
       executor: executeMcpProxy as (params: any) => Promise<any>,
     };
     logger.info(
-      '工具注册：mcp_proxy 已启用（实际工具列表将在 onModuleInit 后异步加载）',
+      '工具注册：mcp_proxy 已启用（schema 惰性求值，工具列表随 runtimeMap 动态更新）',
       { module: 'ToolRegistry' },
     );
   } else {
@@ -631,7 +641,7 @@ const TOOL_COMPACT_DESCRIPTIONS: Record<string, string> = {
   execute_workflow: '一键执行预置流水线，多步任务匹配模板时优先用此工具',
   send_notification: '发送通知到飞书邮件Webhook，任务完成或主动提醒时使用',
   query_database: '查询外部业务库执行SELECT语句，需要业务数据时使用',
-  mcp_proxy: '调用MCP生态工具如GitHub文件系统Slack等，扩展能力时使用',
+  mcp_proxy: '调用已接入的MCP服务端工具，工具列表见描述中已注册范围，扩展能力时使用',
 };
 
 /**
@@ -951,11 +961,19 @@ export async function getToolSchemasForModel(
 
   const needCompress = effectiveCtx < 8192 || !effectiveFC;
 
+  // 扁平化 MCP 工具（多agent.md 第⑩项候选落地）：每次调用现算，随 runtimeMap 动态增减。
+  // 小模型压缩路径不带扁平化工具（压缩 schema 与动态 schema 的组合复杂度高，
+  // 且小模型走 mcp_proxy 兜底入口已够用——枚举约束在同一压缩链路里保留）
+  const flatSchemas = needCompress ? [] : getFlatMcpToolSchemas();
+
   // 长上下文 + FC 能力强：全量注册（如果经过动态选择，则只注册选中的工具）
   if (!needCompress) {
-    return allNames
-      .filter((name) => TOOLS[name])
-      .map((name) => TOOLS[name].schema);
+    return [
+      ...allNames
+        .filter((name) => TOOLS[name])
+        .map((name) => TOOLS[name].schema),
+      ...flatSchemas,
+    ];
   }
 
   // 小上下文或 FC 弱：核心工具 + 压缩 Schema
@@ -1012,6 +1030,16 @@ export async function executeTool(
   params: any,
   context?: ToolContext,
 ): Promise<any> {
+  // 扁平化 MCP 工具动态路由：这类工具不在静态 TOOLS 表里（MCP Server 异步加载、
+  // 可随时摘除），按 mcp_<server>_<tool> 前缀识别后转发到扁平化执行入口。
+  // HITL 确认与 mcp_proxy 同策略（见 requiresConfirmation 的 mcp_ 前缀分支）。
+  if (parseFlatMcpToolName(name)) {
+    return executeToolInternal(name, params, context, {
+      schema: buildMcpProxySchema(),
+      executor: (p: any) => executeFlatMcpTool(name, p),
+    });
+  }
+
   const tool = TOOLS[name];
   if (!tool) {
     logger.error('FC工具注册中心：尝试执行未注册的工具', {
@@ -1023,7 +1051,20 @@ export async function executeTool(
       `未知工具: ${name}，可用工具: ${Object.keys(TOOLS).join(', ')}`,
     );
   }
+  return executeToolInternal(name, params, context, tool);
+}
 
+/**
+ * 工具执行主流程（静态注册表与扁平化 MCP 工具共用）：
+ * 日志 → HITL 确认 → executor → Self-Healing → 指标持久化。
+ * @param tool 工具定义（静态查表所得，或扁平化工具的动态包装）
+ */
+async function executeToolInternal(
+  name: string,
+  params: any,
+  context: ToolContext | undefined,
+  tool: ToolDefinition,
+): Promise<any> {
   logger.info('FC工具注册中心：开始执行工具', {
     module: 'ToolRegistry',
     toolName: name,
@@ -1150,11 +1191,18 @@ export async function executeTool(
 }
 
 export function hasTool(name: string): boolean {
+  // 扁平化 MCP 工具：按前缀识别（真实可用性由 runtimeMap 在 executeTool 时校验，
+  // hasTool 只负责"这个名字是不是一个合法的扁平化工具名"）
+  if (parseFlatMcpToolName(name)) return true;
   return Object.prototype.hasOwnProperty.call(TOOLS, name);
 }
 
 export function getAvailableToolNames(): string[] {
-  return Object.keys(TOOLS);
+  // 扁平化 MCP 工具并入可用名单（动态工具选择 selectToolsByQuery 会用到）
+  const flatNames = getFlatMcpToolSchemas().map(
+    (s: any) => s.function.name as string,
+  );
+  return [...Object.keys(TOOLS), ...flatNames];
 }
 
 export { initManageSession };

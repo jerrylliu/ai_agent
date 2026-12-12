@@ -9,6 +9,13 @@ yarn-error.log*
 .env.local
 .env.*.local
 
+# Python 微服务（python-services/*）：虚拟环境、字节码与缓存不入库
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+
 # 部署信息（含服务器 IP 等，仅本地保留）
 DEPLOYMENT_INFO.md
 PACKAGING_RUNBOOK.md
@@ -20,6 +27,21 @@ build/
 # 评测/实验临时产物（.tmp 下含 ERB 题目文本与 gold doc id，公开即构成自我泄题，永不提交）
 # 说明：此前仅由 servers/jerry-llm-server/.gitignore 兜住，根级显式声明防误改
 .tmp/
+
+# Jest transform 缓存（纯本地编译产物）
+.jest-cache/
+
+# 深度研究 Agent checkpointer 落盘（运行时产物，含图执行进度，不入库）
+servers/jerry-llm-server/storage/research/
+
+# 个人维护的方案/调试文档（只留本地，不入库）
+/doctree方案.md
+/多agent.md
+/调试速查.md
+python-services/rag-eval/README.md
+
+# showcase（本地展示用目录）
+showcase/
 
 # 客户端发布物二进制（安装包/演示视频，体积大且由打包流程产出，不入库）
 # 同目录下的 html/json/png 是下载页与图标资源，需保留跟踪，故只忽略二进制后缀
@@ -100,3 +122,9 @@ vivo面试题库.md
 项目技术架构与分析文档.md
 项目技术架构与分析文档.pdf
 项目技术架构与分析文档aa.md
+新版面试题文档.md
+新项目技术架构与分析文档.md
+简历项目条目-AI应用-Agent-全栈.md
+
+# 评测运行报告（时间戳产物，不入库）
+servers/jerry-llm-server/scripts/eval/reports/

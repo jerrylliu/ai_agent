@@ -332,6 +332,42 @@ describe('AuthService', () => {
       });
       expect(service.verifyToken('bad')).toBeNull();
     });
+
+    it('issueAnonymousToken 应签发 anon_ 前缀且 typ=anon 的 token', () => {
+      (jwt.sign as jest.Mock).mockReturnValue('anon-signed');
+      const token = service.issueAnonymousToken();
+
+      expect(token).toBe('anon-signed');
+      expect(jwt.sign).toHaveBeenCalledWith(
+        expect.objectContaining({ typ: 'anon' }),
+        'test-jwt-secret-key-for-unit-tests',
+        { expiresIn: '180d' },
+      );
+      const payload = (jwt.sign as jest.Mock).mock.calls[0][0] as {
+        sub: string;
+      };
+      expect(payload.sub.startsWith('anon_')).toBe(true);
+    });
+
+    it('verifyAnonymousToken 合法 token 返回 anonId', () => {
+      (jwt.verify as jest.Mock).mockReturnValue({
+        sub: 'anon_abc',
+        typ: 'anon',
+      });
+      expect(service.verifyAnonymousToken('t')).toBe('anon_abc');
+    });
+
+    it('verifyAnonymousToken 拒绝非匿名 token', () => {
+      (jwt.verify as jest.Mock).mockReturnValue({ sub: 'u1' });
+      expect(service.verifyAnonymousToken('t')).toBeNull();
+    });
+
+    it('verifyAnonymousToken 验签失败返回 null', () => {
+      (jwt.verify as jest.Mock).mockImplementation(() => {
+        throw new Error('bad');
+      });
+      expect(service.verifyAnonymousToken('bad')).toBeNull();
+    });
   });
 
   /* ====================================================================

@@ -19,6 +19,7 @@ import {
   multiHopSearch,
   type MultiHopResult,
 } from '../vector-store/multi-hop-search';
+import { isSectionPathUnder } from '../vector-store/doc-tree';
 import { mergeRankedListsByRRF } from '../vector-store/multi-way-rrf';
 import {
   rerankResults,
@@ -283,7 +284,7 @@ export async function executeSearchKnowledgeBase(
         rewrittenQuery,
         candidateCount,
         {
-          maxHops: opts.maxHops ?? 2,
+          maxHops: opts.maxHops ?? config.retrievalMaxHops,
           enabled: true,
           modelId: opts.modelId,
           filter: Object.keys(filter).length > 0 ? filter : undefined,
@@ -430,42 +431,119 @@ export async function executeSearchKnowledgeBase(
     });
   }
 
-  // ==================== Doc Tree：摘要块同文档让位 ====================
-  // 摘要块（chunk_role='summary'）与同文档正文块并存时让位：正文是直接证据，
-  // 两者并存只会在同一文档下重复占位浪费 topK 名额；摘要只在「该文档没有任何
-  // 正文块入选」时保留——此时正是「这份文档讲什么」类全局问题的兜底入口。
+  // ==================== Doc Tree：三级让位链（正文块 > 章节摘要 > 文档摘要） ====================
+  // 1) 正文块：直接证据，永不因摘要让位
+  // 2) 章节摘要（chunk_role='section_summary'）：
+  //    - H3：同 documentId 下存在相同 section_path 的正文命中 → 让位
+  //    - H2：同 documentId 下存在 section_path 落在该 H2 之下的正文命中 → 让位；
+  //      该文档有正文命中但都不在本 H2 下 → 保留（本 H2 的兜底入口）
+  //    - 该文档完全没有正文命中 → 保留（全局兜底）
+  // 3) 文档摘要（chunk_role='summary'）：仅在「该文档没有任何正文块入选」时保留
+  // 旧数据正文块无 section_path 时按「该文档有正文命中」从宽处理（让位），保证行为不回退。
   // 缺 documentId 的块不参与判定（原样保留，防御性兜底）。
   const textDocIds = new Set<string>();
+  /** documentId → 正文命中块覆盖的 section_path 集合 */
+  const textSectionPaths = new Map<string, Set<string>>();
+  /** 有正文命中但正文块缺 section_path 的文档（旧数据，从宽让位） */
+  const textDocsWithoutSectionPath = new Set<string>();
+
   for (const r of rerankedResults) {
     // RerankableResult.metadata 为 any，收窄到本判定用到的字段
     const meta = r.metadata as
-      | { chunk_role?: unknown; documentId?: unknown }
+      | {
+          chunk_role?: unknown;
+          documentId?: unknown;
+          section_path?: unknown;
+        }
       | undefined;
-    if (
-      meta?.chunk_role !== 'summary' &&
-      typeof meta?.documentId === 'string'
-    ) {
-      textDocIds.add(meta.documentId);
+    const role = meta?.chunk_role;
+    if (role === 'summary' || role === 'section_summary') continue;
+    if (typeof meta?.documentId !== 'string') continue;
+
+    textDocIds.add(meta.documentId);
+    const sectionPath =
+      typeof meta.section_path === 'string' ? meta.section_path : '';
+    if (sectionPath) {
+      const paths = textSectionPaths.get(meta.documentId);
+      if (paths) paths.add(sectionPath);
+      else textSectionPaths.set(meta.documentId, new Set([sectionPath]));
+    } else {
+      textDocsWithoutSectionPath.add(meta.documentId);
     }
   }
+
   if (textDocIds.size > 0) {
-    const beforeSummaryYield = rerankedResults.length;
+    const beforeDocTreeYield = rerankedResults.length;
+    let sectionYielded = 0;
     rerankedResults = rerankedResults.filter((r) => {
       const meta = r.metadata as
-        | { chunk_role?: unknown; documentId?: unknown }
+        | {
+            chunk_role?: unknown;
+            documentId?: unknown;
+            section_path?: unknown;
+            section_level?: unknown;
+          }
         | undefined;
-      if (meta?.chunk_role !== 'summary') return true;
-      return (
-        meta?.documentId === undefined ||
-        !textDocIds.has(String(meta.documentId))
-      );
+      const role = meta?.chunk_role;
+
+      if (role === 'summary') {
+        return (
+          meta?.documentId === undefined ||
+          !textDocIds.has(String(meta.documentId))
+        );
+      }
+      if (role !== 'section_summary') return true;
+
+      const documentId =
+        typeof meta?.documentId === 'string' ? meta.documentId : '';
+      // 该文档无任何正文命中 → 章节摘要兜底保留
+      if (!documentId || !textDocIds.has(documentId)) return true;
+      // 旧数据：正文块无 section_path → 从宽让位
+      if (textDocsWithoutSectionPath.has(documentId)) {
+        sectionYielded++;
+        return false;
+      }
+
+      const sectionPath =
+        typeof meta?.section_path === 'string' ? meta.section_path : '';
+      const sectionLevel =
+        typeof meta?.section_level === 'number' ? meta.section_level : 0;
+      const hitPaths = textSectionPaths.get(documentId);
+      if (!sectionPath || !hitPaths || hitPaths.size === 0) {
+        // 章节摘要缺 path 或正文块全无 path → 从宽让位，避免重复占位
+        sectionYielded++;
+        return false;
+      }
+
+      if (sectionLevel === 3) {
+        // 同小节：正文命中即让位
+        if (hitPaths.has(sectionPath)) {
+          sectionYielded++;
+          return false;
+        }
+        return true;
+      }
+      if (sectionLevel === 2) {
+        // 该 H2 覆盖范围内有正文命中 → 让位；否则保留兜底
+        for (const hitPath of hitPaths) {
+          if (isSectionPathUnder(hitPath, sectionPath)) {
+            sectionYielded++;
+            return false;
+          }
+        }
+        return true;
+      }
+      // 未知章节层级（历史数据）：保留
+      return true;
     });
-    if (rerankedResults.length < beforeSummaryYield) {
-      logger.info('FC工具 [search_knowledge_base] 摘要块同文档让位', {
+
+    if (rerankedResults.length < beforeDocTreeYield) {
+      logger.info('FC工具 [search_knowledge_base] Doc Tree 摘要让位', {
         module: 'Tool:SearchKnowledgeBase',
-        before: beforeSummaryYield,
+        before: beforeDocTreeYield,
         after: rerankedResults.length,
-        yielded: beforeSummaryYield - rerankedResults.length,
+        yielded: beforeDocTreeYield - rerankedResults.length,
+        sectionYielded,
       });
     }
   }

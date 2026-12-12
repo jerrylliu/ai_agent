@@ -173,6 +173,7 @@ pnpm --filter jerry-ai-app tauri dev
 |------|------|
 | `项目技术架构与分析文档.md` | 项目整体架构设计、AI 管道深度解析、API 接口矩阵、数据模型、AI 写作编辑器架构、磁盘分析（客户端扫描 + 后端报告交付） |
 | `CODING_WIKI.md` | 项目架构、模块说明、数据库设计 |
+| `调试速查.md` | 日常调试命令、端口/路径、环境变量、bench 脚本与常见报错 |
 | `以太忆核新人阅读指南.md` | 新人上手阅读路线 |
 | `MONITORING.md` | Prometheus + Grafana + Loki 监控体系说明 |
 | `servers/jerry-llm-server/docs/REDIS_INFRASTRUCTURE.md` | Redis 基础设施说明 |

@@ -46,7 +46,7 @@ export type CreateDocumentParams = z.infer<typeof createDocumentParamsSchema>;
 
 export const createDocumentSchema = buildToolJsonSchema(
   'create_document',
-  '在知识库中创建新文档。当用户需要新建文档、记录笔记、保存信息时使用此工具。',
+  '【写入知识库，不产出下载文件】在知识库中创建新文档（入库、可检索、可版本化）。当用户需要把内容保存进知识库、记录笔记、便于以后检索/更新时使用。若用户要的是可下载的 PDF/Word/Excel 等文件，请改用 generate_document。',
   createDocumentParamsSchema,
 );
 

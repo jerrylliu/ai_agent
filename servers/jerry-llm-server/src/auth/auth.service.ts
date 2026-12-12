@@ -9,10 +9,19 @@ import { Repository } from 'typeorm';
 import { User } from '../entities/user.entity.js';
 import * as bcrypt from 'bcryptjs';
 import * as jwt from 'jsonwebtoken';
+import { randomBytes } from 'crypto';
 import { config } from '../fundamentals/config.js';
 
 const JWT_SECRET = config.jwtSecret;
 const JWT_EXPIRES_IN = '7d';
+/**
+ * 匿名身份 token 有效期：180 天。
+ * 未登录用户没有账号，但仍需要一个不可伪造的唯一 userId 来做数据隔离，
+ * 否则所有匿名用户共享 default，会形成跨用户越权（IDOR）。
+ */
+const ANON_TOKEN_EXPIRES_IN = '180d';
+/** 匿名 userId 前缀，便于与真实用户 id（数字）区分 */
+export const ANON_ID_PREFIX = 'anon_';
 const MAX_PASSWORD_LENGTH = 128;
 
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -282,6 +291,40 @@ export class AuthService {
   verifyToken(token: string): any {
     try {
       return jwt.verify(token, JWT_SECRET);
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * 签发匿名身份 token（未登录客户端使用）。
+   *
+   * 服务端生成随机 anonId 并签名，客户端只负责持久化与回传：
+   * 匿名 id 不是前端自选字符串，因此无法伪造成他人的匿名身份。
+   */
+  issueAnonymousToken(): string {
+    const anonId = `${ANON_ID_PREFIX}${randomBytes(24).toString('hex')}`;
+    return jwt.sign({ sub: anonId, typ: 'anon' }, JWT_SECRET, {
+      expiresIn: ANON_TOKEN_EXPIRES_IN,
+    });
+  }
+
+  /**
+   * 校验匿名身份 token。
+   *
+   * @returns 合法时返回 anonId；签名错误 / 过期 / 非匿名 token 一律返回 null
+   */
+  verifyAnonymousToken(token: string): string | null {
+    try {
+      const payload: any = jwt.verify(token, JWT_SECRET);
+      if (payload?.typ !== 'anon') return null;
+      if (
+        typeof payload.sub !== 'string' ||
+        !payload.sub.startsWith(ANON_ID_PREFIX)
+      ) {
+        return null;
+      }
+      return payload.sub;
     } catch {
       return null;
     }

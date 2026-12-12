@@ -25,6 +25,7 @@ import { Throttle } from '@nestjs/throttler';
 import { z } from 'zod';
 
 import { ZodValidationPipe } from '../fundamentals/zod-validation.pipe.js';
+import { buildDocumentAccessUrls } from '../fundamentals/document-access-token.js';
 import { OptionalAuthGuard } from '../auth/optional-auth.guard.js';
 import {
   DiskReportDeliveryService,
@@ -66,9 +67,10 @@ function toTaskView(task: DiskReportTask): DiskReportTaskView {
     attempts: task.attempts,
     lastError: task.lastError,
     documentKey: task.documentKey,
-    // 与 generate-document 的 downloadUrl 口径一致，前端拼接 baseUrl
+    // 与 generate-document 的 downloadUrl 口径一致，前端拼接 baseUrl；
+    // 携带访问令牌（绑定 key + 归属 userId）
     downloadUrl: task.documentKey
-      ? `/chat/documents/download/${task.documentKey}`
+      ? buildDocumentAccessUrls(task.documentKey, task.userId).downloadUrl
       : null,
     sentAt: task.sentAt ? task.sentAt.toISOString() : null,
     createdAt: task.createdAt.toISOString(),
@@ -131,10 +133,7 @@ export class DiskDeliveryController {
     @Param('id') id: string,
     @Req() req: Request & { userId?: string },
   ): Promise<DiskReportTaskView> {
-    const task = await this.deliveryService.retry(
-      id,
-      req.userId ?? 'default',
-    );
+    const task = await this.deliveryService.retry(id, req.userId ?? 'default');
     if (!task) throw new NotFoundException('任务不存在');
     return toTaskView(task);
   }
@@ -148,7 +147,11 @@ export class DiskDeliveryController {
   @Throttle({ default: { ttl: 60000, limit: 10 } })
   async updateRecipients(
     @Param('id') id: string,
-    @Body(new ZodValidationPipe(updateRecipientsSchema, { label: 'DiskRecipients' }))
+    @Body(
+      new ZodValidationPipe(updateRecipientsSchema, {
+        label: 'DiskRecipients',
+      }),
+    )
     body: z.infer<typeof updateRecipientsSchema>,
     @Req() req: Request & { userId?: string },
   ): Promise<DiskReportTaskView> {

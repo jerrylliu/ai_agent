@@ -33,7 +33,11 @@ jest.mock('../auth/optional-auth.guard', () => {
       return true;
     }
   }
-  return { OptionalAuthGuard: MockOptionalAuthGuard };
+  return {
+    OptionalAuthGuard: MockOptionalAuthGuard,
+    // 路由装饰器在类定义阶段执行，mock 成空装饰器即可
+    PublicRoute: () => () => {},
+  };
 });
 
 // human-in-the-loop
@@ -73,6 +77,7 @@ jest.mock('../services/session.service', () => {
       getSessionsByCategory = jest.fn().mockResolvedValue([]);
       getAllTags = jest.fn().mockResolvedValue([]);
       duplicateSession = jest.fn().mockResolvedValue({});
+      ensureSessionAccess = jest.fn().mockResolvedValue(undefined);
     },
   };
 });
@@ -143,7 +148,9 @@ jest.mock('../auth/auth.service', () => ({
 }));
 
 import { Test, TestingModule } from '@nestjs/testing';
+import { NotFoundException } from '@nestjs/common';
 import { ChatController } from './chat.controller';
+import { signDocumentAccessToken } from '../fundamentals/document-access-token';
 import { AppService } from '../app.service';
 import { SessionService } from '../services/session.service';
 import { UsageService } from '../services/usage.service';
@@ -280,6 +287,7 @@ describe('ChatController', () => {
       // 第八个参数 citations 为 k21 引用定位引入，未传 undefined；
       // 第九个参数 documentFailures 为 document_failed 失败回执引入，未传 undefined；
       // 第十个参数 diskActions 为磁盘入口卡片随消息落库引入，未传 undefined
+      // 第十一个参数 messageKey 为聊天消息幂等键引入，未传 undefined
       expect(sessionService.saveChatHistory).toHaveBeenCalledWith(
         's1',
         'user',
@@ -287,6 +295,7 @@ describe('ChatController', () => {
         'u1',
         undefined,
         'web',
+        undefined,
         undefined,
         undefined,
         undefined,
@@ -318,6 +327,33 @@ describe('ChatController', () => {
         citations,
         undefined,
         undefined,
+        undefined,
+      );
+    });
+
+    it('携带 clientMessageId 时应作为幂等键传给 SessionService', async () => {
+      await controller.saveChatHistory(
+        {
+          sessionId: 's3',
+          role: 'user',
+          content: 'hi',
+          clientMessageId: 'user-msg-1',
+        },
+        { userId: 'u1' },
+      );
+      expect(sessionService.saveChatHistory).toHaveBeenCalledWith(
+        's3',
+        'user',
+        'hi',
+        'u1',
+        undefined,
+        'web',
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        // 服务端按 userId 做命名空间派生，防止客户端伪造他人幂等键
+        expect.stringMatching(/^u[0-9a-f]{12}:user-msg-1$/),
       );
     });
 
@@ -534,17 +570,73 @@ describe('ChatController', () => {
     });
   });
 
+  describe('prompt（幂等键透传）', () => {
+    it('应把 clientMessageId 作为幂等键传给助手回复落库', async () => {
+      const res = {
+        setHeader: jest.fn(),
+        on: jest.fn(),
+        status: jest.fn().mockReturnThis(),
+        json: jest.fn(),
+        writableEnded: false,
+      } as any;
+      // 捕获 Controller 传给 AppService 的 onAssistantReply（第 13 个位置参数，
+      // 索引 12），模拟流结束时服务端回调落库
+      appService.prompt.mockImplementationOnce(async (...args: any[]) => {
+        const onAssistantReply = args[12];
+        onAssistantReply(
+          '助手回复',
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+        );
+      });
+
+      await controller.prompt(
+        {
+          message: '你好',
+          sessionId: 's1',
+          clientMessageId: 'assistant-msg-1',
+        },
+        res,
+        { userId: 'u1' },
+      );
+
+      expect(sessionService.saveChatHistory).toHaveBeenCalledWith(
+        's1',
+        'assistant',
+        '助手回复',
+        'u1',
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        // 同样带用户命名空间，防止客户端伪造他人幂等键
+        expect.stringMatching(/^u[0-9a-f]{12}:assistant-msg-1$/),
+      );
+    });
+  });
+
   describe('getSessionHistory', () => {
-    it('应委托 SessionService.getSessionHistory', async () => {
-      await controller.getSessionHistory('s1');
-      expect(sessionService.getSessionHistory).toHaveBeenCalledWith('s1');
+    it('应委托 SessionService.getSessionHistory 并透传 userId', async () => {
+      await controller.getSessionHistory('s1', { userId: 'u1' });
+      expect(sessionService.getSessionHistory).toHaveBeenCalledWith('s1', 'u1');
     });
   });
 
   describe('getAllChatHistory', () => {
-    it('应委托 SessionService.getAllChatHistory', async () => {
-      await controller.getAllChatHistory();
+    it('开发环境本机访问时应委托 SessionService', async () => {
+      await controller.getAllChatHistory({ ip: '127.0.0.1' });
       expect(sessionService.getAllChatHistory).toHaveBeenCalled();
+    });
+
+    it('非本机访问应返回 404（不暴露全局导出接口）', async () => {
+      await expect(
+        controller.getAllChatHistory({ ip: '10.0.0.8' }),
+      ).rejects.toThrow(NotFoundException);
+      expect(sessionService.getAllChatHistory).not.toHaveBeenCalled();
     });
   });
 
@@ -552,16 +644,24 @@ describe('ChatController', () => {
    * 消息管理
    * ==================================================================*/
   describe('updateMessage', () => {
-    it('应委托 SessionService.updateMessage', async () => {
-      await controller.updateMessage('42', { content: 'new' });
-      expect(sessionService.updateMessage).toHaveBeenCalledWith('42', 'new');
+    it('应委托 SessionService.updateMessage 并透传 userId', async () => {
+      await controller.updateMessage(
+        '42',
+        { content: 'new' },
+        { userId: 'u1' },
+      );
+      expect(sessionService.updateMessage).toHaveBeenCalledWith(
+        '42',
+        'new',
+        'u1',
+      );
     });
   });
 
   describe('deleteMessage', () => {
-    it('应委托 SessionService.deleteMessage', async () => {
-      await controller.deleteMessage('42');
-      expect(sessionService.deleteMessage).toHaveBeenCalledWith('42');
+    it('应委托 SessionService.deleteMessage 并透传 userId', async () => {
+      await controller.deleteMessage('42', { userId: 'u1' });
+      expect(sessionService.deleteMessage).toHaveBeenCalledWith('42', 'u1');
     });
   });
 
@@ -569,14 +669,22 @@ describe('ChatController', () => {
    * 导出
    * ==================================================================*/
   describe('exportSession', () => {
-    it('应委托 SessionService.exportSession', async () => {
-      await controller.exportSession('s1', 'json');
-      expect(sessionService.exportSession).toHaveBeenCalledWith('s1', 'json');
+    it('应委托 SessionService.exportSession 并透传 userId', async () => {
+      await controller.exportSession('s1', { userId: 'u1' }, 'json');
+      expect(sessionService.exportSession).toHaveBeenCalledWith(
+        's1',
+        'json',
+        'u1',
+      );
     });
 
     it('默认格式为 json', async () => {
-      await controller.exportSession('s1', undefined as any);
-      expect(sessionService.exportSession).toHaveBeenCalledWith('s1', 'json');
+      await controller.exportSession('s1', { userId: 'u1' }, undefined as any);
+      expect(sessionService.exportSession).toHaveBeenCalledWith(
+        's1',
+        'json',
+        'u1',
+      );
     });
   });
 
@@ -584,16 +692,19 @@ describe('ChatController', () => {
    * getSessionBySessionId / getSessionMessages
    * ==================================================================*/
   describe('getSessionBySessionId', () => {
-    it('应委托 SessionService.getSessionBySessionId', async () => {
-      await controller.getSessionBySessionId('s1');
-      expect(sessionService.getSessionBySessionId).toHaveBeenCalledWith('s1');
+    it('应委托 SessionService.getSessionBySessionId 并透传 userId', async () => {
+      await controller.getSessionBySessionId('s1', { userId: 'u1' });
+      expect(sessionService.getSessionBySessionId).toHaveBeenCalledWith(
+        's1',
+        'u1',
+      );
     });
   });
 
   describe('getSessionMessages', () => {
-    it('应委托 SessionService.getSessionHistory', async () => {
-      await controller.getSessionMessages('s1');
-      expect(sessionService.getSessionHistory).toHaveBeenCalledWith('s1');
+    it('应委托 SessionService.getSessionHistory 并透传 userId', async () => {
+      await controller.getSessionMessages('s1', { userId: 'u1' });
+      expect(sessionService.getSessionHistory).toHaveBeenCalledWith('s1', 'u1');
     });
   });
 
@@ -653,6 +764,10 @@ describe('ChatController', () => {
           sessionId: 's1',
           rating: 'positive',
         }),
+      );
+      expect(sessionService.ensureSessionAccess).toHaveBeenCalledWith(
+        's1',
+        'u1',
       );
     });
   });
@@ -718,6 +833,95 @@ describe('ChatController', () => {
         'work',
         'u1',
       );
+    });
+  });
+
+  /* ====================================================================
+   * 生成文档下载/预览鉴权（URL 令牌 + 归属校验）
+   * ==================================================================*/
+  describe('生成文档下载/预览鉴权', () => {
+    function makeRes() {
+      const res: any = {
+        req: { headers: { accept: 'application/json' } },
+        statusCode: 0,
+        headers: {} as Record<string, string>,
+        body: undefined as any,
+        status(code: number) {
+          this.statusCode = code;
+          return this;
+        },
+        setHeader(k: string, v: string) {
+          this.headers[k] = v;
+          return this;
+        },
+        json(b: any) {
+          this.body = b;
+          return this;
+        },
+        end(b?: any) {
+          this.body = b;
+          return this;
+        },
+      };
+      return res;
+    }
+
+    it('携带合法令牌时应按令牌归属用户读取文件', async () => {
+      const svc = (controller as any).generatedDocumentService;
+      svc.read = jest.fn().mockResolvedValue({
+        entity: { filename: 'a.md', mimeType: 'text/markdown' },
+        buffer: Buffer.from('hi'),
+      });
+      const token = signDocumentAccessToken('k1', 'u1');
+      const res = makeRes();
+      await controller.downloadGeneratedDocument('k1', token, res, {
+        userId: 'default',
+      });
+      expect(svc.read).toHaveBeenCalledWith('k1', 'u1');
+      expect(res.headers['Content-Type']).toBe('text/markdown');
+      expect(res.body).toEqual(Buffer.from('hi'));
+    });
+
+    it('无令牌且请求方为 default 时应 404 且不读文件（裸 key 不再放行）', async () => {
+      const svc = (controller as any).generatedDocumentService;
+      svc.read = jest.fn();
+      const res = makeRes();
+      await controller.downloadGeneratedDocument('k1', undefined, res, {
+        userId: 'default',
+      });
+      expect(svc.read).not.toHaveBeenCalled();
+      expect(res.statusCode).toBe(404);
+    });
+
+    it('伪造令牌应 404', async () => {
+      const svc = (controller as any).generatedDocumentService;
+      svc.read = jest.fn();
+      const res = makeRes();
+      await controller.previewGeneratedDocument('k1', 'forged.token', res, {
+        userId: 'default',
+      });
+      expect(svc.read).not.toHaveBeenCalled();
+      expect(res.statusCode).toBe(404);
+    });
+
+    it('HEAD 探测：归属不一致应 404', async () => {
+      const svc = (controller as any).generatedDocumentService;
+      svc.findByKey = jest
+        .fn()
+        .mockResolvedValue({
+          userId: 'u1',
+          mimeType: 'text/plain',
+          sizeBytes: 1,
+        });
+      const res = makeRes();
+      const token = signDocumentAccessToken('k1', 'u2');
+      await controller.headGeneratedDocument(
+        'k1',
+        token,
+        { userId: 'default' },
+        res,
+      );
+      expect(res.statusCode).toBe(404);
     });
   });
 

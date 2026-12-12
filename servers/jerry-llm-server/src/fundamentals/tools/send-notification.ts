@@ -39,6 +39,10 @@ import {
   mindmapPngDataUri,
 } from './multimodal-output';
 import { isDocumentUrl, getCachedDocument } from './generate-document';
+import {
+  resolveArtifactIds,
+  type SessionArtifact,
+} from '../artifacts/artifact-registry.js';
 import { buildToolJsonSchema, safeParseToolParams } from './_helpers';
 import type { ToolContext } from './index';
 import { type DeliveryPlan, buildDedupeKey } from '../delivery/delivery-plan';
@@ -278,6 +282,14 @@ export const sendNotificationParamsSchema = z.object({
         '- feishu 通道：图片上传飞书素材库后作为「图片消息」单独发出，可点击放大；PDF/Word/Excel 作为「文件消息」发出，群里可在线预览。\n' +
         '- 重要：用户要求"把图发飞书""把 PDF 发飞书""三个东西都发飞书"等场景，**必须**把 generate_chart / create_mindmap / generate_image / generate_document 返回的 url（含 fc:// 协议）填入此字段，不能只在 content 里描述文字。少传 attachments 等于没发附件。\n' +
         '- ⚠️ 严禁编造 URL：url 必须是上述工具**在本次对话中原样返回**的完整地址（fc://document/ 后跟系统生成的随机 key）。**禁止**用标题、日期、文件名自行拼凑 fc:// 链接（如 fc://document/2026月饼销量盘点 是非法的），编造的地址无法解析、附件会发送失败。',
+    ),
+  attachmentIds: z
+    .array(z.string())
+    .optional()
+    .describe(
+      '资产 ID 列表（推荐）。上一轮已生成的资产会在系统提示中带上编号（如 img_ab12cd、chart_3f4g5h、doc_9x8y7z）。'
+        + '发送已有资产时请把编号填入此字段，由服务端按会话归属解析，避免编造或跨会话串用 URL。'
+        + '与 attachments 二选一或同时使用；不存在的 ID 会被系统拒绝。',
     ),
 });
 
@@ -1388,6 +1400,15 @@ export async function dispatchNotification(
  *   与"模型自愈补发重复邮件"两类生产问题（2026-11-19 案例）。
  * 工作流等无收集器场景：保持旧行为立即发送（兼容，收集器缺失即直发）。
  */
+/** 为解析出的资产生成合法文件名（扩展名决定 MIME 类型） */
+function fileNameForArtifact(artifact: SessionArtifact): string {
+  const title = artifact.title?.trim();
+  if (artifact.kind === 'document' && title) return title;
+  const extMatch = artifact.url.match(/\.([a-z0-9]{2,5})(?:[?#]|$)/i);
+  const ext = extMatch ? `.${extMatch[1]}` : '.png';
+  return `${artifact.kind}-${artifact.id}${ext}`;
+}
+
 export async function executeSendNotification(
   rawParams: unknown,
   context?: ToolContext,
@@ -1416,6 +1437,48 @@ export async function executeSendNotification(
     };
   }
   const params = parsed.data;
+
+  // ==================== 资产 ID 解析（P2 资产注册表） ====================
+  // 模型引用上一轮资产时只需给 ID，服务端按会话归属解析，避免编造 URL / 跨会话串资产。
+  if (params.attachmentIds && params.attachmentIds.length > 0) {
+    const { found, missing } = await resolveArtifactIds(
+      context?.sessionId,
+      params.attachmentIds,
+    );
+    if (missing.length > 0) {
+      logger.warn('send_notification：资产 ID 无法解析，拒绝发送', {
+        module: 'Tool:SendNotification',
+        sessionId: context?.sessionId,
+        missing,
+      });
+      return {
+        success: false,
+        channel: params.channel,
+        delivered: 0,
+        errors: [
+          `以下资产 ID 不存在或不属于当前会话：${missing.join(', ')}。请只使用系统提示中列出的资产编号，或改用工具本轮返回的真实 URL。`,
+        ],
+        suggestion: {
+          action: 'fix_params',
+          reason: 'attachmentIds 无法解析为当前会话的资产',
+          hint:
+            '不要编造资产编号；如果资产是上一轮生成的，请使用系统提示中的编号（img_/chart_/mm_/doc_ 开头）。',
+        },
+      };
+    }
+    const resolved = found.map((artifact) => ({
+      filename: fileNameForArtifact(artifact),
+      url: artifact.url,
+    }));
+    const merged = [...(params.attachments ?? []), ...resolved];
+    const seen = new Set<string>();
+    params.attachments = merged.filter((item) => {
+      const key = item.url || item.filename;
+      if (seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    });
+  }
 
   // 收件人归一化：清洗引号/尖括号/零宽字符（退信案例见 normalizeRecipient 注释），三通道统一生效
   if (params.recipients && params.recipients.length > 0) {

@@ -47,13 +47,22 @@ const consoleFormat = winston.format.combine(
 );
 
 // Winston 模块配置（供 AppModule 注册使用）
+// MCP stdio 模式（JERRY_MCP_STDIO=1，由 src/mcp-server.ts 设置）：
+// stdout 是 JSON-RPC 协议通道，任何 Console 输出都会污染协议帧，
+// 故整个 Console transport 不创建（含模块加载阶段的旁路日志，detach 来不及拦截）
+const isMcpStdio = process.env.JERRY_MCP_STDIO === '1';
+
 export const winstonConfig = {
   transports: [
-    // Console 输出：开发环境友好，带颜色
-    new winston.transports.Console({
-      format: consoleFormat,
-      level: config.logLevel, // 通过 config 统一管理
-    }),
+    // Console 输出：开发环境友好，带颜色（MCP stdio 模式下禁用）
+    ...(isMcpStdio
+      ? []
+      : [
+          new winston.transports.Console({
+            format: consoleFormat,
+            level: config.logLevel, // 通过 config 统一管理
+          }),
+        ]),
 
     // 所有日志写入 combined.log
     new winston.transports.File({
@@ -126,6 +135,22 @@ export const logger = {
   debug: (message: string, meta?: Record<string, any>) =>
     standaloneLogger.debug(message, meta),
 };
+
+/**
+ * 移除 Console transport，让日志只走 File + Loki。
+ *
+ * MCP stdio 主入口已改用 JERRY_MCP_STDIO=1 门控（见 winstonConfig），
+ * 从模块加载源头禁用 Console transport——本函数保留给其他需要静默
+ * stdout 的 CLI 场景做兜底（如被子进程管道消费输出的脚本）。
+ */
+export function detachConsoleTransport(): void {
+  const consoleTransports = standaloneLogger.transports.filter(
+    (t) => t instanceof winston.transports.Console,
+  );
+  for (const t of consoleTransports) {
+    standaloneLogger.remove(t);
+  }
+}
 
 /**
  * 优雅关闭独立日志器的所有 transports（flush 文件缓冲、关闭 File/Loki transport 句柄）

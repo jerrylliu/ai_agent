@@ -212,6 +212,92 @@ describe('executeDeliveryPlan', () => {
       expect.objectContaining({ attachments: undefined }),
     );
   });
+
+  it('同轮生成文档 + 邮件且计划无附件 → 自动附带本轮文档', async () => {
+    mockedSend.mockResolvedValue({
+      success: true,
+      channel: 'email',
+      delivered: 1,
+    });
+    // 专用 Workspace：文档引用可解析为真实下载地址
+    const calls: string[] = [];
+    const ws: DeliveryWorkspace = {
+      resolveAsset: (ref: string) => {
+        calls.push(ref);
+        if (ref.startsWith('fc://document/')) {
+          return {
+            url: `https://cdn.example.com/${ref.slice('fc://document/'.length)}.pdf`,
+          };
+        }
+        return null;
+      },
+    };
+    const receipt = await executeDeliveryPlan(
+      makePlan({ attachments: undefined }),
+      ws,
+      {
+        turnDocuments: [
+          {
+            url: 'fc://document/doc1',
+            filename: '12月科技新闻.pdf',
+          },
+        ],
+      },
+    );
+
+    expect(receipt.success).toBe(true);
+    // 自动附件同样要走 Workspace 存在性校验
+    expect(calls).toContain('fc://document/doc1');
+    expect(mockedSend).toHaveBeenCalledWith(
+      expect.objectContaining({
+        attachments: [
+          {
+            filename: '12月科技新闻.pdf',
+            url: 'https://cdn.example.com/doc1.pdf',
+            cid: undefined,
+          },
+        ],
+      }),
+    );
+  });
+
+  it('计划已有附件时不自动附带（不覆盖模型的选择）', async () => {
+    mockedSend.mockResolvedValue({
+      success: true,
+      channel: 'email',
+      delivered: 1,
+    });
+    await executeDeliveryPlan(
+      makePlan({
+        attachments: [{ filename: 'chart.png', url: 'https://x/chart.png' }],
+      }),
+      makeWorkspace(),
+      {
+        turnDocuments: [{ url: 'fc://document/doc1', filename: 'a.pdf' }],
+      },
+    );
+
+    expect(mockedSend.mock.calls[0][0].attachments).toEqual([
+      { filename: 'chart.png', url: 'https://x/chart.png', cid: undefined },
+    ]);
+  });
+
+  it('Webhook 通道不自动附带文档（仅邮件/飞书支持附件）', async () => {
+    mockedSend.mockResolvedValue({
+      success: true,
+      channel: 'webhook',
+      delivered: 1,
+    });
+    await executeDeliveryPlan(
+      makePlan({ channel: 'webhook', webhookUrl: 'https://hook.example.com' }),
+      makeWorkspace(),
+      {
+        turnDocuments: [{ url: 'fc://document/doc1', filename: 'a.pdf' }],
+      },
+    );
+
+    expect(mockedSend.mock.calls[0][0].attachments).toBeUndefined();
+  });
 });
 
 describe('executeDeliveryPlans', () => {
