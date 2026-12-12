@@ -15,7 +15,8 @@
         "title": "以太忆核",
         "width": 985,
         "height": 641,
-        "hiddenTitle": true
+        "hiddenTitle": true,
+        "dragDropEnabled": false
       }
     ],
     "security": {

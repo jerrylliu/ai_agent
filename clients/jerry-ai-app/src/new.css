@@ -390,6 +390,28 @@ button.decorum-tb-btn {
   text-shadow: none;
 }
 
+/* ---------- 移动端代码块换行：字符型表格防溢出 ----------
+   代码块 white-space:pre 不换行，长行（尤其模型输出的字符画表格 ┌─┬─┐）
+   在手机窄气泡上被横向裁切；虽然包裹层可滑动，但移动端是 overlay 滚动条、
+   无视觉提示，用户感知为「文字超出屏幕」。移动端改为 pre-wrap 强制换行：
+   内容完整可见；字符画的列对齐换行后无法保持，但相比被裁掉不可读是更优解。
+   桌面端不受影响（真实代码保持横向滚动 + 完整缩进语义）。
+   覆盖三条渲染路径：
+   1) .cyberpunk-ai-msg pre —— 无语言标记的 ``` 围栏 / 缩进代码块
+      （react-markdown 包裹的裸 pre，浏览器默认 pre 不换行，最易溢出）
+   2) .cyberpunk-codeblock div/code —— 带语言标记的围栏（SyntaxHighlighter，
+      内联 white-space:pre，需 !important 压过）
+   3) 行内 code 已有 break-all 可换行，此处不重复处理 */
+@media (max-width: 47.99rem) {
+  .cyberpunk-ai-msg pre,
+  .cyberpunk-ai-msg pre code,
+  .cyberpunk-codeblock div,
+  .cyberpunk-codeblock code {
+    white-space: pre-wrap !important;
+    overflow-wrap: anywhere;
+  }
+}
+
 /* ---------- cyberpunk-user-msg：用户消息卡片发光效果 ---------- */
 /* 白色底色 + #5FF6FF 发光边框 + #5FF6FF 微发光文字 */
 /* .cyberpunk .cyberpunk-user-msg {
