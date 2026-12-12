@@ -4,6 +4,15 @@ import { Avatar, AvatarFallback, AvatarImage } from "../ui/avatar";
 import ChatBubble from "./ChatBubble";
 import type { Message } from "../../types/session";
 import type { WorkflowProgress } from "../../hooks/useChat";
+import type {
+  AgentNodeEvent,
+  AgentStatusEvent,
+  OrchestrationPlanEvent,
+} from "../../lib/sse-parser";
+import type { OrchestrationStreamStatus } from "../../lib/orchestration-graph";
+// P4 优化：编排 DAG 依赖 @xyflow/react（体积较大），改为按需加载，
+// 未触发多轮编排的普通聊天不下载该 chunk。
+const OrchestrationGraph = React.lazy(() => import("./OrchestrationGraph"));
 import { DEFAULT_AI_AVATAR_URL } from "../../lib/constants";
 
 interface MessageListProps {
@@ -11,6 +20,20 @@ interface MessageListProps {
   isTyping: boolean;
   toolStatuses: { status: string; label: string }[];
   workflowStatus: WorkflowProgress | null;
+  /** Agent 编排进度：分派状态（agent_status 事件） */
+  agentStatus: AgentStatusEvent | null;
+  /** Agent 编排进度：已到达的节点序列（agent_node 事件） */
+  agentNodes: AgentNodeEvent[];
+  /** 多轮编排原始节点事件（含多轮重复 stepId，供 DAG 还原轮次） */
+  agentNodeEvents?: AgentNodeEvent[];
+  /** 多轮编排计划（orchestration_plan 事件）；存在时用 DAG 替换文本进度面板 */
+  orchestrationPlan?: OrchestrationPlanEvent | null;
+  /** 刷新/切换会话恢复的运行状态（快照 status），非流式时用于渲染失败节点 */
+  orchestrationStatusOverride?: OrchestrationStreamStatus | null;
+  /** 审查 P1-#3：流空闲超时（60s 无任何 SSE 事件含心跳）提示态 */
+  streamStalled: boolean;
+  /** 流是否以异常结束（非用户取消）：用于把未完成的编排节点标红，避免误显示为 done */
+  streamFailed?: boolean;
   messagesEndRef: React.RefObject<HTMLDivElement | null>;
   currentSessionId: string | null;
   feedbackState: Record<string, "positive" | "negative" | null>;
@@ -20,6 +43,8 @@ interface MessageListProps {
   onUpdateMessage: (id: string, content: string) => Promise<void>;
   onDeleteMessage: (id: string) => void;
   onAlert: (message: string) => void;
+  /** 重试上一轮（错误态助手消息上的按钮）：重放会话作业快照，不重复副作用 */
+  onRetry?: () => void;
   isSessionSwitchRef: React.MutableRefObject<boolean>;
   isAtBottomRef: React.MutableRefObject<boolean>;
 }
@@ -29,6 +54,13 @@ const MessageList: React.FC<MessageListProps> = ({
   isTyping,
   toolStatuses,
   workflowStatus,
+  agentStatus,
+  agentNodes,
+  agentNodeEvents = [],
+  orchestrationPlan,
+  orchestrationStatusOverride,
+  streamStalled,
+  streamFailed = false,
   messagesEndRef,
   currentSessionId,
   feedbackState,
@@ -38,6 +70,7 @@ const MessageList: React.FC<MessageListProps> = ({
   onUpdateMessage,
   onDeleteMessage,
   onAlert,
+  onRetry,
   isSessionSwitchRef,
   isAtBottomRef,
 }) => {
@@ -128,8 +161,29 @@ const MessageList: React.FC<MessageListProps> = ({
     return () => scrollEl.removeEventListener('scroll', handleScroll);
   }, []);
 
+  // 多轮编排流状态（不新增后端事件，用现有 loading/agentStatus/review_result 派生）：
+  // - Agent fallback 或流异常结束 → failed
+  // - AI 仍在输入且自检结果未落地 → running
+  // - 收到 review_result（草稿态解除）或流正常结束 → done
+  const lastMessage = messages[messages.length - 1];
+  const reviewSettled =
+    lastMessage?.role === 'assistant' &&
+    !!lastMessage.reviewStatus &&
+    lastMessage.reviewStatus !== 'draft';
+  const orchestrationStreamStatus: OrchestrationStreamStatus =
+    agentStatus?.phase === 'fallback' || streamFailed
+      ? 'failed'
+      : isTyping && !reviewSettled
+        ? 'running'
+        : // 非流式场景（刷新/切换会话恢复快照）沿用快照记录的结局，
+          // 避免把失败运行的未执行节点误渲染为"已完成"
+          (orchestrationStatusOverride ?? 'done');
+
   return (
     <div ref={chatListRef} className="flex-1 overflow-y-auto p-6 min-w-0" style={{ overflowX: 'hidden' }}>
+      {/* 内容列限宽：AI 消息改为全宽卡片后，超宽窗口下需限制内容列（约 900px 居中）
+          保证行长可读；移动端/窄窗口列宽 < 900px，w-full 不产生任何影响 */}
+      <div className="mx-auto w-full max-w-[900px]">
       <div
         style={{
           height: virtualizer.getTotalSize(),
@@ -166,6 +220,33 @@ const MessageList: React.FC<MessageListProps> = ({
                 onUpdateMessage={onUpdateMessage}
                 onDeleteMessage={onDeleteMessage}
                 onAlert={onAlert}
+                onRetry={
+                  // 仅在最后一条错误态助手消息上提供重试，避免历史错误反复可点
+                  message.role === 'assistant' &&
+                  message.status === 'error' &&
+                  virtualItem.index === messages.length - 1
+                    ? onRetry
+                    : undefined
+                }
+                orchestrationSlot={
+                  // 多轮编排 DAG 挂在本次回答（最后一条 assistant 消息）气泡内部，
+                  // 跟随消息滚动/落定，而不是悬浮在消息列表末尾；
+                  // 发送新消息时 useChat 会清空 orchestrationPlan，因此不会串到下一轮
+                  !isTyping &&
+                  orchestrationPlan &&
+                  message.role === 'assistant' &&
+                  virtualItem.index === messages.length - 1 ? (
+                    <React.Suspense fallback={null}>
+                      <OrchestrationGraph
+                        plan={orchestrationPlan}
+                        nodeEvents={agentNodeEvents}
+                        streamStatus={orchestrationStreamStatus}
+                        collapsible
+                        defaultCollapsed
+                      />
+                    </React.Suspense>
+                  ) : undefined
+                }
               />
             </div>
           );
@@ -174,12 +255,66 @@ const MessageList: React.FC<MessageListProps> = ({
       {/* AI正在输入动画 */}
       {isTyping && (
         <div className="flex justify-start">
-          <div className="flex max-w-[80%] flex-row space-x-3">
+          <div className="flex max-w-full flex-row space-x-3">
             <Avatar className="h-8 w-8 flex-shrink-0">
               <AvatarImage src={DEFAULT_AI_AVATAR_URL} />
               <AvatarFallback>AI</AvatarFallback>
             </Avatar>
             <div className="bg-card border border-gray-200 dark:border-slate-600 rounded-lg p-3 cyberpunk-ai-msg">
+              {/* 多轮编排：有计划时用 DAG 替换文本进度面板；旧研究 Agent 仍走文本面板 */}
+              {orchestrationPlan ? (
+                <div className="mb-2">
+                  <React.Suspense fallback={null}>
+                    <OrchestrationGraph
+                      plan={orchestrationPlan}
+                      nodeEvents={agentNodeEvents}
+                      streamStatus={orchestrationStreamStatus}
+                    />
+                  </React.Suspense>
+                </div>
+              ) : (
+                (agentStatus || agentNodes.length > 0) && (
+                <div className="mb-2 rounded-md border border-border bg-muted/40 p-2">
+                  <div className="flex items-center gap-1.5 text-xs font-medium">
+                    {agentStatus?.phase === 'fallback' ? (
+                      <span className="text-amber-500">⚠ {agentStatus.agentName} 执行异常，已回落主链路</span>
+                    ) : (
+                      <>
+                        <svg className="animate-spin h-3 w-3 flex-shrink-0" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24">
+                          <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4"></circle>
+                          <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path>
+                        </svg>
+                        <span>
+                          {agentStatus?.agentName
+                            ? agentStatus.phase === 'dispatch'
+                              ? `已分派给 ${agentStatus.agentName}`
+                              : `${agentStatus.agentName} 执行中`
+                            : 'Agent 编排执行中'}
+                        </span>
+                      </>
+                    )}
+                  </div>
+                  <div className="mt-1 flex flex-col space-y-1">
+                    {agentNodes.map((node) => (
+                      <div key={`${node.node}-${node.phase}`} className="flex items-center space-x-2 text-xs text-muted-foreground">
+                        {node.phase === 'start' ? (
+                          <svg className="animate-spin h-3 w-3 flex-shrink-0" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24">
+                            <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4"></circle>
+                            <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path>
+                          </svg>
+                        ) : (
+                          <span className="text-green-500">✓</span>
+                        )}
+                        <span title={node.detail}>
+                          {node.label}
+                          {node.detail ? `（${node.detail}）` : ''}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+                )
+              )}
               {workflowStatus && (
                 <div className="mb-2 rounded-md border border-border bg-muted/40 p-2">
                   <div className="flex items-center gap-1.5 text-xs font-medium">
@@ -214,6 +349,14 @@ const MessageList: React.FC<MessageListProps> = ({
                   </div>
                 </div>
               )}
+              {/* 审查 P1-#3：流空闲超时提示——Agent 长任务期间 60s 无任何 SSE 事件（含心跳）
+                  时告知用户连接疑似中断，而不是面对"永远转圈" */}
+              {streamStalled && (
+                <div className="mb-2 rounded-md border border-amber-500/40 bg-amber-500/10 p-2 text-xs text-amber-600 dark:text-amber-400">
+                  ⚠ 已超过 60 秒未收到服务端任何响应（含心跳），连接可能已中断。
+                  可点击输入框旁的停止按钮后重试。
+                </div>
+              )}
               {toolStatuses.length > 0 && toolStatuses.some(s => s.status !== 'done') ? (
                 <div className="flex flex-col space-y-1 text-sm text-muted-foreground">
                   {toolStatuses.filter(s => s.status !== 'done').map((ts, idx) => (
@@ -239,6 +382,7 @@ const MessageList: React.FC<MessageListProps> = ({
       )}
       {/* 消息列表底部锚点 */}
       <div ref={messagesEndRef} />
+      </div>
     </div>
   );
 };

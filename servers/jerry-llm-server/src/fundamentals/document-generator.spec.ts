@@ -19,7 +19,8 @@ jest.mock('./logger', () => ({
 }));
 
 jest.mock('./config', () => ({
-  config: { document: { pdfFormat: 'A4' } },
+  config: { document: { pdfFormat: 'A4' }, serverBaseUrl: 'http://localhost:3000' },
+  runtimePaths: { uploads: 'test-uploads' },
 }));
 
 // 阻断 puppeteer 真实加载（document-generator 顶层 import 了 getBrowser）
@@ -30,6 +31,12 @@ jest.mock('./tools/multimodal-output', () => ({
 // marked 是 ESM-only 包，jest 默认不转换 node_modules → 必须 mock
 jest.mock('marked', () => ({
   marked: { parse: (s: string) => s },
+}));
+
+// mermaid 渲染需要真实 Chrome：单测里 mock，只验证调用与降级分支
+jest.mock('./mermaid-render', () => ({
+  renderMermaidToPng: jest.fn(),
+  replaceMermaidFencesWithImages: jest.fn(async (md: string) => md),
 }));
 
 // docx 在测试环境也无需真实加载
@@ -102,6 +109,7 @@ jest.mock('./document-parser', () => ({
   sheetTextToXlsx: jest.fn(),
 }));
 
+import path from 'node:path';
 import { PDFDocument } from 'pdf-lib';
 import ExcelJS from 'exceljs';
 import {
@@ -116,14 +124,18 @@ import {
   estimateTableColumnWidths,
   getImageDimensions,
   computeListLevel,
+  resolveSelfFilesUrl,
 } from './document-generator';
 import { getBrowser } from './tools/multimodal-output';
 import { sheetTextToXlsx } from './document-parser';
+import { renderMermaidToPng } from './mermaid-render';
 
 // ==================== 反面测试：极端输入（SSRF / 脏数据 / 误判） ====================
 describe('反面测试：极端输入不崩溃、不越权', () => {
   it('SSRF：私网/环回/元数据地址的图片 URL 必须被拒绝拉取（fetch 不得发起）', async () => {
     // 用真实的 markdownToDocx + 监听全局 fetch：私网 URL 不应产生任何网络请求
+    // 注意：localhost:3000 是自产 /files/ URL（resolveSelfFilesUrl 直读磁盘，
+    // 不发请求）；这里的 6379 等端口不在白名单路径内，仍必须被拦截
     const fetchSpy = jest.spyOn(globalThis, 'fetch');
     const mdWithSsrf = [
       '![cloud-meta](http://169.254.169.254/latest/meta-data/)',
@@ -138,6 +150,41 @@ describe('反面测试：极端输入不崩溃、不越权', () => {
     // 关键断言：一次网络请求都不该发出
     expect(fetchSpy).not.toHaveBeenCalled();
     fetchSpy.mockRestore();
+  });
+
+  describe('resolveSelfFilesUrl：自产 /files/ URL 直读磁盘（PDF 图片预览修复）', () => {
+    it('自产 URL（origin 匹配 + /files/ 平面文件名）→ uploads 目录下的磁盘路径', () => {
+      expect(resolveSelfFilesUrl('http://localhost:3000/files/doc_img_1_vrk046.jpg')).toBe(
+        path.join('test-uploads', 'doc_img_1_vrk046.jpg'),
+      );
+    });
+
+    it('外部 origin → null（走通用 fetch + SSRF 防护路径）', () => {
+      expect(resolveSelfFilesUrl('http://evil.com/files/a.jpg')).toBeNull();
+      expect(resolveSelfFilesUrl('http://localhost:9999/files/a.jpg')).toBeNull();
+    });
+
+    it('非 /files/ 路径 → null', () => {
+      expect(resolveSelfFilesUrl('http://localhost:3000/admin/secret')).toBeNull();
+      expect(resolveSelfFilesUrl('http://localhost:3000/files')).toBeNull();
+    });
+
+    it('路径穿越、子目录与编码穿越 → null（URL 规范化 / 平面匹配 / 字符白名单三保险）', () => {
+      // new URL 会把 /files/../a.jpg 规范化为 /a.jpg（不再是 /files/ 前缀）
+      expect(resolveSelfFilesUrl('http://localhost:3000/files/../config.json')).toBeNull();
+      // %2e%2e 同样被 URL 规范化消化；带 % 的非法文件名被白名单拒绝
+      expect(resolveSelfFilesUrl('http://localhost:3000/files/%2e%2e/a.jpg')).toBeNull();
+      expect(resolveSelfFilesUrl('http://localhost:3000/files/a%20b.jpg')).toBeNull();
+      // 反斜杠被 URL 规范化为 /，形成子路径 /files/sub/a.jpg —— 静态服务
+      // 没有子目录布局，平面匹配必须拒绝（否则 basename 截尾会"猜"出文件）
+      expect(resolveSelfFilesUrl('http://localhost:3000/files/sub\\a.jpg')).toBeNull();
+      expect(resolveSelfFilesUrl('http://localhost:3000/files/sub/a.jpg')).toBeNull();
+    });
+
+    it('非法 URL / 空串 → null 不抛错', () => {
+      expect(resolveSelfFilesUrl('not-a-url')).toBeNull();
+      expect(resolveSelfFilesUrl('')).toBeNull();
+    });
   });
 
   it('表格分隔行含单短横线单元格时被正确识别为分隔行（不产生垃圾数据行）', () => {
@@ -425,6 +472,43 @@ describe('markdownToXlsx', () => {
 });
 
 // ==================== 批次 2：HTML 水印 / 多级列表 / PDF 元数据 ====================
+describe('markdownToDocx mermaid 图表', () => {
+  const mockedRender = renderMermaidToPng as jest.MockedFunction<
+    typeof renderMermaidToPng
+  >;
+
+  beforeEach(() => {
+    mockedRender.mockReset();
+  });
+
+  it('mermaid 围栏交给渲染器并生成图片段落', async () => {
+    mockedRender.mockResolvedValue({
+      png: Buffer.from('fake-png'),
+      width: 300,
+      height: 150,
+    });
+
+    await markdownToDocx('```mermaid\ngraph TB\nA-->B\n```');
+
+    // 围栏内的纯源码（不含 ``` 行）传给渲染器
+    expect(mockedRender).toHaveBeenCalledWith('graph TB\nA-->B');
+  });
+
+  it('渲染失败时降级为源码文本，不抛异常', async () => {
+    mockedRender.mockResolvedValue(null);
+
+    await expect(
+      markdownToDocx('```mermaid\ngraph TB\nA-->B\n```'),
+    ).resolves.toBeDefined();
+    expect(mockedRender).toHaveBeenCalledTimes(1);
+  });
+
+  it('普通代码块不触发图表渲染', async () => {
+    await markdownToDocx('```typescript\nconst a = 1;\n```');
+    expect(mockedRender).not.toHaveBeenCalled();
+  });
+});
+
 describe('markdownToHtml 水印', () => {
   it('传 watermark 时输出斜向水印层（escape 后注入）', () => {
     const html = markdownToHtml('# 正文', { watermark: '机密文件' });

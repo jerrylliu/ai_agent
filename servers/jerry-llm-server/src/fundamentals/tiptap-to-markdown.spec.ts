@@ -131,6 +131,77 @@ describe('tiptapToMarkdown', () => {
     expect(md).toContain('---');
   });
 
+  it('嵌套列表：缩进对齐父项内容列（- 为 2 列，1. 为 3 列）', () => {
+    const md = tiptapToMarkdown({
+      type: 'doc',
+      content: [
+        {
+          type: 'orderedList',
+          content: [
+            {
+              type: 'listItem',
+              content: [
+                p('步骤'),
+                {
+                  type: 'bulletList',
+                  content: [{ type: 'listItem', content: [p('细节')] }],
+                },
+              ],
+            },
+            { type: 'listItem', content: [p('收尾')] },
+          ],
+        },
+      ],
+    });
+    // 有序列表内容列是 3 列：子列表若只缩进 2 空格会被解析成同级列表
+    expect(md).toContain('1. 步骤\n   - 细节');
+    expect(md).toContain('2. 收尾');
+  });
+
+  it('有序列表保留 start 序号（不把 3. 开始的列表改写成 1.）', () => {
+    const md = tiptapToMarkdown({
+      type: 'doc',
+      content: [
+        {
+          type: 'orderedList',
+          attrs: { start: 3 },
+          content: [
+            { type: 'listItem', content: [p('丙')] },
+            { type: 'listItem', content: [p('丁')] },
+          ],
+        },
+      ],
+    });
+    expect(md).toBe('3. 丙\n4. 丁');
+  });
+
+  it('引用块多段落之间输出空引用行（否则会被合并成一个段落）', () => {
+    const md = tiptapToMarkdown({
+      type: 'doc',
+      content: [
+        { type: 'blockquote', content: [p('第一段'), p('第二段')] },
+      ],
+    });
+    expect(md).toBe('> 第一段\n>\n> 第二段');
+  });
+
+  it('hardBreak → 行尾两空格 + 换行（裸 \\n 是软换行，会丢强制换行）', () => {
+    const md = tiptapToMarkdown({
+      type: 'doc',
+      content: [
+        {
+          type: 'paragraph',
+          content: [
+            { type: 'text', text: '第一行' },
+            { type: 'hardBreak' },
+            { type: 'text', text: '第二行' },
+          ],
+        },
+      ],
+    });
+    expect(md).toBe('第一行  \n第二行');
+  });
+
   it('空内容返回 null（调用方回退 contentText）', () => {
     expect(tiptapToMarkdown({ type: 'doc', content: [] })).toBeNull();
     expect(tiptapToMarkdown({ type: 'doc', content: [p('   ')] })).toBeNull();

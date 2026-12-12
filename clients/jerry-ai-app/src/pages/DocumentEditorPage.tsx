@@ -170,6 +170,15 @@ export default function DocumentEditorPage({
 
   /** 主区视图：edit 编辑 | preview 预览（方案三第二步：原模原样查看） */
   const [mainView, setMainView] = useState<'edit' | 'preview'>('edit');
+
+  /**
+   * 原始上传格式（最新非 txt 版本的 fileType，与预览/下载的类型判定同一规则）。
+   * 表头行确认条只对 Excel 来源文档有意义（纠正上传时启发式识别的表头行号，
+   * 写 HeaderRow 指令走 sheet 序列化）；md/docx/pdf 来源的表格是普通文档表格，
+   * 表头纠正是无操作——此前只按"内容含表格"显示，md 长文档（44 张表）会把
+   * 确认条撑出 8 行且下拉全部无效，是 UI 误导。
+   */
+  const [sourceFileType, setSourceFileType] = useState<string | null>(null);
   /**
    * 预览类型与渲染源（业界惯例：预览渲染活内容，编辑后点预览即见新内容）。
    * 类型判定按「最新非 txt 版本」（原始上传格式），不能按最新版本判断——
@@ -177,11 +186,13 @@ export default function DocumentEditorPage({
    * - docx 文档：exportVersion 走 document.contentJson（活内容）重造，编辑保存后即所见；
    * - pdf 文档：双视图——编辑过（存在 txt 快照）默认「编辑后内容」（同 docx 活内容
    *   链路），可切回「原样 PDF」（原始上传字节，不含编辑内容）；未编辑过直接原样 PDF；
+   * - md 文档：网页渲染（与聊天同一 MarkdownRenderer），内容取 exportVersion('md')，
+   *   与"导出 .md"同一份字节；
    * - xlsx 不进入预览态（网格视图即原样）。
    */
   const [previewInfo, setPreviewInfo] = useState<{
-    /** 当前视图：docx = 编辑后内容（活内容重造）；pdf = 原样 PDF */
-    kind: 'docx' | 'pdf';
+    /** 当前视图：md = 网页渲染 markdown；docx = 编辑后内容（活内容重造）；pdf = 原样 PDF */
+    kind: 'docx' | 'pdf' | 'md';
     /** 当前视图渲染所用版本 id */
     versionId: number;
     /** 编辑后内容视图的版本 id（仅 PDF 文档存在，切回时使用） */
@@ -426,6 +437,19 @@ export default function DocumentEditorPage({
             // 仅记录，不阻塞渲染
             console.warn('加载远端内容失败，已回退本地草稿', err);
           }
+
+          // 3. 原始上传格式（表头确认条只在 Excel 来源时显示；失败不阻塞加载）
+          try {
+            const versions = await getDocumentVersions(documentId);
+            if (cancelled) return;
+            const original = versions
+              .slice()
+              .sort((a, b) => b.versionNumber - a.versionNumber)
+              .find((v) => v.fileType !== 'txt');
+            setSourceFileType(original?.fileType ?? null);
+          } catch (err) {
+            console.warn('[DocumentEditorPage] 加载版本列表失败', err);
+          }
         } else {
           // 草稿模式：优先读取跨窗口传递的临时内容（聊天里"在编辑器中打开"）
           const transient = consumeTransientContent();
@@ -462,15 +486,29 @@ export default function DocumentEditorPage({
                   }
                 }
                 foundRemote = true;
+                // 已有文档的来源格式以版本记录为准（transient 提示仅作兜底）
+                try {
+                  const versions = await getDocumentVersions(existingDoc.id);
+                  if (!cancelled) {
+                    const original = versions
+                      .slice()
+                      .sort((a, b) => b.versionNumber - a.versionNumber)
+                      .find((v) => v.fileType !== 'txt');
+                    setSourceFileType(original?.fileType ?? (xlsxHint ? 'xlsx' : null));
+                  }
+                } catch {
+                  if (!cancelled) setSourceFileType(xlsxHint ? 'xlsx' : null);
+                }
               }
             } catch {
               // 查找失败，走 transient 兜底
             }
 
-            // 后端未找到 → 用 transient 的旧快照
+            // 后端未找到 → 用 transient 的旧快照（来源格式由 transient 提示决定）
             if (!foundRemote && !cancelled) {
               const json = transient.contentJson as JSONContent;
               setContent(tryConvertSheetContent(json, xlsxHint) ?? json);
+              setSourceFileType(xlsxHint ? 'xlsx' : null);
               setDoc({
                 id: 0,
                 title: transient.fileName,
@@ -756,8 +794,13 @@ export default function DocumentEditorPage({
         } else if (originalFile.fileType === 'xlsx') {
           setError('Excel 网格视图即为原样内容，无需预览');
           return;
+        } else if (originalFile.fileType === 'md') {
+          // markdown 文档：走网页渲染（与聊天同一渲染器），内容取自服务端
+          // exportVersion('md')——它由 contentJson 反序列化而来，与"导出 .md"
+          // 下载到的是同一份字节，预览/导出天然一致
+          setPreviewInfo({ kind: 'md', versionId: latest.id });
         } else {
-          // docx / txt / md 等：按最新版本文件重造 Blob（编辑保存后即所见）
+          // docx / txt 等：按最新版本文件重造 Blob（编辑保存后即所见）
           setPreviewInfo({ kind: 'docx', versionId: latest.id });
         }
         setMainView('preview');
@@ -813,8 +856,8 @@ export default function DocumentEditorPage({
    *   - xlsx 来源 → Excel（服务端把 sheet 结构化文本还原为工作簿，LookupFill
    *     导出为 INDEX/MATCH 真实公式）；
    *   - pdf 来源 → PDF（服务端从活内容重造，固定模板排版，编辑前后零样式漂移）；
-   *   - 其他（docx/txt/md 来源）→ Word（服务端从活内容 contentJson 重造，
-   *     含静态目录）。
+   *   - md 来源 → .md 原文（服务端从 contentJson 反序列化，与预览同一份字节）；
+   *   - 其他（docx/txt 来源）→ Word（服务端从活内容 contentJson 重造，含静态目录）。
    * 注意不能用"当前内容是否含表格"（hasTable）分流：PDF/Word 文档里解析出的
    * 表格不代表这是 Excel 文档，按内容分流会把 PDF 导成 xlsx。
    * 文件名兜底：title 若带扩展名（老数据）先去掉，避免 xxx.pdf.pdf。
@@ -847,12 +890,16 @@ export default function DocumentEditorPage({
         .slice()
         .sort((a, b) => b.versionNumber - a.versionNumber)
         .find((v) => v.fileType !== 'txt');
-      const format: 'xlsx' | 'docx' | 'pdf' =
+      const format: 'xlsx' | 'docx' | 'pdf' | 'md' =
         original?.fileType === 'xlsx'
           ? 'xlsx'
           : original?.fileType === 'pdf'
             ? 'pdf'
-            : 'docx';
+            : original?.fileType === 'md'
+              ? // md 来源：导出 .md 原文（服务端从 contentJson 反序列化，
+                // 与预览渲染的是同一份 markdown 文本）
+                'md'
+              : 'docx';
       const blob = await exportVersion(
         currentDocId,
         latestVersion.id,
@@ -1123,9 +1170,12 @@ export default function DocumentEditorPage({
         </div>
       )}
 
-      {/* 表头行确认条：显示自动识别的表头行号，一键纠正（改 doc 的 tableHeader 标记，
-          保存时序列化自动写出 HeaderRow 指令）；关闭后本次会话不再打扰 */}
-      {!loading && <SheetHeaderBar content={content} onChange={handleChange} />}
+      {/* 表头行确认条：只对 Excel 来源文档显示（HeaderRow 纠错仅作用于 sheet
+          序列化，md/docx/pdf 的普通表格纠正无效，见 sourceFileType 注释）；
+          表格多时默认折叠为一行摘要，点开再纠正 */}
+      {!loading && sourceFileType === 'xlsx' && (
+        <SheetHeaderBar content={content} onChange={handleChange} />
+      )}
 
       {/* 选中文字浮动工具栏（润色/翻译/改写）— 浮动定位，不受面板布局影响 */}
       {!loading && <SelectionToolbar editor={editorInstance} />}

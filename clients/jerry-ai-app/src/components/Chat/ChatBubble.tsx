@@ -1,12 +1,12 @@
-import React, { useState, useCallback, useEffect } from "react";
+import React, { useState, useCallback, useEffect, useMemo } from "react";
 import { Button } from "../ui/button";
 import { Database, ThumbsUp, ThumbsDown, Pencil, FileText, Download, FileCode, FileType, ExternalLink, Loader2, CheckCheck, RefreshCw, AlertTriangle, FileX } from "lucide-react";
-import MarkdownRenderer from "./MarkdownRenderer";
+import MarkdownRenderer from "@/components/Markdown/MarkdownRenderer";
 import { FileCard } from "./FileCard";
 import { DiskActionCard } from "./DiskActionCard";
 import { PopupMenu, type PopupMenuItem } from "../ui/popup-menu";
 import { formatTime, sanitizeMessageContent } from "../../lib/utils";
-import type { Message, MessageAttachment, DocumentFailure, MessageDocumentCard, WorkflowProgress, CitationItem } from "../../types/session";
+import type { Message, MessageAttachment, DocumentFailure, MessageDocumentCard, WorkflowProgress, CitationItem, DeliveryReceipt } from "../../types/session";
 import { submitFeedback, getDocumentVersions, exportVersion, getDocumentByTitle } from "../../lib/api";
 import { openEditorWithContent, openEditorWindow, isMobileViewport } from "../../lib/window";
 
@@ -20,6 +20,33 @@ import { openEditorWithContent, openEditorWindow, isMobileViewport } from "../..
  * 会使阶梯退化为单档、失去容错空间。
  */
 const CITATION_ANCHOR_CHARS = 120;
+
+/**
+ * 聊天态 markdown 前处理（渲染前对 message.content 的唯一改写点）：
+ *   1. sanitizeMessageContent —— 移除 think 块 / 残留 DSML 工具调用控制标签
+ *      （模型泄漏的控制标记不应展示给用户，lib/utils）；
+ *   2. 引用标注替换 —— （【文档 X】）→ [X](#cite-X) 占位链接，由
+ *      MarkdownRenderer 的 components.a 拦截渲染为角标 chip（渲染约定见
+ *      MarkdownRenderer 顶部注释）。
+ *
+ * 之所以放在聊天侧而不是渲染器里：文档预览走同一个渲染器，但文档正文
+ * 合法包含 DSML 字面量与【文档 X】字样，过滤/替换会篡改文档内容
+ * （2026-12-12 预览截断事故根因）。渲染器保持纯渲染，聊天特有语义
+ * 由聊天调用方自己负责。
+ *
+ * 引用替换跳过代码围栏（``` 分节，奇数索引为围栏块，含流式未闭合的围栏）。
+ */
+const CITATION_TEXT_RE = /（?【文档\s*(\d+)】）?/g;
+
+function prepareChatMarkdown(content: string): string {
+  const sanitized = sanitizeMessageContent(content);
+  const parts = sanitized.split(/(```[\s\S]*?(?:```|$))/g);
+  return parts
+    .map((part, i) =>
+      i % 2 === 1 ? part : part.replace(CITATION_TEXT_RE, '[$1](#cite-$1)'),
+    )
+    .join('');
+}
 
 /**
  * 打开编辑器并定位到该条引用对应的原文片段（点击与键盘两个入口共用，保证行为一致）
@@ -531,6 +558,10 @@ interface ChatBubbleProps {
   onUpdateMessage: (id: string, content: string) => Promise<void>;
   onDeleteMessage: (id: string) => void;
   onAlert: (message: string) => void;
+  /** 重试上一轮（仅在错误态助手消息上提供）：由 useChat.retryLastTurn 重放会话作业快照 */
+  onRetry?: () => void;
+  /** 多轮编排 DAG 插槽：由 MessageList 注入，渲染在正文下方（与参考来源/文件卡片同级） */
+  orchestrationSlot?: React.ReactNode;
 }
 
 const ChatBubble: React.FC<ChatBubbleProps> = ({
@@ -544,9 +575,18 @@ const ChatBubble: React.FC<ChatBubbleProps> = ({
   onUpdateMessage,
   onDeleteMessage,
   onAlert,
+  onRetry,
+  orchestrationSlot,
 }) => {
   // 局部管理 attachments 的变更（删除/收藏），不需要冒泡到 useChat
   const [localAttachments, setLocalAttachments] = useState<MessageAttachment[] | undefined>(message.attachments);
+
+  // 聊天态 markdown 前处理（卫生过滤 + 引用标注），见 prepareChatMarkdown 注释；
+  // memo 化：流式渲染高频重渲染时不重复执行正则
+  const displayContent = useMemo(
+    () => prepareChatMarkdown(message.content),
+    [message.content],
+  );
 
   // 当 SSE 流式推送 file_card 事件后，useChat 更新 message.attachments，
   // 但 ChatBubble 是同一实例（key 不变），需主动同步新 key 到 localAttachments
@@ -579,7 +619,7 @@ const ChatBubble: React.FC<ChatBubbleProps> = ({
   return (
     <div
       className={`flex ${message.role === "user" ? "flex-row-reverse" : "flex-row"} gap-3`}
-      style={{ maxWidth: '80%', minWidth: 0 }}
+      style={{ maxWidth: message.role === "user" ? '80%' : '100%', minWidth: 0 }}
     >
       {/* 消息内容区域：气泡 + 元信息 */}
       <div className="flex flex-col min-w-0" style={{ maxWidth: '100%' }}>
@@ -612,7 +652,9 @@ const ChatBubble: React.FC<ChatBubbleProps> = ({
                     校验中
                   </div>
                 )}
-                <MarkdownRenderer citations={message.citations}>{message.content}</MarkdownRenderer>
+                <MarkdownRenderer citations={message.citations}>{displayContent}</MarkdownRenderer>
+                {/* 多轮编排 DAG：本次回答的执行过程回看，随正文同气泡展示（流式期间在打字气泡中实时展示） */}
+                {orchestrationSlot && <div className="mt-2">{orchestrationSlot}</div>}
                 {/* 参考来源卡片（RAG 引用定位，与正文角标 [X] 编号对应） */}
                 {message.citations && message.citations.length > 0 && (
                   <CitationSources citations={message.citations} />
@@ -655,6 +697,37 @@ const ChatBubble: React.FC<ChatBubbleProps> = ({
                     ))}
                   </div>
                 )}
+                {/* 交付回执（delivery_receipt SSE 事件归集）：状态独立于回答正文 */}
+                {message.deliveryReceipts && message.deliveryReceipts.length > 0 && (
+                  <div className="mt-2 space-y-2">
+                    {message.deliveryReceipts.map((receipt, receiptIdx) => (
+                      <DeliveryReceiptCard
+                        key={`${receipt.dedupeKey}-${receiptIdx}`}
+                        receipt={receipt}
+                      />
+                    ))}
+                  </div>
+                )}
+                {/* 错误态：提供重试入口（服务端按会话作业快照重放，不把"重试"当内容） */}
+                {message.status === "error" && onRetry && (
+                  <div className="mt-2 flex items-center gap-2">
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      className="h-7 text-xs gap-1"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onRetry();
+                      }}
+                    >
+                      <RefreshCw className="h-3 w-3" />
+                      重试
+                    </Button>
+                    <span className="text-xs text-muted-foreground">
+                      不会重复发送邮件/通知
+                    </span>
+                  </div>
+                )}
               </div>
             ) : (
               /* 用户消息：支持图片预览 + Markdown渲染 */
@@ -673,9 +746,9 @@ const ChatBubble: React.FC<ChatBubbleProps> = ({
                     ))}
                   </div>
                 )}
-                <MarkdownRenderer>{message.content}</MarkdownRenderer>
-                {/* 文档卡片：用户上传文档发送时附加（套用 FileCard 视觉结构） */}
-                {message.documentCards && message.documentCards.length > 0 && (
+                {/* 用户消息同走前处理（与旧渲染器行为一致）；displayContent 已 memo 化 */}
+                <MarkdownRenderer>{displayContent}</MarkdownRenderer>
+                {/* 文档卡片：用户上传文档发送时附加（套用 FileCard 视觉结构） */}                {message.documentCards && message.documentCards.length > 0 && (
                   <div className="mt-2 space-y-2">
                     {message.documentCards.map((card) => (
                       <UserDocumentCard key={card.id} card={card} />
@@ -892,5 +965,56 @@ const ChatBubble: React.FC<ChatBubbleProps> = ({
     </div>
   );
 };
+
+/**
+ * 交付回执卡片（delivery_receipt SSE 事件）
+ *
+ * 与回答正文解耦：即使输出自检重写了正文，回执状态仍然可见，
+ * 用户不会出现"邮件已发但回答里只字未提"的感知断层。
+ */
+function DeliveryReceiptCard({ receipt }: { receipt: DeliveryReceipt }) {
+  const ok = receipt.success;
+  return (
+    <div
+      className={`my-2 rounded-xl border px-4 py-3 shadow-sm ${
+        ok
+          ? "border-emerald-200 dark:border-emerald-900/50 bg-emerald-50/60 dark:bg-emerald-950/30"
+          : "border-amber-200 dark:border-amber-900/50 bg-amber-50/60 dark:bg-amber-950/30"
+      }`}
+    >
+      <div className="flex items-start gap-2">
+        {ok ? (
+          <CheckCheck
+            className="h-4 w-4 mt-0.5 shrink-0 text-emerald-600 dark:text-emerald-400"
+            aria-hidden="true"
+          />
+        ) : (
+          <AlertTriangle
+            className="h-4 w-4 mt-0.5 shrink-0 text-amber-600 dark:text-amber-400"
+            aria-hidden="true"
+          />
+        )}
+        <div className="min-w-0">
+          <div className="text-sm font-medium text-card-foreground">
+            {ok ? `已交付到 ${receipt.channel}` : `交付未完成（${receipt.channel}）`}
+          </div>
+          <div className="mt-0.5 text-xs text-muted-foreground break-words">
+            {ok
+              ? `送达 ${receipt.delivered} 个接收人${
+                  receipt.refIds?.length ? ` · 回执 ${receipt.refIds.join(' / ')}` : ''
+                }${receipt.idempotentHit ? ' · 幂等命中，未重复发送' : ''}`
+              : (receipt.errors && receipt.errors.length > 0
+                  ? receipt.errors
+                  : ['未知原因']
+                ).join('；')}
+          </div>
+          <div className="mt-1 text-[10px] text-muted-foreground/70">
+            {new Date(receipt.sentAt).toLocaleString('zh-CN')}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
 
 export default ChatBubble;

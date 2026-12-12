@@ -146,19 +146,171 @@ describe('markdownToTiptapJson', () => {
     expect(d.content[0].content[0].text).toContain('# 不是标题');
   });
 
-  it('引用块归并连续 > 行；段落连续行按软换行（空格）合并为单段', () => {
-    const md = '> 引用一\n> 引用二\n\n第一行\n第二行';
+  it('引用块：连续 > 行合并为同一段落（软换行），空 > 行才是段落分隔', () => {
+    const md = '> 引用一\n> 引用二\n>\n> 引用三\n\n第一行\n第二行';
     const d = doc(markdownToTiptapJson(md));
     expect(types(d)).toEqual(['blockquote', 'paragraph']);
+    // 连续两行是同一段落（CommonMark 软换行），空引用行才分段
     expect(d.content[0].content).toHaveLength(2);
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    expect(d.content[0].content[0].content[0].text).toBe('引用一 引用二');
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    expect(d.content[0].content[1].content[0].text).toBe('引用三');
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     expect(d.content[1].content[0].text).toBe('第一行 第二行'); // CommonMark 软换行
   });
 
-  it('顶层节点上限 500（防恶意大文档，与旧实现一致）', () => {
+  it('松散列表：空行不终止列表，编号不被重置（实测 <ol> 9→17 回归）', () => {
+    const md = ['1. 甲', '', '2. 乙', '   - 乙一', '', '3. 丙'].join('\n');
+    const d = doc(markdownToTiptapJson(md));
+    expect(types(d)).toEqual(['orderedList']);
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    expect(d.content[0].content).toHaveLength(3);
+    // 乙 的嵌套子列表挂在 listItem 内，而不是被提到顶层
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const yi = d.content[0].content[1];
+    expect(yi.content[1].type).toBe('bulletList');
+  });
+
+  it('有序列表起始序号保留为 start（从 3. 开始的列表不被重置为 1）', () => {
+    const d = doc(markdownToTiptapJson('3. 丙\n4. 丁'));
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    expect(d.content[0].type).toBe('orderedList');
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    expect(d.content[0].attrs).toEqual({ start: 3 });
+  });
+
+  it('行尾两个空格 → hardBreak 节点（强制换行不丢失）', () => {
+    const d = doc(markdownToTiptapJson('第一行  \n第二行'));
+    expect(types(d)).toEqual(['paragraph']);
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    expect(d.content[0].content.map((n: any) => n.type ?? 'text')).toEqual([
+      'text',
+      'hardBreak',
+      'text',
+    ]);
+  });
+
+  it('setext 标题（=== / --- 下划线）识别为 heading；独立 --- 为分隔线', () => {
+    const d = doc(markdownToTiptapJson('一级\n===\n\n二级\n---\n\n---'));
+    expect(types(d)).toEqual(['heading', 'heading', 'horizontalRule']);
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    expect(d.content.slice(0, 2).map((n: any) => n.attrs.level)).toEqual([1, 2]);
+  });
+
+  it('缩进代码块（4 空格起行）→ codeBlock；列表项缩进续行不误判为代码', () => {
+    const d = doc(markdownToTiptapJson('段落\n\n    代码一\n    代码二\n\n- 项目\n    续行说明'));
+    expect(types(d)).toEqual([
+      'paragraph',
+      'codeBlock',
+      'bulletList',
+      'paragraph',
+    ]);
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    expect(d.content[1].content[0].text).toBe('代码一\n代码二');
+    // 列表项的 4 空格续行不能被吞成代码块（否则编辑器里会凭空多出代码块）；
+    // 当前实现把它作为紧随列表的独立段落保留，内容不丢
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    expect(d.content[3].content[0].text).toBe('续行说明');
+  });
+
+  it('长文档（600 块）不再被截断（审查修正：500 上限静默丢内容事故回归）', () => {
     const md = Array.from({ length: 600 }, (_, i) => `段落${i}`).join('\n\n');
     const d = doc(markdownToTiptapJson(md));
-    expect(d.content).toHaveLength(500);
+    expect(d.content).toHaveLength(600);
+  });
+
+  it('触发上限截断时应回调 onTruncated 上报丢弃块数（截断可观测）', () => {
+    // 用 20500 个段落构造超过 20000 上限的文档（生成与解析均在毫秒级）
+    const md = Array.from({ length: 20500 }, (_, i) => `段落${i}`).join('\n\n');
+    let reported = -1;
+    const d = doc(markdownToTiptapJson(md, (dropped) => (reported = dropped)));
+    expect(d.content).toHaveLength(20000);
+    expect(reported).toBe(500);
+  });
+
+  it('未截断时不回调 onTruncated', () => {
+    let called = false;
+    markdownToTiptapJson('只有一个段落', () => {
+      called = true;
+    });
+    expect(called).toBe(false);
+  });
+
+  it('单行 HTML 表格不再吞掉后续正文（#102 事故回归：起始行自带 </table>）', () => {
+    // MinerU 单行表格形态：L39 = <table>整表</table>，其后还有正文与第二张表
+    const table1 = '<table><tr><td>编排层</td><td>意图识别</td></tr></table>';
+    const table2 = '<table><tr><td>检查项</td><td>通过标准</td></tr></table>';
+    const md = [
+      '## 2.1 五层架构',
+      table1,
+      '## 第三章 知识库',
+      '检索增强正文内容。',
+      '## 附录 关键检查清单',
+      table2,
+      '免责说明：本文仅供参考。',
+    ].join('\n');
+    const d = doc(markdownToTiptapJson(md));
+    // 修复前：收集循环从 table1 后一路吞到 table2 的 </table>，中间正文全丢
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const text = (d.content as any[])
+      .map(function walk(n: any): string {
+        if (typeof n.text === 'string') return n.text;
+        if (Array.isArray(n.content)) return n.content.map(walk).join('');
+        return '';
+      })
+      .join('\n');
+    expect(text).toContain('第三章 知识库');
+    expect(text).toContain('检索增强正文内容');
+    expect(text).toContain('附录 关键检查清单');
+    expect(text).toContain('免责说明');
+    // 两张表都应产出 table 节点
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const tableCount = (d.content as any[]).filter((n) => n.type === 'table').length;
+    expect(tableCount).toBe(2);
+  });
+
+  it('多行 HTML 表格（起始行不含闭合标签）收集行为不变', () => {
+    const md = [
+      '<table>',
+      '<tr><td>A</td><td>B</td></tr>',
+      '</table>',
+      '表格之后的段落。',
+    ].join('\n');
+    const d = doc(markdownToTiptapJson(md));
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    expect(d.content[0].type).toBe('table');
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    expect(d.content[1].type).toBe('paragraph');
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    expect(d.content[1].content[0].text).toContain('表格之后的段落');
+  });
+
+  it('行中起始/闭合后带文字的表格：前后文字保留为段落（根修复回归）', () => {
+    // 字符级抽取应把同行前后文字隔开成独立段落，表格精确取一对标签之间
+    const md = '前置说明文字<table><tr><td>A1</td><td>B1</td></tr></table>后缀说明文字';
+    const d = doc(markdownToTiptapJson(md));
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    expect((d.content as any[]).some((n) => n.type === 'table')).toBe(true);
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const text = (d.content as any[])
+      .map(function walk(n: any): string {
+        if (typeof n.text === 'string') return n.text;
+        if (Array.isArray(n.content)) return n.content.map(walk).join('');
+        return '';
+      })
+      .join('\n');
+    expect(text).toContain('前置说明文字');
+    expect(text).toContain('后缀说明文字');
+  });
+
+  it('代码围栏内的 <table> 是示例代码，不抽取为表格节点', () => {
+    const md = ['```text', '<table><tr><td>示例代码</td></tr></table>', '```'].join('\n');
+    const d = doc(markdownToTiptapJson(md));
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    expect((d.content as any[]).some((n) => n.type === 'table')).toBe(false);
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    expect((d.content as any[]).some((n) => n.type === 'codeBlock')).toBe(true);
   });
 
   it('xlsx sheet 文本不是 markdown：整体按普通段落保留（不误伤）', () => {
