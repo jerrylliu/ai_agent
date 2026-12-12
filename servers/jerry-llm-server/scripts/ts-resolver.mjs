@@ -8,7 +8,8 @@
  */
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { existsSync } from 'node:fs';
-import { dirname, resolve as pathResolve } from 'node:path';
+import { dirname, resolve as pathResolve, sep as pathSep } from 'node:path';
+import ts from 'typescript';
 
 export async function resolve(specifier, context, nextResolve) {
   // CJS 互操作垫片：node-sql-parser 的命名导出无法被 cjs-module-lexer 静态检测，
@@ -74,6 +75,32 @@ export async function load(url, context, nextLoad) {
       `const require = __createRequire(import.meta.url);\n` +
       `const __filename = ${JSON.stringify(filePath)};\n` +
       `const __dirname = ${JSON.stringify(fileDir)};\n`;
+
+    // .ts 统一走 TypeScript 转译：Node --experimental-transform-types 不支持
+    // 装饰器（tsconfig 是 experimentalDecorators legacy 语义），实体链脚本
+    // （bench → prompt → doc-qa/kb-ops collector → entities）会在 import 期
+    // 崩 `@Entity(...)` SyntaxError。transpileModule 与 tsc 构建同语义，且
+    // tsconfig 已开 isolatedModules（无 const enum 等 isolated 不兼容构造），安全。
+    // 实体文件必须关掉 emitDecoratorMetadata：design:type 元数据会在类字段处立即
+    // 求值（typeof Document），ESM 循环依赖（document-version ↔ document）下
+    // 报 "Cannot access 'Document' before initialization"——tsc 的 CJS 产物靠
+    // require 缓存惰性绕开，ESM 直跑必炸。TypeORM 关系用惰性 () => Entity 声明，
+    // 不读 design:type；脚本链路无 Nest DI 容器，元数据无消费方，关闭零影响。
+    const isEntityFile = filePath.includes(`${pathSep}entities${pathSep}`);
+    const transpiled = ts.transpileModule(source, {
+      compilerOptions: {
+        target: ts.ScriptTarget.ES2023,
+        module: ts.ModuleKind.ESNext,
+        experimentalDecorators: true,
+        emitDecoratorMetadata: !isEntityFile,
+        esModuleInterop: true,
+      },
+      fileName: filePath,
+    });
+    return {
+      ...result,
+      source: shim + transpiled.outputText,
+    };
 
     return {
       ...result,

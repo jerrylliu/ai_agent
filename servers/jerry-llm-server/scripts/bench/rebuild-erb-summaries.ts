@@ -27,12 +27,14 @@
 // 必须最先加载 .env：config.ts 启动即 zod fail-fast（缺 JWT_SECRET 拒绝启动），
 // 且不覆盖已有 shell 环境变量（终端里 $env: 设置的 bench 隔离变量优先级更高）
 import 'dotenv/config';
+import * as fs from 'fs';
 import { config } from '../../src/fundamentals/config.js';
 import { logger, closeLogger } from '../../src/fundamentals/logger.js';
 import {
   addDocSummaryChunk,
   MIN_DOC_CHARS_FOR_SUMMARY,
 } from '../../src/fundamentals/vector-store/doc-summary.js';
+import { addDocSectionSummaryChunks } from '../../src/fundamentals/vector-store/index.js';
 import {
   walkDocs,
   readDocContent,
@@ -63,11 +65,22 @@ interface RebuildOptions {
   limit?: number;
   skip: number;
   concurrency: number;
+  /** 是否额外重建 H2/H3 章节摘要（Doc Tree 多层化） */
+  sections: boolean;
+  /**
+   * 定向重试模式：只处理文件中列出的 documentId（每行一个 dsid_ 前缀 id）。
+   * 用途：摘要 LLM 生成失败会降级为抽取式兜底（summary_by_llm=false），
+   * 重试轮从 Chroma 捞出降级摘要所属文档，仅对这些文档幂等重生成。
+   * 与 --tier / --source-type 互斥（定向列表本身即完整处理范围）。
+   */
+  docIdsFile?: string;
 }
 
 interface RebuildStats {
   processed: number;
   summariesAdded: number;
+  /** 章节摘要块成功写入总数 */
+  sectionsAdded: number;
   skippedShort: number;
   failed: number;
 }
@@ -115,12 +128,15 @@ function printUsageAndExit(code: number): never {
   --limit <n>            本次最多处理 n 篇（迭代顺序 = 语料顺序）
   --skip <n>             跳过前 n 篇（crude 续传：上次跑到哪里就从哪里继续）
   --concurrency <n>      并发数 1~32（默认 8）
+  --sections             同时重建 H2/H3 章节摘要（需 DOC_TREE_SECTIONS_ENABLED=true）
+  --doc-ids <file>       定向重试：只处理文件中列出的 documentId（每行一个），
+                         不能与 --tier / --source-type 同用（摘要降级定向重生成用）
   --help                 显示本帮助`);
   process.exit(code);
 }
 
 function parseArgs(argv: string[]): RebuildOptions {
-  const opts: RebuildOptions = { skip: 0, concurrency: 8 };
+  const opts: RebuildOptions = { skip: 0, concurrency: 8, sections: false };
 
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
@@ -178,6 +194,18 @@ function parseArgs(argv: string[]): RebuildOptions {
         opts.concurrency = n;
         break;
       }
+      case '--sections':
+        opts.sections = true;
+        break;
+      case '--doc-ids': {
+        const value = argv[++i];
+        if (!value) {
+          console.error('--doc-ids 需要文件路径（每行一个 documentId）');
+          process.exit(1);
+        }
+        opts.docIdsFile = value;
+        break;
+      }
       default:
         console.error(`未知参数: ${arg}`);
         printUsageAndExit(1);
@@ -185,6 +213,10 @@ function parseArgs(argv: string[]): RebuildOptions {
   }
   if (opts.tier && opts.sourceType) {
     console.error('--tier 不能与 --source-type 同用');
+    process.exit(1);
+  }
+  if (opts.docIdsFile && (opts.tier || opts.sourceType)) {
+    console.error('--doc-ids 是定向重试模式，不能与 --tier / --source-type 同用');
     process.exit(1);
   }
   return opts;
@@ -243,6 +275,7 @@ function assertGuards(): void {
 async function processDoc(
   doc: ErbDoc,
   stats: RebuildStats,
+  sectionsEnabled: boolean,
 ): Promise<'added' | 'short' | 'failed'> {
   let content: string;
   try {
@@ -267,11 +300,23 @@ async function processDoc(
   // 与正文块口径一致
   const baseMeta: Record<string, unknown> = { ...buildDocMeta(doc) };
   const ok = await addDocSummaryChunk(baseMeta, doc.slug, content);
-  if (ok) {
-    stats.summariesAdded++;
+  if (ok) stats.summariesAdded++;
+
+  // 可选：额外重建 H2/H3 章节摘要（ERB 纯文本文档无标题会自然跳过）
+  let sectionsForDoc = 0;
+  if (sectionsEnabled) {
+    sectionsForDoc = await addDocSectionSummaryChunks(
+      baseMeta,
+      doc.slug,
+      content,
+    );
+    stats.sectionsAdded += sectionsForDoc;
+  }
+
+  if (ok || sectionsForDoc > 0) {
     return 'added';
   }
-  // 开关开启且文本足够长时返回 false 只剩「写入失败」一种解释
+  // 开关开启且文本足够长时返回 false/0 只剩「写入失败」一种解释
   stats.failed++;
   logger.warn('摘要块入库失败', { module: MODULE, documentId: doc.documentId });
   return 'failed';
@@ -280,6 +325,15 @@ async function processDoc(
 async function run(): Promise<void> {
   const opts = parseArgs(process.argv.slice(2));
   assertGuards();
+
+  // --sections 门卫：章节摘要开关未开启时函数会静默返回 0，必须在门口拦截
+  if (opts.sections && !config.docTreeSectionSummaryEnabled) {
+    console.error(
+      '🔴 --sections 需要 DOC_TREE_SECTIONS_ENABLED=true —— ' +
+        '开关关闭时 addDocSectionSummaryChunks 会静默跳过，本次章节摘要重建将是空跑。',
+    );
+    process.exit(1);
+  }
 
   const tierDef = opts.tier ? GOLD_FIRST_TIERS[opts.tier] : null;
   const tierTotal =
@@ -306,20 +360,56 @@ async function run(): Promise<void> {
     console.log(`skip               : ${opts.skip}（crude 续传）`);
   console.log(`concurrency        : ${opts.concurrency}`);
   console.log(`过短门槛           : < ${MIN_DOC_CHARS_FOR_SUMMARY} 字符跳过`);
+  console.log(
+    `章节摘要(H2/H3)    : ${opts.sections ? '开启（--sections）' : '关闭'}`,
+  );
 
-  // 文档源迭代器：tier 模式走 gold-first 生成器（与 import 顺序确定一致），
+  // 文档源迭代器：doc-ids 定向重试模式按 id 集合过滤全量遍历；
+  // tier 模式走 gold-first 生成器（与 import 顺序确定一致）；
   // 普通模式走 walkDocs 全库遍历
+  let docIdSet: Set<string> | null = null;
+  if (opts.docIdsFile) {
+    const raw = fs.readFileSync(opts.docIdsFile, 'utf-8');
+    docIdSet = new Set(
+      raw
+        .split('\n')
+        .map((line) => line.trim())
+        .filter((line) => line.length > 0),
+    );
+    if (docIdSet.size === 0) {
+      console.error('--doc-ids 文件为空（无待重试文档）');
+      process.exit(1);
+    }
+    console.log(`doc-ids           : ${docIdSet.size} 篇（定向重试模式）`);
+  }
   const tier = opts.tier;
-  const docIterator: Iterator<ErbDoc> = tier
+  const docIterator: Iterator<ErbDoc> = docIdSet
     ? (function* (): Generator<ErbDoc> {
-        let emitted = 0;
-        for (const doc of goldFirstSample(GOLD_FIRST_TIERS[tier])) {
-          if (opts.limit !== undefined && emitted >= opts.limit) return;
+        const targetIds = docIdSet as Set<string>;
+        const found = new Set<string>();
+        for (const doc of walkDocs()) {
+          if (!targetIds.has(doc.documentId)) continue;
+          found.add(doc.documentId);
           yield doc;
-          emitted++;
+        }
+        const missing = [...targetIds].filter((id) => !found.has(id));
+        if (missing.length > 0) {
+          logger.warn(
+            `--doc-ids 中有 ${missing.length} 个 documentId 未在语料中找到，已跳过`,
+            { module: MODULE, sample: missing.slice(0, 10) },
+          );
         }
       })()
-    : walkDocs({ sourceType: opts.sourceType, limit: opts.limit });
+    : tier
+      ? (function* (): Generator<ErbDoc> {
+          let emitted = 0;
+          for (const doc of goldFirstSample(GOLD_FIRST_TIERS[tier])) {
+            if (opts.limit !== undefined && emitted >= opts.limit) return;
+            yield doc;
+            emitted++;
+          }
+        })()
+      : walkDocs({ sourceType: opts.sourceType, limit: opts.limit });
 
   // crude 续传：跳过前 N 篇（迭代顺序确定，跳过的即视为已完成）
   for (let i = 0; i < opts.skip; i++) {
@@ -329,16 +419,19 @@ async function run(): Promise<void> {
   const stats: RebuildStats = {
     processed: 0,
     summariesAdded: 0,
+    sectionsAdded: 0,
     skippedShort: 0,
     failed: 0,
   };
   const semaphore = new Semaphore(opts.concurrency);
 
-  /** 预估总量（用于进度百分比）：tier + limit 可算，纯遍历模式未知 */
+  /** 预估总量（用于进度百分比）：doc-ids / tier + limit 可算，纯遍历模式未知 */
   const planned =
     tierTotal !== null
       ? Math.max(0, Math.min(tierTotal, opts.limit ?? tierTotal) - opts.skip)
-      : opts.limit;
+      : docIdSet
+        ? docIdSet.size
+        : opts.limit;
 
   const worker = async (): Promise<void> => {
     for (;;) {
@@ -346,7 +439,11 @@ async function run(): Promise<void> {
       if (result.done) return;
       await semaphore.acquire();
       try {
-        const outcome = await processDoc(result.value, stats);
+        const outcome = await processDoc(
+          result.value,
+          stats,
+          opts.sections,
+        );
         stats.processed++;
         // 过短跳过不打日志（量可能很大），其余每篇一条轻量进度
         if (outcome !== 'short') {
@@ -361,7 +458,8 @@ async function run(): Promise<void> {
         if (stats.processed % PROGRESS_EVERY === 0) {
           console.log(
             `[进度] ${stats.processed}${planned ? `/${planned}` : ''} → ` +
-              `摘要 ${stats.summariesAdded}，过短 ${stats.skippedShort}，失败 ${stats.failed}`,
+              `摘要 ${stats.summariesAdded}，章节 ${stats.sectionsAdded}，` +
+              `过短 ${stats.skippedShort}，失败 ${stats.failed}`,
           );
         }
       } finally {
@@ -375,6 +473,9 @@ async function run(): Promise<void> {
   console.log('=== 摘要块重建完成 ===');
   console.log(`已处理   : ${stats.processed}`);
   console.log(`摘要入库 : ${stats.summariesAdded}`);
+  if (opts.sections) {
+    console.log(`章节入库 : ${stats.sectionsAdded}`);
+  }
   console.log(`过短跳过 : ${stats.skippedShort}`);
   console.log(`失败     : ${stats.failed}`);
   if (stats.failed > 0 && stats.summariesAdded === 0 && stats.processed > 0) {
