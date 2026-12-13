@@ -1,11 +1,11 @@
 {
-  "version": "0.1.22",
-  "pub_date": "2026-12-12T00:00:00Z",
-  "notes": "0.1.22：Markdown 文档全链路保真（预览/导出一致、修复截断）；Mermaid 图表服务端出图，导出 Word/PDF 渲染为图片；修复带图 PDF 预览占位文本；修复聊天区滚动条拖动；Excel 表头行可折叠。",
+  "version": "0.1.23",
+  "pub_date": "2026-12-13T00:00:00Z",
+  "notes": "0.1.23：新增统一任务图编排，检索/分析/生成文件编译为 DAG，复合任务可直接产出 Word/PDF 等文件；编排图上方显示分派专家与回落告警；修复文档对比/摘要读取 PDF、Word 乱码导致相似度失真；修复深度研究引用整批丢失；长任务支持整体超时中止。",
   "platforms": {
     "windows-x86_64": {
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVRcjNPOXNIbmVDZU1oSktiRmlZZGxTUjVkY1dsSUpXZHREaStLTlhNRTZnMTFOWUp0cWJXc2JPWHFWNGdCTGcxMVpvS0Fvc0NEejZGdFpxY3BIZlFkb2phVUQ3NWY4NXc4PQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk3MDc5MjgwCWZpbGU65Lul5aSq5b+G5qC4XzAuMS4yMl94NjQtc2V0dXAuZXhlClZEQ042RmJwY2V4N2N3VDE2NzNZbUJycGhmb3R2d0RMeTJpQzBnb20rdUZFOXRDdHhmZTkyY1RQd09HTldUUExleSt4cXdxblRtZ2c0Unl2NWFsQ0NBPT0K",
-      "url": "https://xn--5-fs8a810ixgul5n.online/download/%E4%BB%A5%E5%A4%AA%E5%BF%86%E6%A0%B8_0.1.22_x64-setup.exe"
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVRcjNPOXNIbmVDZUpKY1R6YW5nNVpWUDNZQ2ZHbVptL0lhVWR0MmNRRlNkMGVIclFOdjh0ZmxjeGlQVTdWSHJqVG1FVHhZYlpMMDE5aGtLQnQ2OGgyeFVZRjBTTk00cWdvPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk3MTU5MjE2CWZpbGU65Lul5aSq5b+G5qC4XzAuMS4yM194NjQtc2V0dXAuZXhlCkROcTlMVjJXL0E1Z0VKSUg0eWRUWTFhcVBRRWpqMlAwT3VrbDcyckwzQzRuMHBpbUVVaHpJRUl4OGNLaXFBMTljUEpFVEFCSjc2VDVTMVNNZzdEc0NBPT0K",
+      "url": "https://xn--5-fs8a810ixgul5n.online/download/%E4%BB%A5%E5%A4%AA%E5%BF%86%E6%A0%B8_0.1.23_x64-setup.exe"
     }
   }
 }
