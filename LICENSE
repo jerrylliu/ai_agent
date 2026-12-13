@@ -1,0 +1,62 @@
+Copyright (c) 2026 jerrylliu (刘××). All Rights Reserved.
+
+版权所有 (c) 2026 jerrylliu（刘××）。保留所有权利。
+
+============================================================
+中文说明（以本中文条款为准）
+============================================================
+
+本仓库（以下简称“本项目”，包含其全部源代码、文档、设计、评测数据与产物）采用
+“源码可见、限制使用”（Source-Available, Restricted Use）授权模式，**不属于开源软件**。
+未经版权所有者事先书面许可，任何个人或组织不得将本项目用于下列用途：
+
+一、允许的行为
+1. 在线浏览本项目代码与文档，用于个人学习与技术进步；
+2. 在注明来源（作者姓名 + 本项目地址）的前提下，引用少量代码片段用于非商业性的
+   技术讨论、教学或评测对比。
+
+二、禁止的行为（未经书面许可一律禁止）
+1. **禁止商业使用**：不得将本项目或其任何部分用于任何商业目的，包括但不限于产品、
+   服务、外包交付、内部生产系统、付费课程与商业培训。
+2. **禁止再分发与二次发布**：不得复制、镜像、转载、上传至其他代码托管平台、网盘、
+   论坛或任何第三方渠道；不得以修改版、衍生版、重写版形式对外发布。
+3. **禁止冒充作者**：不得将本项目的代码、架构、设计文档、评测结果或演示内容作为
+   本人作品用于求职、面试、简历、作品集、学术成果或任何身份背书。
+4. **禁止移除或篡改**本文件及源码中的版权声明、作者标识与来源标注。
+5. **禁止商用集成**：不得将本项目代码嵌入、链接或作为依赖用于任何商业产品。
+
+三、免责声明
+本项目按“现状”提供，不附带任何明示或默示的担保，包括但不限于适销性、特定用途
+适用性与非侵权担保。因使用本项目产生的任何直接或间接损失，版权所有者不承担责任。
+
+四、违约与救济
+任何违反上述条款的行为均构成对著作权的侵犯。版权所有者保留追究法律责任、要求
+停止侵害、消除影响及赔偿损失的权利。
+
+五、许可咨询
+如需商业授权、合作或转载许可，请通过 GitHub 账号 jerrylliu 联系版权所有者。
+
+============================================================
+English Summary (for reference only; the Chinese terms prevail)
+============================================================
+
+This repository is SOURCE-AVAILABLE and is NOT open source.
+
+PERMITTED: viewing the source for personal learning; quoting short snippets for
+non-commercial technical discussion with clear attribution.
+
+PROHIBITED without prior written permission:
+1. Any commercial use, including products, services, client delivery, internal
+   production systems, paid courses or commercial training.
+2. Redistribution, mirroring, republishing, or publishing modified/derived versions
+   on any platform or channel.
+3. Presenting this project, its code, architecture, documents, evaluation results or
+   demos as one's own work for job applications, interviews, resumes, portfolios,
+   academic outputs or credentials.
+4. Removing or altering copyright notices and author attribution.
+5. Embedding or linking this project into any commercial product.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND.
+
+For commercial licensing or permission requests, contact the copyright holder via
+GitHub: jerrylliu

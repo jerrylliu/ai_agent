@@ -226,4 +226,9 @@ scope 取值：`client`（前端）、`server`（后端）、`tauri`（Rust）�
 
 ## 许可证
 
-UNLICENSED - 个人项目，未开放许可。
+**Source-Available, Restricted Use（源码可见，限制使用，非开源）**
+Copyright (c) 2026 jerrylliu. All Rights Reserved.
+
+本项目允许在线浏览与个人学习，但**禁止**商业使用、再分发、二次发布、衍生发布，以及将本项目作为本人作品用于求职、面试、简历或作品集。完整条款见根目录 [LICENSE](./LICENSE) 与 [NOTICE](./NOTICE)。
+
+如需商业授权或转载许可，请通过 GitHub @jerrylliu 联系作者。

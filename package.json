@@ -10,7 +10,7 @@
   },
   "keywords": [],
   "author": "",
-  "license": "ISC",
+  "license": "SEE LICENSE IN LICENSE",
   "dependencies": {
     "@tiptap/extension-placeholder": "^3.27.1",
     "@tiptap/extension-table": "3.27.1",
