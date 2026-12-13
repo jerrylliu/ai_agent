@@ -99,6 +99,7 @@ jest.mock('../tools/index.js', () => ({
 
 jest.mock('../sse-writer.js', () => ({
   sendAgentNode: jest.fn(),
+  sendTaskPlan: jest.fn(),
   sendContent: jest.fn(),
   sendResearchEvidence: jest.fn(),
   sendResearchPlan: jest.fn(),
@@ -198,13 +199,14 @@ describe('ResearchAgent 图', () => {
     expect(citationsCall).toBeTruthy();
     const citations = citationsCall[1] as Array<{
       ref: number;
-      source: string;
+      documentId: string;
       title: string;
     }>;
     expect(citations.length).toBe(2);
-    expect(citations[0].source).toBe('kb');
+    // kb 用文档 id；web 无文档 id，用 url 兜底（空串会让出口整批校验失败）
+    expect(citations[0].documentId).toBe('doc-1');
     expect(citations[0].ref).toBe(1);
-    expect(citations[1].source).toBe('web');
+    expect(citations[1].documentId).toBe('https://example.com/a');
     expect(citations[1].ref).toBe(2);
   });
 
@@ -329,7 +331,7 @@ describe('ResearchAgent 图', () => {
     ).rejects.toThrow('未产出任何子问题');
   });
 
-  it('toCitations：kb 保留 documentId，web documentId 置空串', () => {
+  it('toCitations：kb 保留 documentId，web 用 url 兜底（不得为空串）', () => {
     const citations = toCitations([
       {
         ref: 1,
@@ -347,7 +349,9 @@ describe('ResearchAgent 图', () => {
       },
     ]);
     expect(citations[0].documentId).toBe('doc-1');
-    expect(citations[1].documentId).toBe('');
+    // citations 出口契约要求 documentId 非空：web 无文档 id 时用 url 兜底，
+    // 否则空串会让整批引用被 sendCitations 丢弃
+    expect(citations[1].documentId).toBe('https://e.com');
     expect(citations[1].url).toBe('https://e.com');
   });
 });

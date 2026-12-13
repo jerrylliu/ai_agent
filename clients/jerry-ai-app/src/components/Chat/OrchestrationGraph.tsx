@@ -132,11 +132,18 @@ export default function OrchestrationGraph({
     (node) => node.data.status === 'done',
   ).length;
   const total = stepNodes.length;
+  const failedCount = stepNodes.filter(
+    (node) => node.data.status === 'failed',
+  ).length;
   const allDone = total > 0 && doneCount === total && streamStatus === 'done';
 
-  // 摘要进度文案：失败标红、全部完成标绿、进行中显示 x/y 步
+  // 摘要进度文案：失败标红、全部完成标绿、进行中显示 x/y 步。
+  // 任务图失败后可能回落 FC 并正常出答案（流状态是 done），此时按节点失败数标红，
+  // 避免把"中途失败、后来补了回答"的运行显示成一切正常。
   const summary = streamStatus === 'failed' ? (
     <span className="text-red-600 dark:text-red-400">⚠ 执行失败</span>
+  ) : failedCount > 0 ? (
+    <span className="text-red-600 dark:text-red-400">⚠ {failedCount} 步失败</span>
   ) : allDone ? (
     <span className="text-green-600 dark:text-green-400">✓ {doneCount}/{total} 步</span>
   ) : (
@@ -165,7 +172,7 @@ export default function OrchestrationGraph({
             ) : (
               <ChevronDown className="h-3.5 w-3.5 text-muted-foreground" />
             ))}
-          多轮编排
+          {plan.kind === 'task_graph' ? '任务流程' : '多轮编排'}
         </span>
         {summary}
       </div>
@@ -179,7 +186,9 @@ export default function OrchestrationGraph({
                 <span>{selected.label}</span>
                 <span className="text-muted-foreground">
                   {STATUS_TEXT[selected.status]}
-                  {selected.round ? ` · 第 ${selected.round} 轮` : ''}
+                  {selected.round && plan.kind !== 'task_graph'
+                    ? ` · 第 ${selected.round} 轮`
+                    : ''}
                 </span>
               </div>
               {selected.instruction && (

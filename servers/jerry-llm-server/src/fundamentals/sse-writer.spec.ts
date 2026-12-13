@@ -643,7 +643,7 @@ describe('sse-writer', () => {
       expect(data.agentId).toBe('general');
     });
 
-    it('仅传原有字段（向后兼容）也应写入', () => {
+    it('仅传原有字段时补齐 kind/stepId（子图事件统一挂到计划节点）', () => {
       const res = createMockResponse();
       sendAgentNode(res as any, {
         phase: 'end',
@@ -654,7 +654,10 @@ describe('sse-writer', () => {
         parseSSEFrame(res.write.mock.calls[0][0])[0].eventData,
       );
       expect(data.phase).toBe('end');
-      expect(data.kind).toBeUndefined();
+      // 统一任务图契约：子图历史事件没有 kind/stepId，出口处补齐，
+      // 前端 DAG 才能按 nodeId 回填进度
+      expect(data.kind).toBe('step');
+      expect(data.stepId).toBe('writer');
     });
   });
 });

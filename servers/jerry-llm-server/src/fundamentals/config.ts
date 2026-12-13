@@ -437,6 +437,25 @@ const RootSchema = z.object({
     .default(3)
     .describe('多轮编排最大轮次（1-5，默认 3）'),
 
+  /**
+   * 统一任务图（Task Graph）开关，默认开启
+   * - 把"检索 + 分析 + 生成文件"编译成一张 DAG，节点带工具能力
+   * - 单节点计划仍走原 FC 链路，简单问答延迟不变
+   * - 关闭后回落旧多轮编排（MULTI_AGENT_ORCHESTRATOR_ENABLED）与 FC
+   */
+  taskGraphEnabled: zBoolFromString(true).describe(
+    '统一任务图开关，默认 true',
+  ),
+
+  /** 单次任务图的整体截止时间（毫秒），超时中止后续节点 */
+  taskGraphDeadlineMs: z.coerce
+    .number()
+    .int()
+    .min(10_000)
+    .max(1_800_000)
+    .default(240_000)
+    .describe('任务图整体超时（毫秒，默认 240000）'),
+
   /** 行为识别（Act Router）开关：默认开启，异常自动回落规则 */
   actRouterEnabled: zBoolFromString(true).describe(
     '行为识别（Act Router）开关，默认 true；关闭后使用规则兜底',
@@ -668,6 +687,8 @@ function buildRawConfig() {
     researchAgentEnabled: env.RESEARCH_AGENT_ENABLED,
     multiAgentOrchestratorEnabled: env.MULTI_AGENT_ORCHESTRATOR_ENABLED,
     orchestratorMaxRounds: env.ORCHESTRATOR_MAX_ROUNDS,
+    taskGraphEnabled: env.TASK_GRAPH_ENABLED,
+    taskGraphDeadlineMs: env.TASK_GRAPH_DEADLINE_MS,
     actRouterEnabled: env.ACT_ROUTER_ENABLED,
     actRouterShadow: env.ACT_ROUTER_SHADOW,
     turnActionEnabled: env.TURN_ACTION_ENABLED,
@@ -930,6 +951,10 @@ export const config = {
 
   /** 多轮编排最大执行轮次（默认 3） */
   orchestratorMaxRounds: parsed.orchestratorMaxRounds,
+
+  /** 统一任务图开关与整体超时 */
+  taskGraphEnabled: parsed.taskGraphEnabled,
+  taskGraphDeadlineMs: parsed.taskGraphDeadlineMs,
 
   /** 行为识别（Act Router）开关与影子模式 */
   actRouterEnabled: parsed.actRouterEnabled,

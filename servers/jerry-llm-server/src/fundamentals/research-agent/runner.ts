@@ -29,9 +29,12 @@ import { getCurrentModelId } from '../model-provider.js';
 import {
   sendCitations,
   sendResearchPlan,
+  sendTaskPlan,
   startHeartbeat,
   stopHeartbeat,
 } from '../sse-writer.js';
+import { buildResearchFramePlan } from '../task-graph/frames.js';
+import { sanitizeCitations } from '../citations.js';
 import type { UsageData } from '../usage-data.js';
 import {
   buildResearchGraph,
@@ -135,6 +138,10 @@ export async function runResearchAgent(
   registerRunContext(ctx);
   // 挂起等待最长 10 分钟：不开心跳会被前置代理（Nginx 等）掐断空闲连接
   ctx.heartbeatTimer = params.res ? startHeartbeat(params.res) : null;
+
+  // 统一任务图（Phase 0）：把研究流水线的静态骨架推给前端，
+  // 后续 agent_node 事件按 nodeId（searcher/merger/fact_checker/writer）回填进度。
+  sendTaskPlan(params.res, buildResearchFramePlan(runId));
 
   const graph: CompiledResearchGraph = buildResearchGraph({
     checkpointer: params.checkpointer,
@@ -421,9 +428,12 @@ function finalizeRun(
     }
 
     // citations 在 res.end() 之前发送（writableEnded 后 sendCitations 会静默丢弃，
-    // 与 fc-loop L2364 的约束同源）
-    if (citations.length > 0) {
-      sendCitations(ctx.res, citations);
+    // 与 fc-loop L2364 的约束同源）。
+    // 先经 sanitizeCitations 逐条校验+截断：研究证据里 web 来源没有文档 id，
+    // 单条空 documentId 或证据超过 20 条都会让出口整批校验失败、引用全丢
+    const sseCitations = sanitizeCitations(citations, 'ResearchAgent');
+    if (sseCitations.length > 0) {
+      sendCitations(ctx.res, sseCitations);
     }
     finalizeUsageAndClose(ctx, result.reportMarkdown, citations);
   } finally {

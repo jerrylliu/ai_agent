@@ -18,6 +18,7 @@ jest.mock('./logger', () => ({
 import {
   extractCitationRefs,
   resolveCitations,
+  sanitizeCitations,
   CitationItemSchema,
   CitationsEventSchema,
   type DocSourceEntry,
@@ -189,6 +190,47 @@ describe('resolveCitations', () => {
     expect(citations[19].ref).toBe(20);
     expect(invalidRefs).toEqual([]);
     // 截断后的载荷必须能通过 sendCitations 出口 schema（护栏一致性）
+    expect(CitationsEventSchema.safeParse({ citations }).success).toBe(true);
+  });
+});
+
+describe('sanitizeCitations（RAG/FC/研究 Agent 共用的出口清洗）', () => {
+  beforeEach(() => {
+    jest.clearAllMocks();
+  });
+
+  it('web 引用用 url 作为 documentId 后应整体通过出口 schema（不再整批丢弃）', () => {
+    const citations = sanitizeCitations([
+      { ref: 1, documentId: 'doc-a', title: '文档A', snippet: '片段A' },
+      { ref: 2, documentId: 'https://e.com', title: '网页', snippet: '片段B' },
+    ]);
+    expect(citations).toHaveLength(2);
+    expect(CitationsEventSchema.safeParse({ citations }).success).toBe(true);
+  });
+
+  it('单个空 documentId（如缺 url 的 web 来源）只跳过该条，其余引用保留', () => {
+    const citations = sanitizeCitations(
+      [
+        { ref: 1, documentId: '', title: '坏来源', snippet: '片段' },
+        { ref: 2, documentId: 'doc-b', title: '文档B', snippet: '片段B' },
+      ],
+      'ResearchAgent',
+    );
+    expect(citations).toEqual([
+      { ref: 2, documentId: 'doc-b', title: '文档B', snippet: '片段B' },
+    ]);
+    expect(logger.warn).toHaveBeenCalledTimes(1);
+  });
+
+  it('超过 MAX_CITATIONS 时截断到 20 条，出口校验通过', () => {
+    const items = Array.from({ length: 25 }, (_, i) => ({
+      ref: i + 1,
+      documentId: `doc-${i + 1}`,
+      title: `文档${i + 1}`,
+      snippet: '片段',
+    }));
+    const citations = sanitizeCitations(items);
+    expect(citations).toHaveLength(20);
     expect(CitationsEventSchema.safeParse({ citations }).success).toBe(true);
   });
 });

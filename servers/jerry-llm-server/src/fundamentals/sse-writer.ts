@@ -22,6 +22,8 @@ import type { Response } from 'express';
 import { z } from 'zod';
 import { CitationsEventSchema } from './citations.js';
 import { logger } from './logger.js';
+import { TaskPlanSchema } from './task-graph/schema.js';
+import type { TaskPlan } from './task-graph/schema.js';
 
 // 工具名称到中文标签的映射
 const TOOL_LABELS: Record<string, string> = {
@@ -215,7 +217,15 @@ export function sendAgentNode(
   event: AgentNodeEvent,
 ) {
   if (!res || res.writableEnded) return;
-  const parsed = AgentNodeEventSchema.safeParse(event);
+  // 子图（研究/文档问答/评测运维/知识库运维）历史事件只带 node，
+  // 这里统一补齐 kind/stepId，前端 DAG 才能把进度挂到计划节点上。
+  // 编排器自身事件已显式带 kind/stepId，不受影响。
+  const normalized: AgentNodeEvent = {
+    ...event,
+    kind: event.kind ?? 'step',
+    stepId: event.stepId ?? event.node,
+  };
+  const parsed = AgentNodeEventSchema.safeParse(normalized);
   if (!parsed.success) {
     logger.warn('agent_node 事件载荷校验失败，跳过写入', {
       module: 'SseWriter',
@@ -236,6 +246,13 @@ export function sendAgentNode(
 export const OrchestrationPlanEventSchema = z.object({
   /** 本次编排的 runId */
   runId: z.string(),
+  /**
+   * 计划来源，决定前端图的形态：
+   *   - orchestrator：多轮编排，图上有"反思"节点
+   *   - task_graph：统一任务图 / 长任务子图，节点按实际流水线渲染，无反思节点
+   * 缺省按 orchestrator 处理（兼容旧客户端与旧快照）。
+   */
+  kind: z.enum(['orchestrator', 'task_graph']).optional(),
   /** 最大轮次（含首轮） */
   maxRounds: z.number().int().min(1).max(5),
   /** 计划步骤（1~4 条） */
@@ -276,6 +293,32 @@ export function sendOrchestrationPlan(
   res.write(
     `event: orchestration_plan\ndata: ${JSON.stringify(parsed.data)}\n\n`,
   );
+}
+
+/**
+ * 发送 task_plan 事件（统一任务图计划）
+ *
+ * 与 orchestration_plan 的区别：task_plan 是统一契约，四个长任务子图与
+ * 任务图执行引擎都会发送；节点带 kind（reason/retrieve/subgraph/tool/approve/
+ * synthesize），前端按 kind 渲染不同图标。兼容期内与旧事件双发。
+ */
+export const TaskPlanEventSchema = TaskPlanSchema;
+export type TaskPlanEvent = TaskPlan;
+
+export function sendTaskPlan(
+  res: Response | undefined,
+  plan: TaskPlan,
+): void {
+  if (!res || res.writableEnded) return;
+  const parsed = TaskPlanEventSchema.safeParse(plan);
+  if (!parsed.success) {
+    logger.warn('task_plan 事件载荷校验失败，跳过写入', {
+      module: 'SseWriter',
+      error: parsed.error.message,
+    });
+    return;
+  }
+  res.write(`event: task_plan\ndata: ${JSON.stringify(parsed.data)}\n\n`);
 }
 
 /**

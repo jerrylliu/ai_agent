@@ -30,6 +30,61 @@ export function initDocumentTools(service: any): void {
   });
 }
 
+/** 读取正文所需的最小文档字段（documentService 注入为 any，调用处按此收窄） */
+interface DocumentTextSource {
+  id: number;
+  title: string;
+  contentText?: string | null;
+}
+
+/**
+ * 读取文档可分析正文（摘要 / 对比共用）
+ *
+ * 为什么不能直接读版本文件字节：PDF/DOCX 是二进制容器，
+ * `Buffer.toString('utf-8')` 得到的是乱码，摘要与 diff 全部失真
+ * （线上表现为"相似度 5%、diff 全是乱码"）。这里走项目既有文本通道：
+ *   1. document.contentText（上传解析 / 编辑器保存时抽好的纯文本，无额外 IO）
+ *   2. 活跃版本的 getVersionText（文本类直读 / 二进制走 parseDocument）
+ *
+ * @returns text 为空时 reason 说明具体不可用原因（供工具回执直接展示）
+ */
+async function readDocumentText(
+  doc: DocumentTextSource,
+): Promise<{ text: string; reason?: string }> {
+  const cached = doc.contentText?.trim();
+  if (cached) return { text: cached };
+
+  const versions = await documentService.listVersions(doc.id);
+  const active = versions?.find(
+    (v: { status?: string }) => v.status === 'active',
+  );
+  if (!active) return { text: '', reason: '没有可用的活跃版本' };
+
+  // getVersionText 文件丢失返回空串、解析失败返回 `[解析失败: ...]` 占位，
+  // 占位直接当正文会把错误说明当成内容参与摘要/diff，必须单独判别
+  const parsed = (await documentService.getVersionText(active)).trim();
+  if (!parsed) return { text: '', reason: '源文件已丢失或解析内容为空' };
+  if (parsed.startsWith('[解析失败:')) return { text: '', reason: parsed };
+  return { text: parsed };
+}
+
+/**
+ * diff 前归一化：与 DocumentService.parseVersionText 的 normalize 保持同一口径
+ *
+ * contentText（编辑器）与解析文本（PDF/DOCX）在 BOM、换行、行首尾空格上不一致，
+ * 不归一化会把格式差异算成内容差异（全篇标红、相似度虚低）。
+ */
+function normalizeForDiff(text: string): string {
+  return text
+    .replace(/^\uFEFF/, '')
+    .replace(/\r\n/g, '\n')
+    .replace(/\r/g, '\n')
+    .split('\n')
+    .map((line) => line.trim())
+    .filter((line) => line.length > 0)
+    .join('\n');
+}
+
 // ==================== create_document ====================
 
 // content 形态容错（对象/数组归一化为字符串）已由 safeParseToolParams 的
@@ -301,31 +356,18 @@ export async function executeSummarizeDocument(
       };
     }
 
-    // 获取文档内容（从最新活跃版本）
-    const versions = await documentService.listVersions(params.documentId);
-    const activeVersion = versions?.find((v: any) => v.status === 'active');
-    if (!activeVersion) {
+    // 走文本通道（contentText / 版本解析），不要直接读文件字节
+    const { text, reason } = await readDocumentText(doc as DocumentTextSource);
+    if (!text) {
       return {
         success: false,
         documentId: params.documentId,
         title: doc.title,
-        message: '文档没有可用的活跃版本',
+        message: `无法读取文档内容：${reason ?? '内容为空'}`,
       };
     }
 
-    // 读取文件内容
-    const { readVersionFile } = await import('../file-storage.js');
-    const fileBuffer = readVersionFile(activeVersion.fileUrl);
-    if (!fileBuffer) {
-      return {
-        success: false,
-        documentId: params.documentId,
-        title: doc.title,
-        message: '无法读取文档文件内容',
-      };
-    }
-
-    const content = fileBuffer.toString('utf-8');
+    const content = text;
     const maxLen = params.maxLength;
 
     // 使用 LLM 生成摘要
@@ -435,27 +477,36 @@ export async function executeCompareDocuments(
       return { success: false, message: `文档 ${params.documentId2} 不存在` };
     }
 
-    // 获取活跃版本内容
-    const { readVersionFile } = await import('../file-storage.js');
-    const getContent = async (doc: any) => {
-      const versions = await documentService.listVersions(doc.id);
-      const active = versions?.find((v: any) => v.status === 'active');
-      if (!active) return '';
-      const buf = readVersionFile(active.fileUrl);
-      return buf ? buf.toString('utf-8') : '';
-    };
-
-    const [content1, content2] = await Promise.all([
-      getContent(doc1),
-      getContent(doc2),
+    // 走文本通道读取两份正文（contentText 优先，兜底版本解析），
+    // 绝不直接读版本文件字节：PDF/DOCX 的二进制乱码会让 diff 全是噪音
+    const [text1, text2] = await Promise.all([
+      readDocumentText(doc1 as DocumentTextSource),
+      readDocumentText(doc2 as DocumentTextSource),
     ]);
 
+    if (!text1.text || !text2.text) {
+      const reasons = [
+        `《${doc1.title}》${text1.reason ?? '内容为空'}`,
+        `《${doc2.title}》${text2.reason ?? '内容为空'}`,
+      ];
+      return {
+        success: false,
+        document1Title: doc1.title,
+        document2Title: doc2.title,
+        message: `无法读取文档内容进行比较：${reasons.join('；')}`,
+      };
+    }
+
+    const content1 = normalizeForDiff(text1.text);
+    const content2 = normalizeForDiff(text2.text);
+
+    // 归一化后为空（纯空白/仅格式）时没有可比内容，直接给出明确回执
     if (!content1 || !content2) {
       return {
         success: false,
         document1Title: doc1.title,
         document2Title: doc2.title,
-        message: '无法读取文档内容进行比较',
+        message: '文档正文为空（归一化后没有可比内容）',
       };
     }
 

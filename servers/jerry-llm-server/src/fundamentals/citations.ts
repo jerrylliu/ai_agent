@@ -58,6 +58,14 @@ export interface DocSourceEntry {
   snippet: string;
 }
 
+/** 待清洗的引用原始条目（各来源产出的最小形状） */
+export interface RawCitationItem {
+  ref: number;
+  documentId: string;
+  title: string;
+  snippet: string;
+}
+
 // ==================== 标注提取 ====================
 
 /**
@@ -85,47 +93,34 @@ export function extractCitationRefs(text: string): number[] {
 // ==================== 引用解析 ====================
 
 /**
- * 把回答中的标注编号解析为引用条目。
+ * 清洗引用条目：逐条校验 + 截断（所有引用来源交给 sendCitations 前的唯一出口）
  *
- * - 命中 sources 的编号 → CitationItem（title/snippet 取自检索元数据）；
- * - 未命中的编号 → invalidRefs（模型幻觉，调用方记日志后丢弃）；
- * - answers 全文无任何标注 → citations 为空数组（调用方不发 citations 事件）；
- * - 命中数超过 MAX_CITATIONS 时按出现顺序截断前 MAX_CITATIONS 条——
- *   下游 sendCitations 出口的 zod max 校验会因超量失败，整批引用被丢弃；
- * - 单条命中但结构非法（如元数据缺 documentId/title）时记 warn 日志并跳过，
- *   其余引用照常返回。**本函数不抛错**：调用点的 res.end() 在其之后，
- *   抛错会阻断 SSE 关闭（前端流挂死 + 本轮消息不落库）。
+ * 为什么必须集中在这里：sendCitations 的 zod 校验是**整批**语义——一条脏数据
+ * （如 web 来源缺 documentId 的空串）或数量超过 MAX_CITATIONS，都会让整批引用
+ * 被跳过，前端连一条来源卡片都拿不到。这里按条降级：非法跳过并记日志，其余照推。
+ * 用 safeParse 而非 parse：parse 抛错会冒泡阻断调用点的 res.end()（前端流挂死）。
+ *
+ * @param module 日志模块名，便于区分是 RAG/FC 解析还是研究 Agent 产出
  */
-export function resolveCitations(
-  text: string,
-  sources: DocSourceEntry[],
-): { citations: CitationItem[]; invalidRefs: number[] } {
-  const byIndex = new Map<number, DocSourceEntry>();
-  for (const s of sources) byIndex.set(s.index, s);
-
+export function sanitizeCitations(
+  items: ReadonlyArray<RawCitationItem>,
+  module = 'CitationsResolver',
+): CitationItem[] {
   const citations: CitationItem[] = [];
-  const invalidRefs: number[] = [];
-  for (const ref of extractCitationRefs(text)) {
-    const src = byIndex.get(ref);
-    if (!src) {
-      invalidRefs.push(ref);
-      continue;
-    }
-    // 用 safeParse 而非 parse：parse 抛错会冒泡到调用点（prompt.ts）跳过 res.end()，
-    // 导致 SSE 流不关闭（前端流挂死 + 消息不落库），且一条脏数据会炸掉整批引用。
-    // 这里降级为"单条失败记日志并跳过"，其余引用照常推送；不吞错，issues 全量留痕。
+  for (const item of items) {
+    if (citations.length >= MAX_CITATIONS) break;
     const parsed = CitationItemSchema.safeParse({
-      ref,
-      documentId: src.documentId,
-      title: src.title,
-      snippet: src.snippet,
+      ref: item.ref,
+      documentId: item.documentId,
+      title: item.title,
+      snippet: item.snippet,
     });
     if (!parsed.success) {
       logger.warn('引用条目结构非法，已跳过该条（其余引用照常推送）', {
-        module: 'CitationsResolver',
-        ref,
-        documentId: src.documentId,
-        title: src.title,
+        module,
+        ref: item.ref,
+        documentId: item.documentId,
+        title: item.title,
         issues: parsed.error.issues.map(
           (i) => `${i.path.join('.')}: ${i.message}`,
         ),
@@ -134,5 +129,40 @@ export function resolveCitations(
     }
     citations.push(parsed.data);
   }
-  return { citations: citations.slice(0, MAX_CITATIONS), invalidRefs };
+  return citations;
+}
+
+/**
+ * 把回答中的标注编号解析为引用条目。
+ *
+ * - 命中 sources 的编号 → CitationItem（title/snippet 取自检索元数据）；
+ * - 未命中的编号 → invalidRefs（模型幻觉，调用方记日志后丢弃）；
+ * - answers 全文无任何标注 → citations 为空数组（调用方不发 citations 事件）；
+ * - 单条命中但结构非法 → sanitizeCitations 跳过该条，其余引用照常返回；
+ * - 命中数超过 MAX_CITATIONS 时按出现顺序截断（截断与 schema max 同源）。
+ * **本函数不抛错**：调用点的 res.end() 在其之后，抛错会阻断 SSE 关闭。
+ */
+export function resolveCitations(
+  text: string,
+  sources: DocSourceEntry[],
+): { citations: CitationItem[]; invalidRefs: number[] } {
+  const byIndex = new Map<number, DocSourceEntry>();
+  for (const s of sources) byIndex.set(s.index, s);
+
+  const items: RawCitationItem[] = [];
+  const invalidRefs: number[] = [];
+  for (const ref of extractCitationRefs(text)) {
+    const src = byIndex.get(ref);
+    if (!src) {
+      invalidRefs.push(ref);
+      continue;
+    }
+    items.push({
+      ref,
+      documentId: src.documentId,
+      title: src.title,
+      snippet: src.snippet,
+    });
+  }
+  return { citations: sanitizeCitations(items), invalidRefs };
 }

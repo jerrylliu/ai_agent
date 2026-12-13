@@ -1,10 +1,10 @@
 {
-  "version": "0.1.22",
-  "pubDate": "2026-12-12",
+  "version": "0.1.23",
+  "pubDate": "2026-12-13",
   "force": false,
-  "notes": "1. Markdown 文档全链路保真：预览与导出（Word/PDF）排版一致，修复内容截断问题\n2. Mermaid 图表服务端出图：文档导出 Word/PDF 时流程图/时序图自动渲染为高清图片\n3. 修复带图片的 PDF 预览显示为占位文本的问题\n4. 修复聊天区滚动条无法手动拖动的问题\n5. Excel 表头行支持折叠收起，节省屏幕空间",
+  "notes": "1. 新增统一任务图编排：检索/分析/生成文件编译为 DAG，复合任务可直接产出 Word/PDF 等文件\n2. 聊天编排图上方显示分派专家与回落告警，手机端窄屏自动折行\n3. 修复文档对比/摘要读取 PDF、Word 原始字节导致乱码、相似度失真的问题\n4. 修复深度研究引用因空文档标识被整批丢弃，参考来源不显示的问题\n5. 长任务节点支持整体超时中止，超时后不再继续占用检索配额",
   "downloads": {
-    "android": "/download/以太忆核_0.1.22_arm64.apk",
-    "windows": "/download/以太忆核_0.1.22_x64-setup.exe"
+    "android": "/download/以太忆核_0.1.23_arm64.apk",
+    "windows": "/download/以太忆核_0.1.23_x64-setup.exe"
   }
 }

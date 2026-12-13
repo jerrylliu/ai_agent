@@ -208,6 +208,7 @@ function extractResultsFromResponse(
 
 export async function executeSearchWeb(
   rawParams: unknown,
+  options?: { signal?: AbortSignal },
 ): Promise<SearchWebResult> {
   const startTime = Date.now();
 
@@ -260,6 +261,15 @@ export async function executeSearchWeb(
     () => abortController.abort(),
     SEARCH_API_TIMEOUT_MS,
   );
+  // 外部取消（任务图节点超时）：与自身超时合并，真正中断在途请求，
+  // 避免超时后请求继续占用 API 配额与连接
+  const externalSignal = options?.signal;
+  const onExternalAbort = () => abortController.abort();
+  if (externalSignal) {
+    if (externalSignal.aborted) abortController.abort();
+    else
+      externalSignal.addEventListener('abort', onExternalAbort, { once: true });
+  }
 
   try {
     const requestBody: Record<string, any> = {
@@ -420,5 +430,6 @@ export async function executeSearchWeb(
     };
   } finally {
     clearTimeout(timeoutId);
+    externalSignal?.removeEventListener('abort', onExternalAbort);
   }
 }

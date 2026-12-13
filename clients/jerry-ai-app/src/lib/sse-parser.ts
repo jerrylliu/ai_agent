@@ -83,6 +83,13 @@ export interface AgentNodeEvent {
 export interface OrchestrationPlanEvent {
   /** 本次编排运行标识 */
   runId: string;
+  /**
+   * 计划来源，决定图的形态：
+   *   - orchestrator：多轮编排，有"反思"节点、固定"汇总"节点
+   *   - task_graph：统一任务图 / 长任务子图，节点即真实流水线，无额外节点
+   * 后端旧版本不带此字段，按 orchestrator 处理。
+   */
+  kind?: 'orchestrator' | 'task_graph';
   /** 最大轮次 */
   maxRounds: number;
   /** 编排步骤（按执行顺序） */
@@ -94,10 +101,76 @@ export interface OrchestrationPlanEvent {
   }>;
 }
 
+/** 任务图节点类型（决定图上图标：检索/推理/子图/工具/审批/汇总） */
+export type TaskNodeKind =
+  | 'reason'
+  | 'retrieve'
+  | 'subgraph'
+  | 'tool'
+  | 'approve'
+  | 'synthesize';
+
+/** 统一任务图计划（task_plan：四个长任务子图与任务图引擎统一推送） */
+export interface TaskPlanEvent {
+  runId: string;
+  /** single=单节点快路径（不画图）；multi=多节点 DAG */
+  mode: 'single' | 'multi';
+  nodes: Array<{
+    nodeId: string;
+    kind: TaskNodeKind;
+    title: string;
+    instruction: string;
+    capability: string;
+    dependsOn?: string[];
+  }>;
+  budget: { maxRounds: number; deadlineMs: number };
+  source: 'fast_path' | 'supervisor' | 'planner' | 'compiler' | 'degraded';
+}
+
+/**
+ * task_plan → 旧编排计划
+ *
+ * 前端只维护一套 DAG 渲染：把统一计划映射成 OrchestrationPlanEvent，
+ * 节点进度仍由 agent_node（stepId = nodeId）回填。
+ */
+export function taskPlanToOrchestrationPlan(
+  plan: TaskPlanEvent,
+): OrchestrationPlanEvent {
+  // 不截断步骤：旧事件 orchestration_plan 最多 4 步，统一计划最多 8 个节点，
+  // 文档问答等子图骨架超过 4 步，截断会让后半段节点在开始执行前不显示。
+  // 也不过滤 synthesize：任务图的汇总节点是计划里真实存在的节点（挂在依赖之后），
+  // 过滤掉会让前端再补一个固定"汇总"节点——子图根本没有该节点，图就会骗人。
+  const steps = plan.nodes
+    .map((node) => ({
+      stepId: node.nodeId,
+      agentId: node.capability,
+      agentName: node.title,
+      instruction: node.instruction,
+    }));
+  return {
+    runId: plan.runId,
+    kind: 'task_graph',
+    maxRounds: plan.budget?.maxRounds ?? 1,
+    steps:
+      steps.length > 0
+        ? steps
+        : [
+            {
+              stepId: 's1',
+              agentId: 'llm.reason',
+              agentName: '直接回答',
+              instruction: plan.nodes[0]?.instruction ?? '',
+            },
+          ],
+  };
+}
+
 /** 编排运行快照（GET /chat/orchestration-plan 返回，刷新后还原真实 DAG） */
 export interface OrchestrationSnapshot {
-  /** 计划骨架 */
+  /** 计划骨架（旧字段：最多 4 步，长计划会丢步骤） */
   plan: OrchestrationPlanEvent;
+  /** 完整统一任务图（新字段）：存在时优先据此还原 DAG，避免 4 步截断 */
+  taskPlan?: TaskPlanEvent;
   /** 本次运行已发生的节点事件（按到达顺序） */
   events: AgentNodeEvent[];
   /** 运行结果状态：刷新后据此渲染未完成/失败节点 */
@@ -377,6 +450,20 @@ export function handleSSEEvents(
           callbacks.onOrchestrationPlan?.(planEvent);
         } catch (e) {
           console.warn('解析 orchestration_plan 事件失败:', e);
+        }
+        break;
+      }
+      case 'task_plan': {
+        try {
+          const taskPlan: TaskPlanEvent = JSON.parse(event.eventData);
+          // 单节点计划不画图（简单问答保持纯净），多节点映射为现有 DAG 数据
+          if (taskPlan.mode === 'multi') {
+            callbacks.onOrchestrationPlan?.(
+              taskPlanToOrchestrationPlan(taskPlan),
+            );
+          }
+        } catch (e) {
+          console.warn('解析 task_plan 事件失败:', e);
         }
         break;
       }

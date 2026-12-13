@@ -204,4 +204,120 @@ describe('buildOrchestrationGraph', () => {
     expect(findData(nodes, 's3-r2')?.status).toBe('done');
     expect(findData(nodes, 's3-r2')?.instruction).toBe('补充对比维度');
   });
+
+  it('任务图计划（kind=task_graph）不补反思/固定汇总节点，汇总来自计划本身', () => {
+    const taskGraphPlan: OrchestrationPlanEvent = {
+      runId: 'tg_1',
+      kind: 'task_graph',
+      maxRounds: 1,
+      steps: [
+        {
+          stepId: 's1',
+          agentId: 'retrieve.mixed',
+          agentName: '检索：AI 应用平台建设',
+          instruction: '检索：AI 应用平台建设',
+        },
+        {
+          stepId: 's2',
+          agentId: 'llm.reason',
+          agentName: '对比分析',
+          instruction: '对比分析',
+        },
+        {
+          stepId: 'synthesizer',
+          agentId: 'llm.synthesize',
+          agentName: '汇总',
+          instruction: '汇总',
+        },
+      ],
+    };
+    const events: AgentNodeEvent[] = [
+      {
+        phase: 'start',
+        node: 's1',
+        label: '检索：AI 应用平台建设',
+        stepId: 's1',
+        kind: 'step',
+        round: 1,
+      },
+      {
+        phase: 'end',
+        node: 's1',
+        label: '检索：AI 应用平台建设',
+        stepId: 's1',
+        kind: 'step',
+        round: 1,
+        ok: true,
+      },
+      {
+        phase: 'start',
+        node: 'synthesizer',
+        label: '汇总',
+        stepId: 'synthesizer',
+        kind: 'synthesizer',
+        round: 1,
+      },
+      {
+        phase: 'end',
+        node: 'synthesizer',
+        label: '汇总',
+        stepId: 'synthesizer',
+        kind: 'synthesizer',
+        round: 1,
+        ok: true,
+      },
+    ];
+
+    const { nodes } = buildOrchestrationGraph(taskGraphPlan, events, 'running');
+
+    expect(nodes.map((node) => node.id)).toEqual([
+      'planner',
+      's1-r1',
+      's2-r1',
+      'synthesizer-r1',
+    ]);
+    expect(nodes.some((node) => node.data.kind === 'reflection')).toBe(false);
+    expect(findData(nodes, 'planner')?.label).toBe('任务计划');
+    // 任务图没有轮次概念，步骤不再标注"第 N 轮"
+    expect(findData(nodes, 's1-r1')?.subLabel).toBeUndefined();
+    expect(findData(nodes, 'synthesizer-r1')?.status).toBe('done');
+  });
+
+  it('子图节点事件不带 kind/stepId 时，也能按 node 名绑定进度', () => {
+    const frameplan: OrchestrationPlanEvent = {
+      runId: 'tg_2',
+      kind: 'task_graph',
+      maxRounds: 1,
+      steps: [
+        {
+          stepId: 'searcher',
+          agentId: 'retrieve.web',
+          agentName: '检索资料',
+          instruction: '检索资料',
+        },
+        {
+          stepId: 'merger',
+          agentId: 'llm.reason',
+          agentName: '合并资料',
+          instruction: '合并资料',
+        },
+      ],
+    };
+    // 长任务子图的 agent_node 只带 node/label，没有 kind/stepId
+    const events: AgentNodeEvent[] = [
+      { phase: 'start', node: 'searcher', label: '检索资料' },
+      { phase: 'end', node: 'searcher', label: '检索资料', ok: true },
+      { phase: 'start', node: 'merger', label: '合并资料' },
+    ];
+
+    const { nodes } = buildOrchestrationGraph(frameplan, events, 'running');
+
+    expect(nodes.map((node) => node.id)).toEqual([
+      'planner',
+      'searcher-r1',
+      'merger-r1',
+    ]);
+    expect(findData(nodes, 'searcher-r1')?.status).toBe('done');
+    expect(findData(nodes, 'merger-r1')?.status).toBe('running');
+  });
 });

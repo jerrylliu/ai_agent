@@ -181,4 +181,104 @@ describe('document-ops 工具', () => {
       expect(mockService.updateDocument).not.toHaveBeenCalled();
     });
   });
+
+  /* ====================================================================
+   * executeCompareDocuments
+   * ==================================================================*/
+  describe('executeCompareDocuments', () => {
+    // jest.resetModules() 会重建 'diff' 模块实例，缓存的引用会失效，
+    // 必须在每次 reset 之后重新取当前 mock
+    const getDiffLinesMock = () =>
+      jest.requireMock('diff').diffLines as jest.Mock;
+
+    beforeEach(() => {
+      jest.clearAllMocks();
+    });
+
+    it('应使用 contentText 做对比，而不是读二进制文件字节', async () => {
+      jest.resetModules();
+      const fresh = require('./document-ops');
+      const mockService = {
+        getDocument: jest.fn(async (id: number) =>
+          id === 1
+            ? { id: 1, title: 'A', contentText: '第一行\n第二行' }
+            : { id: 2, title: 'B', contentText: '第一行\n第三行' },
+        ),
+        listVersions: jest.fn(),
+      };
+      fresh.initDocumentTools(mockService);
+      const diffLines = getDiffLinesMock();
+      diffLines.mockReturnValue([
+        { value: '第一行', count: 1 },
+        { value: '第二行', count: 1, removed: true },
+        { value: '第三行', count: 1, added: true },
+      ]);
+
+      const r = await fresh.executeCompareDocuments({
+        documentId1: 1,
+        documentId2: 2,
+      });
+
+      expect(r.success).toBe(true);
+      expect(diffLines).toHaveBeenCalledWith(
+        '第一行\n第二行',
+        '第一行\n第三行',
+      );
+      // contentText 命中时不应再去解析版本文件
+      expect(mockService.listVersions).not.toHaveBeenCalled();
+    });
+
+    it('contentText 为空时应回落到 getVersionText 的解析文本', async () => {
+      jest.resetModules();
+      const fresh = require('./document-ops');
+      const mockService = {
+        getDocument: jest.fn(async (id: number) => ({
+          id,
+          title: `T${id}`,
+          contentText: '',
+        })),
+        listVersions: jest
+          .fn()
+          .mockResolvedValue([{ status: 'active', fileUrl: 'x.pdf' }]),
+        getVersionText: jest.fn().mockResolvedValue('解析后的正文'),
+      };
+      fresh.initDocumentTools(mockService);
+      getDiffLinesMock().mockReturnValue([{ value: '解析后的正文', count: 1 }]);
+
+      const r = await fresh.executeCompareDocuments({
+        documentId1: 1,
+        documentId2: 2,
+      });
+
+      expect(r.success).toBe(true);
+      expect(mockService.getVersionText).toHaveBeenCalledTimes(2);
+      expect(r.similarity).toBe(100);
+    });
+
+    it('解析失败占位文本不得冒充正文，应返回明确失败原因', async () => {
+      jest.resetModules();
+      const fresh = require('./document-ops');
+      const mockService = {
+        getDocument: jest.fn(async (id: number) => ({
+          id,
+          title: `T${id}`,
+          contentText: '',
+        })),
+        listVersions: jest
+          .fn()
+          .mockResolvedValue([{ status: 'active', fileUrl: 'x.pdf' }]),
+        getVersionText: jest.fn().mockResolvedValue('[解析失败: 不支持的格式]'),
+      };
+      fresh.initDocumentTools(mockService);
+
+      const r = await fresh.executeCompareDocuments({
+        documentId1: 1,
+        documentId2: 2,
+      });
+
+      expect(r.success).toBe(false);
+      expect(r.message).toContain('解析失败');
+      expect(getDiffLinesMock()).not.toHaveBeenCalled();
+    });
+  });
 });

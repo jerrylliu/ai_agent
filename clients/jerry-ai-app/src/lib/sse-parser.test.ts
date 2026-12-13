@@ -5,7 +5,12 @@
  */
 
 import { describe, it, expect, vi } from 'vitest';
-import { parseSSEFrames, handleSSEEvents } from './sse-parser';
+import {
+  parseSSEFrames,
+  handleSSEEvents,
+  taskPlanToOrchestrationPlan,
+} from './sse-parser';
+import type { TaskPlanEvent } from './sse-parser';
 
 describe('sse-parser', () => {
   describe('parseSSEFrames', () => {
@@ -433,6 +438,68 @@ describe('sse-parser', () => {
 
       expect(onMetadata).not.toHaveBeenCalled();
       expect(onContent).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('taskPlanToOrchestrationPlan', () => {
+    const taskPlan: TaskPlanEvent = {
+      runId: 'run-1',
+      mode: 'multi',
+      nodes: [
+        {
+          nodeId: 's1',
+          kind: 'retrieve',
+          title: '检索：AI 应用平台建设',
+          instruction: '检索：AI 应用平台建设',
+          capability: 'retrieve.mixed',
+          dependsOn: [],
+        },
+        {
+          nodeId: 's2',
+          kind: 'reason',
+          title: '对比分析',
+          instruction: '对比分析',
+          capability: 'llm.reason',
+          dependsOn: ['s1'],
+        },
+        {
+          nodeId: 'synthesizer',
+          kind: 'synthesize',
+          title: '汇总',
+          instruction: '汇总',
+          capability: 'llm.synthesize',
+          dependsOn: ['s2'],
+        },
+      ],
+      budget: { maxRounds: 1, deadlineMs: 240_000 },
+      source: 'compiler',
+    };
+
+    it('保留全部节点（含汇总节点），不做 4 步截断', () => {
+      const plan = taskPlanToOrchestrationPlan(taskPlan);
+
+      expect(plan.kind).toBe('task_graph');
+      expect(plan.steps.map((step) => step.stepId)).toEqual([
+        's1',
+        's2',
+        'synthesizer',
+      ]);
+    });
+
+    it('超过 4 个节点时仍完整映射', () => {
+      const longPlan: TaskPlanEvent = {
+        ...taskPlan,
+        nodes: Array.from({ length: 7 }, (_, index) => ({
+          nodeId: `n${index + 1}`,
+          kind: 'reason' as const,
+          title: `步骤 ${index + 1}`,
+          instruction: `步骤 ${index + 1}`,
+          capability: 'llm.reason',
+          dependsOn: [],
+        })),
+      };
+
+      expect(taskPlanToOrchestrationPlan(longPlan).steps).toHaveLength(7);
     });
   });
 });

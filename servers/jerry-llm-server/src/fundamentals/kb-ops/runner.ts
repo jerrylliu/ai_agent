@@ -15,7 +15,13 @@ import { AIMessage } from '@langchain/core/messages';
 import type { RunnableConfig } from '@langchain/core/runnables';
 import { logger } from '../logger.js';
 import { getCurrentModelId } from '../model-provider.js';
-import { sendAgentStatus, startHeartbeat, stopHeartbeat } from '../sse-writer.js';
+import {
+  sendAgentStatus,
+  sendTaskPlan,
+  startHeartbeat,
+  stopHeartbeat,
+} from '../sse-writer.js';
+import { buildKbOpsFramePlan } from '../task-graph/frames.js';
 import type { UsageData } from '../usage-data.js';
 import { buildKbOpsGraphCompiled, kbOpsRunContexts } from './graph.js';
 import { KbOpsError } from './errors.js';
@@ -50,6 +56,8 @@ export async function runKbOpsAgent(params: RunKbOpsAgentParams): Promise<AIMess
 
   kbOpsRunContexts.set(runId, ctx);
   const heartbeatTimer = params.res ? startHeartbeat(params.res) : null;
+  // 统一任务图（Phase 0）：推送巡检流水线骨架，agent_node 按 nodeId 回填进度
+  sendTaskPlan(params.res, buildKbOpsFramePlan(runId));
   const graph = buildKbOpsGraphCompiled();
   const config: RunnableConfig = { configurable: { runId } };
 

@@ -16,7 +16,13 @@ import { AIMessage } from '@langchain/core/messages';
 import type { RunnableConfig } from '@langchain/core/runnables';
 import { logger } from '../logger.js';
 import { getCurrentModelId } from '../model-provider.js';
-import { sendAgentStatus, startHeartbeat, stopHeartbeat } from '../sse-writer.js';
+import {
+  sendAgentStatus,
+  sendTaskPlan,
+  startHeartbeat,
+  stopHeartbeat,
+} from '../sse-writer.js';
+import { buildDocQaFramePlan } from '../task-graph/frames.js';
 import type { UsageData } from '../usage-data.js';
 import { buildDocQaGraph, docQaRunContexts, type CompiledDocQaGraph } from './graph.js';
 import { DocQaError } from './errors.js';
@@ -51,6 +57,8 @@ export async function runDocQaAgent(
 
   docQaRunContexts.set(runId, ctx);
   const heartbeatTimer = params.res ? startHeartbeat(params.res) : null;
+  // 统一任务图（Phase 0）：推送质检流水线骨架，agent_node 按 nodeId 回填进度
+  sendTaskPlan(params.res, buildDocQaFramePlan(runId));
   const graph: CompiledDocQaGraph = buildDocQaGraph();
   const config: RunnableConfig = { configurable: { runId } };
 

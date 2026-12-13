@@ -16,7 +16,13 @@ import { AIMessage } from '@langchain/core/messages';
 import type { RunnableConfig } from '@langchain/core/runnables';
 import { logger } from '../logger.js';
 import { getCurrentModelId } from '../model-provider.js';
-import { sendContent, startHeartbeat, stopHeartbeat } from '../sse-writer.js';
+import {
+  sendContent,
+  sendTaskPlan,
+  startHeartbeat,
+  stopHeartbeat,
+} from '../sse-writer.js';
+import { buildEvalOpsFramePlan } from '../task-graph/frames.js';
 import type { UsageData } from '../usage-data.js';
 import { buildEvalOpsGraph, evalOpsRunContexts, type CompiledEvalOpsGraph } from './graph.js';
 import { EvalOpsError } from './errors.js';
@@ -54,6 +60,8 @@ export async function runEvalOpsAgent(
 
   evalOpsRunContexts.set(runId, ctx);
   const heartbeatTimer = params.res ? startHeartbeat(params.res) : null;
+  // 统一任务图（Phase 0）：推送评测流水线骨架，agent_node 按 nodeId 回填进度
+  sendTaskPlan(params.res, buildEvalOpsFramePlan(runId));
   // 客户端断连监听：置取消标记，graph 节点在检查点轮询（bench 子进程轮询处）中止
   const closeListener = params.res
     ? () => {

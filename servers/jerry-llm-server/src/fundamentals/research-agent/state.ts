@@ -76,7 +76,7 @@ export interface ResearchFactCheck {
 /** 引用条目（SSE citations 事件 / UsageData 落库共用形状） */
 export interface ResearchCitation {
   ref: number;
-  /** kb 用文档 id；web 无文档 id 置空串（UsageData.citations 契约要求 string） */
+  /** kb 用文档 id；web 用 url 兜底（citations 出口契约要求非空，空串会丢弃整批引用） */
   documentId: string;
   title: string;
   snippet: string;
@@ -124,7 +124,9 @@ export const FactCheckerOutputSchema = z.object({
   missingQuestions: z
     .array(z.string().min(1).max(200))
     .max(3)
-    .describe('证据缺口的补充检索问题（最多 3 条；passed=true 时必须为空数组）'),
+    .describe(
+      '证据缺口的补充检索问题（最多 3 条；passed=true 时必须为空数组）',
+    ),
   reason: z.string().max(300).describe('判定理由（一句话）'),
 });
 export type FactCheckerOutput = z.infer<typeof FactCheckerOutputSchema>;

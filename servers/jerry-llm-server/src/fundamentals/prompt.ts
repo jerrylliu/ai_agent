@@ -46,6 +46,8 @@ import {
   ResearchAgentError,
 } from './research-agent/index.js';
 import { runOrchestrator } from './orchestrator/index.js';
+import { compileTaskPlan } from './task-graph/compiler.js';
+import { runTaskGraph } from './task-graph/engine.js';
 import { runEvalOpsAgent } from './eval-ops/index.js';
 import { runDocQaAgent } from './doc-qa/index.js';
 import { runKbOpsAgent } from './kb-ops/index.js';
@@ -493,12 +495,106 @@ export const promptTemplate = async (
     requestDecision.allowedSideEffectTools.clear();
   }
 
-  // ==================== 多轮多 Agent 编排（P2） ====================
+  // ==================== 统一任务图（Task Graph） ====================
   // 位置：所有显式专家分支之后、FC 主链路之前。
-  //   - 显式触发的研究/质检/评测/知识库运维优先走各自专属链路
-  //   - 编排只接管"本应由 general 处理"的复杂问题，避免抢占专家入口
-  //   - planner 判定为单步时 runOrchestrator 返回 null，这里静默回落 FC
+  //   1) 显式专家（研究/评测/文档问答/知识库运维）仍走各自子图，不抢入口
+  //   2) 其余请求先编译成计划：多节点 → 任务图引擎；单节点 → 快路径交回 FC
+  //   3) 旧多轮编排仅在 TASK_GRAPH_ENABLED=false 时启用（回滚开关）
   {
+    const routingRole = supervisorRouting?.agent.role;
+    const isSubgraphRole =
+      routingRole === 'research' ||
+      routingRole === 'eval-ops' ||
+      routingRole === 'doc-qa' ||
+      routingRole === 'kb-ops';
+
+    if (
+      config.taskGraphEnabled &&
+      !isSubgraphRole &&
+      modelInfo.supportsFunctionCalling &&
+      resolvedPromptText.length > 0 &&
+      effectiveImages.length === 0 // 任务图 v1 只处理纯文本
+    ) {
+      const questionForPlan = documentContext
+        ? `${resolvedPromptText}\n\n${documentContext}`
+        : resolvedPromptText;
+      // 编译只看用户话语：附件正文里的引号词不能被当成检索目标；
+      // 完整材料（含附件）只交给执行引擎作为输入
+      const plan = compileTaskPlan({
+        question: resolvedPromptText,
+        routingRole,
+        deliverableTools: Array.isArray(requestDecision.deliverableTools)
+          ? [...requestDecision.deliverableTools]
+          : [],
+        hasSearchAct: requestDecision.acts.some((act) => act.type === 'search'),
+        hasSideEffect: requestDecision.allowedSideEffectTools.size > 0,
+      });
+
+      if (plan.mode === 'multi') {
+        const taskGraphLockKey = buildAgentLockKey(
+          'task_graph',
+          userId,
+          sessionId,
+        );
+        if (await tryAcquireAgentLock(taskGraphLockKey)) {
+          try {
+            const result = await runTaskGraph({
+              question: questionForPlan,
+              history: (history ?? []).slice(-6).map((message) => ({
+                role: message.role,
+                content: message.content,
+              })),
+              plan,
+              res,
+              userId,
+              sessionId,
+              // 任务图整体上报用量：内部节点 headless 执行，不重复落库
+              onUsageComplete,
+            });
+            if (result) {
+              await settleCurrentTurnJob();
+              return result;
+            }
+          } catch (err) {
+            logger.warn('任务图执行失败，回落 FC 主链路', {
+              module: 'PromptService',
+              sessionId,
+              runId: plan.runId,
+              error: err instanceof Error ? err.message : String(err),
+            });
+            // 前端据此把流程图定性为失败：已推送的计划不会凭空消失，
+            // 不标记就会和随后的 FC 回答一起显示成"全部完成"
+            sendAgentStatus(res, {
+              phase: 'fallback',
+              agentId: 'task-graph',
+              agentName: '任务流程',
+              reason: 'task_graph_failed',
+            });
+            sendContentReset(res);
+          } finally {
+            await releaseAgentLock(taskGraphLockKey);
+          }
+        } else {
+          logger.info('任务图：本会话已有任务在执行，回落 FC', {
+            module: 'PromptService',
+            sessionId,
+            runId: plan.runId,
+          });
+        }
+      } else {
+        logger.info('任务图：单节点快路径，交回 FC', {
+          module: 'PromptService',
+          sessionId,
+          routingRole,
+          source: plan.source,
+        });
+      }
+    }
+  }
+
+  // ==================== 旧多轮编排（回滚开关） ====================
+  // TASK_GRAPH_ENABLED=false 时启用，保留原有准入与行为，便于线上回滚。
+  if (!config.taskGraphEnabled) {
     const routingRole = supervisorRouting?.agent.role;
     const orchestrationEligible = !routingRole || routingRole === 'general';
     // 工具型交付物（图片/图表/导图/文档）与外部副作用（发邮件/磁盘操作）
@@ -506,15 +602,20 @@ export const promptTemplate = async (
     // 避免在编排里空跑多轮 LLM 却产不出结果。
     const toolOnlyDeliverable = !requestDecision.orchestrationEligible;
     if (
-      toolOnlyDeliverable &&
       config.multiAgentOrchestratorEnabled &&
-      modelInfo.supportsFunctionCalling &&
-      orchestrationEligible
+      modelInfo.supportsFunctionCalling
     ) {
-      logger.info('多轮编排：请求为工具型交付物或外部副作用，跳过编排走 FC 工具循环', {
-        module: 'PromptService',
-        reason: requestDecision.reason,
-      });
+      if (!orchestrationEligible) {
+        logger.info('多轮编排：Supervisor 已分派专家，跳过编排', {
+          module: 'PromptService',
+          routingRole,
+        });
+      } else if (toolOnlyDeliverable) {
+        logger.info('多轮编排：请求为工具型交付物或外部副作用，跳过编排走 FC 工具循环', {
+          module: 'PromptService',
+          reason: requestDecision.reason,
+        });
+      }
     }
     if (
       config.multiAgentOrchestratorEnabled &&

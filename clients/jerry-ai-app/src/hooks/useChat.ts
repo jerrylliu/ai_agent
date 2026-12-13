@@ -40,6 +40,7 @@ import type { AppSettings } from "../stores/settings-store";
 import { useSettingsStore } from "../stores/settings-store";
 import { useConfirmStore } from "../stores/confirm-store";
 import { generateId, generateSessionId } from "../lib/utils";
+import { taskPlanToOrchestrationPlan } from "../lib/sse-parser";
 import { ERROR_MESSAGE } from "../lib/constants";
 import { isTauri, isMobileViewport } from "../lib/window";
 import {
@@ -258,13 +259,17 @@ export function useChat(
 
     // 刷新/切换会话后恢复最近一次编排运行快照（P4）：
     // plan 还原 DAG 骨架，events 还原节点真实进度，status 还原成功/失败结局。
+    // 优先用完整 taskPlan（旧 plan 最多 4 步，长计划刷新后会缺步骤）。
     // 用函数式更新避免"请求返回晚于新一次 SSE 事件"时覆盖实时数据。
     if (!currentSessionId) return;
     let cancelled = false;
     getOrchestrationSnapshot(currentSessionId)
       .then((snapshot) => {
         if (cancelled || !snapshot) return;
-        setOrchestrationPlan((prev) => prev ?? snapshot.plan);
+        const restoredPlan = snapshot.taskPlan
+          ? taskPlanToOrchestrationPlan(snapshot.taskPlan)
+          : snapshot.plan;
+        setOrchestrationPlan((prev) => prev ?? restoredPlan);
         setAgentNodeEvents((prev) =>
           prev.length > 0 ? prev : snapshot.events,
         );
@@ -980,9 +985,11 @@ export function useChat(
     }
     setIsTyping(true);
     isTypingRef.current = true;
-    // 新一轮对话：清空上一轮的多轮编排图，等待本次 orchestration_plan 事件重建
+    // 新一轮对话：清空上一轮的多轮编排图，等待本次 orchestration_plan 事件重建。
+    // agentStatus 同样重置：上一轮的分派/回落文案不能挂在新一轮的 DAG 上方
     setOrchestrationPlan(null);
     setAgentNodeEvents([]);
+    setAgentStatus(null);
     setRestoredOrchestrationStatus(null);
     // 新一轮对话：重置"自动打开"的本轮额度（每轮最多自动打开一次窗口）
     autoOpenedDiskThisRoundRef.current = false;
@@ -1376,8 +1383,9 @@ export function useChat(
       // 流式响应完成，清除工具状态与工作流进度
       setToolStatuses([]);
       setWorkflowStatus(null);
-      // Agent 状态与节点进度同样清空（审查 P0-1/P0-2 修正）
-      setAgentStatus(null);
+      // agentStatus 保留到下一轮：落定的 DAG 上方要显示"由 XX 专家处理 /
+      // 已回落主链路"（清空会导致分派信息在回答结束时消失）；节点列表仍清空，
+      // 落定 DAG 的节点状态由 agentNodeEvents 还原
       setAgentNodes([]);
 
       // 审查 P1-#4 修正（续）：流结束后的 UI 写回同样受会话身份守卫约束。
@@ -1463,8 +1471,8 @@ export function useChat(
       setToolStatuses([]);
       setWorkflowStatus(null);
       workflowStatusRef.current = null;
-      // Agent 状态与节点进度同样清理（异常/取消路径）
-      setAgentStatus(null);
+      // 节点列表清理；agentStatus 保留到下一轮：落定的 DAG 上方要显示
+      // "由 XX 专家处理 / 已回落主链路"，下一轮发送与会话切换时会重置
       setAgentNodes([]);
       abortControllerRef.current = null;
 

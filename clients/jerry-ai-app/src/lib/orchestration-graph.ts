@@ -7,6 +7,11 @@
  * 布局：规划(planner) → 第 1 轮各 step → 反思 → 第 2 轮各 step → 反思 → … → 汇总(synthesizer)。
  * 后端事件的 stepId 是稳定计划标识（s1/s2…），轮次由 round 字段承载；
  * 前端按 (stepId, round) 组合生成节点 id（形如 `s1-r2`），因此多轮执行轨迹完整可见。
+ *
+ * 两种计划形态（plan.kind）：
+ *   - orchestrator（旧多轮编排）：有计划外的"反思"节点和固定的"汇总"节点，按轮次展开；
+ *   - task_graph（统一任务图 / 长任务子图）：节点就是计划里的真实流水线
+ *     （含任务图自己的汇总节点，子图则没有汇总节点），不额外补反思/汇总节点。
  */
 
 import type { Edge, Node } from '@xyflow/react';
@@ -110,20 +115,34 @@ export function buildOrchestrationGraph(
     });
   };
 
-  // 规划节点：计划已到达即视为完成
+  const isTaskGraph = plan.kind === 'task_graph';
+  const planIndex = new Map(plan.steps.map((step, index) => [step.stepId, index]));
+
+  // 规划节点：计划已到达即视为完成。两种形态文案不同：
+  // 任务图没有轮次概念，写"最多 N 轮"会误导。
   pushNode('planner', {
-    label: '规划',
-    subLabel: `最多 ${plan.maxRounds} 轮`,
+    label: isTaskGraph ? '任务计划' : '规划',
+    subLabel: isTaskGraph
+      ? `共 ${plan.steps.length} 个节点`
+      : `最多 ${plan.maxRounds} 轮`,
     status: 'done',
     kind: 'planner',
   });
 
-  const planIndex = new Map(plan.steps.map((step, index) => [step.stepId, index]));
-  // 步骤事件：新契约 kind==='step'，或旧事件的 node/stepId 以 s<数字> 开头
-  const stepEvents = nodeEvents.filter(
-    (event) =>
-      event.kind === 'step' || /^s\d+/.test(event.stepId ?? event.node ?? ''),
-  );
+  // 步骤事件：新契约 kind==='step'，或旧事件的 node/stepId 以 s<数字> 开头，
+  // 或事件节点就是计划内的节点（长任务子图的 searcher/merger 等不带 kind/stepId）。
+  // planner/confirm/cancelled_node 是子图的交互节点，图顶部已有"规划"节点，这里排除避免重复。
+  const stepEvents = nodeEvents.filter((event) => {
+    if (
+      event.node === 'planner' ||
+      event.node === 'confirm' ||
+      event.node === 'cancelled_node'
+    ) {
+      return false;
+    }
+    const key = eventStepKey(event);
+    return event.kind === 'step' || /^s\d+/.test(key) || planIndex.has(key);
+  });
 
   // 实际发生的最大轮次：无事件时至少展示首轮计划骨架
   let maxRound = 1;
@@ -179,7 +198,8 @@ export function buildOrchestrationGraph(
       const info = stepBases.get(base)!;
       pushNode(`${base}-r${round}`, {
         label: info.label,
-        subLabel: `第 ${round} 轮`,
+        // 任务图没有轮次概念，只有多轮编排才标注"第 N 轮"
+        subLabel: isTaskGraph ? undefined : `第 ${round} 轮`,
         status: deriveStatus(stepRoundEvents, streamStatus),
         kind: 'step',
         round,
@@ -187,6 +207,9 @@ export function buildOrchestrationGraph(
         detail: lastDetail(stepRoundEvents),
       });
     }
+
+    // 任务图没有反思环节：硬画一个"反思"节点会让用户以为存在该步骤
+    if (isTaskGraph) continue;
 
     // 每轮一个反思节点：多轮时能清楚看到轮次边界
     const reflectionEvents = nodeEvents.filter(
@@ -206,16 +229,19 @@ export function buildOrchestrationGraph(
     });
   }
 
-  // 汇总节点：流成功结束即完成
-  const synthesizerEvents = nodeEvents.filter(
-    (event) => eventStepKey(event) === 'synthesizer',
-  );
-  pushNode('synthesizer', {
-    label: '汇总',
-    status: deriveStatus(synthesizerEvents, streamStatus),
-    kind: 'synthesizer',
-    detail: lastDetail(synthesizerEvents),
-  });
+  // 汇总节点：仅旧多轮编排有固定的汇总节点（任务图的汇总节点在 plan.steps 里，
+  // 已作为普通步骤节点渲染；长任务子图根本没有汇总节点）
+  if (!isTaskGraph) {
+    const synthesizerEvents = nodeEvents.filter(
+      (event) => eventStepKey(event) === 'synthesizer',
+    );
+    pushNode('synthesizer', {
+      label: '汇总',
+      status: deriveStatus(synthesizerEvents, streamStatus),
+      kind: 'synthesizer',
+      detail: lastDetail(synthesizerEvents),
+    });
+  }
 
   // 边：按轮次流水线顺序连接；指向 running 节点的边做流动动画
   const edges: Edge[] = [];

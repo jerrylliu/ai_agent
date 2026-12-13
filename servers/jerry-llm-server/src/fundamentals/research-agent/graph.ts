@@ -37,7 +37,11 @@ import {
   type BaseCheckpointSaver,
 } from '@langchain/langgraph';
 import type { RunnableConfig } from '@langchain/core/runnables';
-import { AIMessage, HumanMessage, SystemMessage } from '@langchain/core/messages';
+import {
+  AIMessage,
+  HumanMessage,
+  SystemMessage,
+} from '@langchain/core/messages';
 import { logger } from '../logger.js';
 import {
   buildModelConfig,
@@ -78,13 +82,25 @@ const LLM_INVOKE_TIMEOUT_MS = 120 * 1000;
 /** writer 流式生成超时（长报告给宽限） */
 const LLM_STREAM_TIMEOUT_MS = 300 * 1000;
 
-async function withTimeout<T>(promise: Promise<T>, label: string, timeoutMs: number): Promise<T> {
+async function withTimeout<T>(
+  promise: Promise<T>,
+  label: string,
+  timeoutMs: number,
+): Promise<T> {
   let timer: NodeJS.Timeout | undefined;
   try {
     return await Promise.race([
       promise,
       new Promise<never>((_, reject) => {
-        timer = setTimeout(() => reject(new ResearchAgentError(`${label}超时（${Math.round(timeoutMs / 1000)}s）`)), timeoutMs);
+        timer = setTimeout(
+          () =>
+            reject(
+              new ResearchAgentError(
+                `${label}超时（${Math.round(timeoutMs / 1000)}s）`,
+              ),
+            ),
+          timeoutMs,
+        );
       }),
     ]);
   } finally {
@@ -107,7 +123,10 @@ async function plannerNode(
   emitNode(ctx, 'start', 'planner', '拆解研究计划');
 
   const historyText = ctx.recentHistory
-    .map((m) => `${m.role === 'user' ? '用户' : '助手'}: ${m.content.slice(0, 120)}`)
+    .map(
+      (m) =>
+        `${m.role === 'user' ? '用户' : '助手'}: ${m.content.slice(0, 120)}`,
+    )
     .join('\n');
 
   const systemInstruction =
@@ -380,7 +399,9 @@ async function factCheckerNode(
       ctx,
       'end',
       'fact_checker',
-      factCheck.passed ? '证据充分' : `缺 ${factCheck.missingSteps.length} 个证据缺口`,
+      factCheck.passed
+        ? '证据充分'
+        : `缺 ${factCheck.missingSteps.length} 个证据缺口`,
       factCheck.reason,
     );
     return { factCheck, retryCount: state.retryCount + 1 };
@@ -465,7 +486,9 @@ async function writerNode(
     for await (const chunk of stream) {
       // 流式整体超时：单 chunk 间隔过长也算挂死（审查 P1-#2）
       if (Date.now() - lastActivity > LLM_STREAM_TIMEOUT_MS) {
-        throw new ResearchAgentError(`报告撰写流超时（>${Math.round(LLM_STREAM_TIMEOUT_MS / 1000)}s 无新 chunk）`);
+        throw new ResearchAgentError(
+          `报告撰写流超时（>${Math.round(LLM_STREAM_TIMEOUT_MS / 1000)}s 无新 chunk）`,
+        );
       }
       lastActivity = Date.now();
       const delta = extractChunkText(chunk.content);
@@ -528,7 +551,10 @@ function extractChunkText(content: AIMessage['content']): string {
 }
 
 /** 解析 usage_metadata 为 token 计数（缺失字段回退 0） */
-function extractUsage(um: unknown): { inputTokens: number; outputTokens: number } {
+function extractUsage(um: unknown): {
+  inputTokens: number;
+  outputTokens: number;
+} {
   const m = um as { input_tokens?: number; output_tokens?: number } | null;
   return {
     inputTokens: m?.input_tokens ?? 0,
@@ -575,12 +601,12 @@ export function buildResearchGraph(deps?: {
 }
 
 /** 引用编号证据 → SSE/落库共用的 citations 形状 */
-export function toCitations(
-  evidence: NumberedEvidence[],
-): ResearchCitation[] {
+export function toCitations(evidence: NumberedEvidence[]): ResearchCitation[] {
   return evidence.map((ev) => ({
     ref: ev.ref,
-    documentId: ev.documentId ?? '',
+    // web 来源没有文档 id，用 url 作为引用标识：citations 出口契约要求 documentId 非空，
+    // 置空串会让整批引用校验失败（前端来源卡片与角标全部丢失）
+    documentId: ev.documentId ?? ev.url ?? '',
     title: ev.title,
     snippet: ev.snippet,
     url: ev.url,

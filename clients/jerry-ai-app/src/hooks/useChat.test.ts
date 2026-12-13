@@ -507,6 +507,110 @@ describe('useChat', () => {
       ).toBe(true);
     });
 
+    it('流结束后应保留 agentStatus（落定 DAG 上方展示分派/回落状态）', async () => {
+      vi.mocked(api.getModelInfo).mockResolvedValue(mockModelInfo);
+      vi.mocked(api.getSessions).mockResolvedValue([]);
+      vi.mocked(api.saveChatHistory).mockResolvedValue({ id: 1 });
+      vi.mocked(api.updateSessionTitle).mockResolvedValue(undefined);
+
+      const stream = new ReadableStream({
+        start(controller) {
+          controller.enqueue('已回落主链路回答');
+          controller.close();
+        },
+      });
+
+      vi.mocked(api.getAIResponse).mockImplementation(async (...args) => {
+        const options = args[5] as unknown as {
+          onAgentStatus?: (event: {
+            phase: 'dispatch' | 'start' | 'fallback';
+            agentId: string;
+            agentName: string;
+            reason?: string;
+          }) => void;
+        };
+        options.onAgentStatus?.({
+          phase: 'fallback',
+          agentId: 'research_agent',
+          agentName: '深度研究',
+          reason: 'research_agent_failed',
+        });
+        return {
+          stream,
+          usedKnowledgeBase: false,
+          contextCount: 0,
+          sessionAction: null,
+          onToolStatus: null,
+          fileCards: [],
+          documentFailed: [],
+          citations: [],
+        };
+      });
+
+      const { result } = renderHook(() => useChat(false));
+      await waitFor(() => expect(result.current.isLoading).toBe(false));
+
+      await act(() => result.current.sendMessage('深度研究一下'));
+
+      // 落定后 agentStatus 不能被清空：DAG 上方要显示"已回落主链路"
+      expect(result.current.isTyping).toBe(false);
+      expect(result.current.agentStatus?.phase).toBe('fallback');
+      expect(result.current.agentStatus?.agentName).toBe('深度研究');
+    });
+
+    it('下一轮发送应重置上一轮的 agentStatus（不串到新 DAG）', async () => {
+      vi.mocked(api.getModelInfo).mockResolvedValue(mockModelInfo);
+      vi.mocked(api.getSessions).mockResolvedValue([]);
+      vi.mocked(api.saveChatHistory).mockResolvedValue({ id: 1 });
+      vi.mocked(api.updateSessionTitle).mockResolvedValue(undefined);
+
+      let round = 0;
+      vi.mocked(api.getAIResponse).mockImplementation(async (...args) => {
+        round += 1;
+        const options = args[5] as unknown as {
+          onAgentStatus?: (event: {
+            phase: 'dispatch' | 'start' | 'fallback';
+            agentId: string;
+            agentName: string;
+          }) => void;
+        };
+        if (round === 1) {
+          options.onAgentStatus?.({
+            phase: 'dispatch',
+            agentId: 'general',
+            agentName: '通用助手',
+          });
+        }
+        const text = round === 1 ? '第一轮' : '第二轮';
+        const stream = new ReadableStream({
+          start(controller) {
+            controller.enqueue(text);
+            controller.close();
+          },
+        });
+        return {
+          stream,
+          usedKnowledgeBase: false,
+          contextCount: 0,
+          sessionAction: null,
+          onToolStatus: null,
+          fileCards: [],
+          documentFailed: [],
+          citations: [],
+        };
+      });
+
+      const { result } = renderHook(() => useChat(false));
+      await waitFor(() => expect(result.current.isLoading).toBe(false));
+
+      await act(() => result.current.sendMessage('第一问'));
+      expect(result.current.agentStatus?.agentName).toBe('通用助手');
+
+      // 第二轮没有 agent_status 事件：发送时应已清空上一轮状态
+      await act(() => result.current.sendMessage('第二问'));
+      expect(result.current.agentStatus).toBeNull();
+    });
+
     it('流式刷新覆盖临时 AI 消息后应恢复 assistant 气泡', async () => {
       vi.mocked(api.getModelInfo).mockResolvedValue(mockModelInfo);
       vi.mocked(api.getSessions).mockResolvedValue([]);

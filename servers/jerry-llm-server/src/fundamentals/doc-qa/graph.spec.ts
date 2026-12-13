@@ -53,6 +53,7 @@ jest.mock('../model-provider.js', () => ({
 
 jest.mock('../sse-writer.js', () => ({
   sendAgentNode: jest.fn(),
+  sendTaskPlan: jest.fn(),
   sendContent: jest.fn(),
   startHeartbeat: jest.fn().mockReturnValue(null),
   stopHeartbeat: jest.fn(),

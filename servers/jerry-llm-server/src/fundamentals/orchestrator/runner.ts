@@ -140,6 +140,7 @@ export async function runOrchestrator(
   // res 缺失（headless 研究调用）时函数内部 no-op，无需额外判断。
   const planEvent = {
     runId,
+    kind: 'orchestrator' as const,
     maxRounds: config.orchestratorMaxRounds,
     steps: steps.map((s, i) => ({
       stepId: `s${i + 1}`,

@@ -15,6 +15,88 @@ import type { OrchestrationStreamStatus } from "../../lib/orchestration-graph";
 const OrchestrationGraph = React.lazy(() => import("./OrchestrationGraph"));
 import { DEFAULT_AI_AVATAR_URL } from "../../lib/constants";
 
+/** 编排分派/回落文案：DAG 状态条与文本进度面板共用，避免两处各写一份 */
+function AgentStatusLabel({
+  status,
+  running = true,
+}: {
+  status?: AgentStatusEvent | null;
+  /** 流是否仍在执行：结束后不再转圈，改成静态完成标记 */
+  running?: boolean;
+}) {
+  if (status?.phase === "fallback") {
+    return (
+      <span className="text-amber-500">
+        ⚠ {status.agentName} 执行异常，已回落主链路
+      </span>
+    );
+  }
+  return (
+    <>
+      {running ? (
+        <svg
+          className="animate-spin h-3 w-3 flex-shrink-0"
+          xmlns="http://www.w3.org/2000/svg"
+          fill="none"
+          viewBox="0 0 24 24"
+        >
+          <circle
+            className="opacity-25"
+            cx="12"
+            cy="12"
+            r="10"
+            stroke="currentColor"
+            strokeWidth="4"
+          ></circle>
+          <path
+            className="opacity-75"
+            fill="currentColor"
+            d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"
+          ></path>
+        </svg>
+      ) : null}
+      {/* min-w-0 + break-words：窄屏（手机）下长文案折行，不撑破气泡 */}
+      <span className="min-w-0 break-words">
+        {status?.agentName
+          ? running
+            ? status.phase === "dispatch"
+              ? `已分派给 ${status.agentName}`
+              : `${status.agentName} 执行中`
+            : `由 ${status.agentName} 处理`
+          : "Agent 编排执行中"}
+      </span>
+    </>
+  );
+}
+
+/**
+ * 分派状态条（挂在 DAG 上方）
+ *
+ * DAG 只表达流水线，不体现"这次派给了哪个专家"；此前有 DAG 时整块状态面板被
+ * 替换掉，分派对象与回落告警就都看不到了。状态条只保留一行，节点进度交给 DAG，
+ * 不重复渲染节点列表。
+ */
+function AgentStatusBar({
+  status,
+  running = true,
+}: {
+  status: AgentStatusEvent;
+  running?: boolean;
+}) {
+  const fallback = status.phase === "fallback";
+  return (
+    <div
+      className={`flex items-center gap-1.5 rounded-md border px-2 py-1 text-xs font-medium ${
+        fallback
+          ? "border-amber-500/40 bg-amber-500/10"
+          : "border-border bg-muted/40"
+      }`}
+    >
+      <AgentStatusLabel status={status} running={running} />
+    </div>
+  );
+}
+
 interface MessageListProps {
   messages: Message[];
   isTyping: boolean;
@@ -236,15 +318,21 @@ const MessageList: React.FC<MessageListProps> = ({
                   orchestrationPlan &&
                   message.role === 'assistant' &&
                   virtualItem.index === messages.length - 1 ? (
-                    <React.Suspense fallback={null}>
-                      <OrchestrationGraph
-                        plan={orchestrationPlan}
-                        nodeEvents={agentNodeEvents}
-                        streamStatus={orchestrationStreamStatus}
-                        collapsible
-                        defaultCollapsed
-                      />
-                    </React.Suspense>
+                    <div className="space-y-2">
+                      {/* 分派状态与 DAG 并存：DAG 不能表达"派给了谁 / 是否回落" */}
+                      {agentStatus && (
+                        <AgentStatusBar status={agentStatus} running={false} />
+                      )}
+                      <React.Suspense fallback={null}>
+                        <OrchestrationGraph
+                          plan={orchestrationPlan}
+                          nodeEvents={agentNodeEvents}
+                          streamStatus={orchestrationStreamStatus}
+                          collapsible
+                          defaultCollapsed
+                        />
+                      </React.Suspense>
+                    </div>
                   ) : undefined
                 }
               />
@@ -261,9 +349,10 @@ const MessageList: React.FC<MessageListProps> = ({
               <AvatarFallback>AI</AvatarFallback>
             </Avatar>
             <div className="bg-card border border-gray-200 dark:border-slate-600 rounded-lg p-3 cyberpunk-ai-msg">
-              {/* 多轮编排：有计划时用 DAG 替换文本进度面板；旧研究 Agent 仍走文本面板 */}
+              {/* 多轮编排：有计划时用 DAG 替换节点列表，分派状态保留在 DAG 上方一行 */}
               {orchestrationPlan ? (
-                <div className="mb-2">
+                <div className="mb-2 space-y-2">
+                  {agentStatus && <AgentStatusBar status={agentStatus} />}
                   <React.Suspense fallback={null}>
                     <OrchestrationGraph
                       plan={orchestrationPlan}
@@ -276,23 +365,7 @@ const MessageList: React.FC<MessageListProps> = ({
                 (agentStatus || agentNodes.length > 0) && (
                 <div className="mb-2 rounded-md border border-border bg-muted/40 p-2">
                   <div className="flex items-center gap-1.5 text-xs font-medium">
-                    {agentStatus?.phase === 'fallback' ? (
-                      <span className="text-amber-500">⚠ {agentStatus.agentName} 执行异常，已回落主链路</span>
-                    ) : (
-                      <>
-                        <svg className="animate-spin h-3 w-3 flex-shrink-0" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24">
-                          <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4"></circle>
-                          <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path>
-                        </svg>
-                        <span>
-                          {agentStatus?.agentName
-                            ? agentStatus.phase === 'dispatch'
-                              ? `已分派给 ${agentStatus.agentName}`
-                              : `${agentStatus.agentName} 执行中`
-                            : 'Agent 编排执行中'}
-                        </span>
-                      </>
-                    )}
+                    <AgentStatusLabel status={agentStatus} running={isTyping} />
                   </div>
                   <div className="mt-1 flex flex-col space-y-1">
                     {agentNodes.map((node) => (

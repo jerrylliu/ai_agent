@@ -19,6 +19,7 @@
 import { logger } from '../logger.js';
 import { getRedis } from '../redis-client.js';
 import type { AgentNodeEvent, OrchestrationPlanEvent } from '../sse-writer.js';
+import type { TaskPlan } from '../task-graph/schema.js';
 
 /** 编排运行状态（与前端 OrchestrationStreamStatus 对齐） */
 export type OrchestrationRunStatus = 'running' | 'done' | 'failed';
@@ -27,6 +28,11 @@ export type OrchestrationRunStatus = 'running' | 'done' | 'failed';
 export interface OrchestrationSnapshot {
   /** 计划骨架（s1..sN + maxRounds） */
   plan: OrchestrationPlanEvent;
+  /**
+   * 统一任务图的完整计划（可选）
+   * 旧结构最多 4 步，任务图最多 8 个节点：只存旧结构会让刷新后的长计划缺步骤
+   */
+  taskPlan?: TaskPlan;
   /** 已发生的节点事件，供前端还原每个节点的完成/失败状态 */
   events: AgentNodeEvent[];
   /** 运行结果状态 */
