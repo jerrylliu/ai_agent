@@ -40,6 +40,13 @@ servers/jerry-llm-server/storage/research/
 /调试速查.md
 python-services/rag-eval/README.md
 
+# 面试问答整理稿（个人资料，不入公开仓库）
+/*面试问答*.md
+
+# 演示/方案类 Markdown（只留本地：量子编辑器讲解稿、引用溯源方案）
+clients/jerry-ai-app/src/components/Quantum/*.md
+servers/jerry-llm-server/docs/citation-*.md
+
 # showcase（本地展示用目录）
 showcase/
 
@@ -130,3 +137,4 @@ vivo面试题库.md
 
 # 评测运行报告（时间戳产物，不入库）
 servers/jerry-llm-server/scripts/eval/reports/
+citation-test-data/研发工具导航清单-带序号.md
