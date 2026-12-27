@@ -3,6 +3,20 @@
 /* ==================== Tailwind CSS 基础导入 ==================== */
 @import "tailwindcss";
 
+/* ==================== 量子编辑器画布 color-scheme 钉住 ====================
+   xy-theme 的 .react-flow 声明了 color-scheme: light dark + light-dark(透明, #141414)，
+   会跟随"系统"深浅色：系统深色 + 应用浅色时画布变黑底、与浅色 UI 割裂。
+   这里按应用主题（html.dark class）钉死画布的 color-scheme，
+   (0,2,0) 特异性压过 xy-theme 的 (0,1,0)，不受样式加载顺序影响 */
+.quantum-editor .react-flow {
+  color-scheme: light;
+}
+
+.dark .quantum-editor .react-flow {
+  color-scheme: dark;
+}
+
+
 /* ==================== 暗色模式自定义变体 ==================== */
 /* 当父元素包含 .dark 类时，应用暗色主题样式 */
 @custom-variant dark (&:is(.dark *));

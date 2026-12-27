@@ -2,6 +2,7 @@
 import { API_ENDPOINTS, API_BASE_URL } from './constants';
 import { Session, Message } from '../types/session';
 import type { CitationItem, DeliveryReceipt } from '../types/session';
+import type { GateInstance, QuantumCommandResultDto } from '../types/quantum';
 import type { AppVersionInfo } from '../types/update';
 import type {
   DiskChatRequest,
@@ -1898,6 +1899,19 @@ export interface DocumentVersionItem {
   uploadedBy: string;
   createdAt: string;
   updatedAt: string;
+  /**
+   * PDF 解析质量报告（Phase 2.6 门禁，仅 PDF 版本可能非空）：
+   * verdict='low' 时版本时间线标记"解析质量较低"；
+   * reject 级在上传入口已被拦截，不会出现在版本列表中
+   */
+  parseQuality?: {
+    extractableRatio: number | null;
+    mojibakeRate: number;
+    verdict: 'pass' | 'low' | 'reject';
+    reasons: string[];
+    textChars: number;
+    baselineChars: number | null;
+  } | null;
 }
 
 /** 发布接口的扫描门禁结果（扫描关闭时为 null） */
@@ -2121,6 +2135,30 @@ export async function approveScanReview(
   return handleResponse<{ success: boolean; version: DocumentVersionItem }>(
     response,
   );
+}
+
+/** 批量复核通过结果（单条失败不中断其余条目，失败项保留在复核队列） */
+export interface BulkApproveScanReviewResult {
+  success: boolean;
+  /** 本次成功通过并发布的版本 id 列表 */
+  approvedVersionIds: number[];
+  /** 失败条目明细（保留在复核队列中） */
+  failed: Array<{
+    versionId: number;
+    documentTitle: string;
+    versionNumber: number;
+    error: string;
+  }>;
+}
+
+/** 批量复核通过（全部确认）：串行放行复核队列中全部待复核版本 */
+export async function approveAllScanReviews(): Promise<BulkApproveScanReviewResult> {
+  const response = await apiFetch(`${API_ENDPOINTS.DOCUMENTS}/scan/approve-all`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...getAuthHeaders() },
+    body: JSON.stringify({ operator: 'reviewer' }),
+  });
+  return handleResponse<BulkApproveScanReviewResult>(response);
 }
 
 /** 复核拒绝：该版本不允许发布入库 */
@@ -4389,4 +4427,23 @@ export async function updateDiskDeliveryRecipients(
     },
   );
   return handleResponse<DiskReportTaskView>(response);
+}
+
+/**
+ * POST /quantum/command：AI 量子指令解析
+ *
+ * 自然语言指令 + 当前线路快照 → 后端 LLM 结构化输出（zod 校验）→
+ * 画布操作序列 + 物理解读文案。isQuantumCommand=false 时调用方应回落普通聊天链路。
+ */
+export async function callQuantumCommand(
+  message: string,
+  gates: GateInstance[],
+): Promise<QuantumCommandResultDto> {
+  const response = await apiFetch(`${API_BASE_URL}/quantum/command`, {
+    method: 'POST',
+    headers: { ...getAuthHeaders(), 'Content-Type': 'application/json' },
+    body: JSON.stringify({ message, gates }),
+    signal: AbortSignal.timeout(30_000),
+  });
+  return handleResponse<QuantumCommandResultDto>(response);
 }

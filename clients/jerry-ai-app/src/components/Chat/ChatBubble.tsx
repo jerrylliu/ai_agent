@@ -6,28 +6,40 @@ import { FileCard } from "./FileCard";
 import { DiskActionCard } from "./DiskActionCard";
 import { PopupMenu, type PopupMenuItem } from "../ui/popup-menu";
 import { formatTime, sanitizeMessageContent } from "../../lib/utils";
-import type { Message, MessageAttachment, DocumentFailure, MessageDocumentCard, WorkflowProgress, CitationItem, DeliveryReceipt } from "../../types/session";
+import { buildCitationAnchorPayload, prepareChatMarkdown } from "../../lib/citation-markdown";
+import type { Message, MessageAttachment, DocumentFailure, MessageDocumentCard, WorkflowProgress, CitationItem, CitationSpan, DeliveryReceipt } from "../../types/session";
 import { submitFeedback, getDocumentVersions, exportVersion, getDocumentByTitle } from "../../lib/api";
 import { openEditorWithContent, openEditorWindow, isMobileViewport } from "../../lib/window";
+import { useToastStore } from "../../stores/toast-store";
 
 /* ============== 引用溯源锚点 ============== */
 
 /**
- * 传给编辑器的锚点原始字符数。
- * 编辑器侧会先去除全部空白，再按 [60, 40, 25] 长度阶梯逐档匹配以提升容错；
- * 这里取 120 而非 60，确保归一化后仍有足够字符撑满首档精确匹配——
- * PDF/Word 解析出的文本含较多换行与空格，60 个原始字符去空白后可能只剩 40 余字，
- * 会使阶梯退化为单档、失去容错空间。
+ * 引用定位锚点最大长度：chunk 全文可能几百字，直接整段传会撑大跨窗口参数
+ * （浏览器降级路径走 URL query）；2000 字足以覆盖绝大多数 chunk，
+ * 超长部分截断后编辑器侧仍有后缀阶梯 + 滑窗兜底。
+ * 另有 span（已验证片段）时以 span.end 为下限，保证坐标不越出截断后的 chunk。
  */
-const CITATION_ANCHOR_CHARS = 120;
+const CITATION_ANCHOR_MAX_CHARS = 2000;
 
 /**
- * 聊天态 markdown 前处理（渲染前对 message.content 的唯一改写点）：
+ * 角标点击携带的定位信息（来自服务端引用契约或旧消息兼容提示）
+ * - span：服务端验证过的原文片段坐标（新消息主路径，坐标定位）
+ * - hint：旧消息（无 spans）的句子提示（兼容兜底，客户端文本匹配）
+ */
+export interface CitationAnchorTarget {
+  span?: CitationSpan | null;
+  hint?: string | null;
+}
+
+/**
+ * 聊天态 markdown 前处理（渲染前对 message.content 的唯一改写点，纯函数实现在
+ * lib/citation-markdown.ts，与编辑器侧的载荷解析共用格式约定）：
  *   1. sanitizeMessageContent —— 移除 think 块 / 残留 DSML 工具调用控制标签
  *      （模型泄漏的控制标记不应展示给用户，lib/utils）；
- *   2. 引用标注替换 —— （【文档 X】）→ [X](#cite-X) 占位链接，由
- *      MarkdownRenderer 的 components.a 拦截渲染为角标 chip（渲染约定见
- *      MarkdownRenderer 顶部注释）。
+ *   2. 引用标注替换 —— （【文档 X】）→ [X](#cite-X-occ) 占位链接（occ 为该
+ *      refNum 的出现序号），由 MarkdownRenderer 的 components.a 拦截渲染为
+ *      角标 chip；序号与后端 spans 的 occurrence 同源，用于绑定已验证片段。
  *
  * 之所以放在聊天侧而不是渲染器里：文档预览走同一个渲染器，但文档正文
  * 合法包含 DSML 字面量与【文档 X】字样，过滤/替换会篡改文档内容
@@ -36,29 +48,70 @@ const CITATION_ANCHOR_CHARS = 120;
  *
  * 引用替换跳过代码围栏（``` 分节，奇数索引为围栏块，含流式未闭合的围栏）。
  */
-const CITATION_TEXT_RE = /（?【文档\s*(\d+)】）?/g;
-
-function prepareChatMarkdown(content: string): string {
-  const sanitized = sanitizeMessageContent(content);
-  const parts = sanitized.split(/(```[\s\S]*?(?:```|$))/g);
-  return parts
-    .map((part, i) =>
-      i % 2 === 1 ? part : part.replace(CITATION_TEXT_RE, '[$1](#cite-$1)'),
-    )
-    .join('');
-}
 
 /**
- * 打开编辑器并定位到该条引用对应的原文片段（点击与键盘两个入口共用，保证行为一致）
- * @param citation 引用条目（取 snippet 作为锚点、title 作为窗口标题）
+ * 打开编辑器并定位到该条引用对应的原文片段（点击与键盘两个入口共用，保证行为一致）。
+ * 先做文档存在性检查（plan 5.0b）：历史消息的 citation 持有旧 documentId，
+ * 文档已被删除时打开编辑器会得到一个空文档窗口——检查失败则提示并中止，
+ * 不进入编辑器、不崩溃、不静默。
+ * @param citation 引用条目
  * @param docIdNum 已校验为正整数的文档 ID
+ * @param target 角标定位目标（span 为服务端快路径；hint 为编辑器搜索兜底线索；都无则 chunk 级）
  */
-function openCitationSource(citation: CitationItem, docIdNum: number): void {
+async function openCitationSource(
+  citation: CitationItem,
+  docIdNum: number,
+  target?: CitationAnchorTarget,
+): Promise<void> {
+  // plan 5.0b：文档存在性检查（getDocumentVersions 对已删除文档 404）
+  try {
+    await getDocumentVersions(docIdNum);
+  } catch {
+    useToastStore
+      .getState()
+      .showFeedbackToast(
+        '来源文档已删除或无法访问，无法定位原文',
+        Math.round(window.innerWidth / 2),
+        48,
+      );
+    return;
+  }
+  // chunk 全文锚点（定位主范围，也是无 span 时的兜底高亮范围）；历史消息退化为 snippet
+  const content = citation.content ?? citation.snippet;
+  // 图片引用（plan 4.5）：定位主键是 imageIndex（编辑器图片节点属性查找），
+  // anchorSectionText 为节点查不到时的降级锚点——不走 span/hint 文本坐标体系
+  if (citation.kind === 'image') {
+    const payload = buildCitationAnchorPayload({
+      chunk: content.slice(0, CITATION_ANCHOR_MAX_CHARS),
+      imageIndex: citation.imageIndex ?? null,
+      anchorSectionText: citation.anchorSectionText ?? null,
+      versionId: citation.versionId ?? null,
+    });
+    void openEditorWindow(
+      docIdNum,
+      `${citation.title} - 查看`,
+      undefined,
+      payload,
+    );
+    return;
+  }
+  // span 偏移相对 citation.content 起点：截断长度必须覆盖 span 结束位置，
+  // 否则编辑器按坐标换算会越界（正常 chunk 远小于 2000，此下限仅防超长 chunk）
+  const maxChars = target?.span
+    ? Math.max(CITATION_ANCHOR_MAX_CHARS, target.span.end)
+    : CITATION_ANCHOR_MAX_CHARS;
+  const chunkAnchor = content.slice(0, maxChars);
+  const payload = buildCitationAnchorPayload({
+    chunk: chunkAnchor,
+    span: target?.span ?? null,
+    hint: target?.hint ?? null,
+    versionId: citation.versionId ?? null,
+  });
   void openEditorWindow(
     docIdNum,
     `${citation.title} - 查看`,
     undefined,
-    citation.snippet.slice(0, CITATION_ANCHOR_CHARS),
+    payload,
   );
 }
 
@@ -502,13 +555,15 @@ function CitationSources({ citations }: { citations: CitationItem[] }) {
             >
               <div className="flex items-center gap-1.5 min-w-0">
                 <span className="citation-chip shrink-0 inline-flex items-center px-1 rounded bg-blue-50 dark:bg-blue-950/50 text-blue-600 dark:text-blue-400 text-[10px] font-medium">
-                  [{c.ref}]
+                  {c.kind === 'image' ? `[图${c.ref}]` : `[${c.ref}]`}
                 </span>
                 <span className="citation-glow min-w-0 text-xs font-medium truncate" title={c.title}>
                   {c.title}
                 </span>
-                {/* 跳转原文入口：卡片根是 button，内部不能嵌套 button，用 span role=button + stopPropagation */}
-                {canOpenSource && (
+                {/* 跳转原文入口：卡片根是 button，内部不能嵌套 button，用 span role=button + stopPropagation。
+                    locatable=false（引用校验失败）时不显示入口——点击必跳错位置，
+                    宁可隐藏入口不给错定位（plan 3.5 与角标点击降级同语义） */}
+                {canOpenSource && c.locatable !== false && (
                   <span
                     role="button"
                     tabIndex={0}
@@ -517,13 +572,13 @@ function CitationSources({ citations }: { citations: CitationItem[] }) {
                     onClick={(e) => {
                       e.stopPropagation();
                       // 编辑器窗口打开后滚动高亮到该片段位置（引用定位闭环）
-                      openCitationSource(c, docIdNum);
+                      void openCitationSource(c, docIdNum);
                     }}
                     onKeyDown={(e) => {
                       if (e.key === "Enter" || e.key === " ") {
                         e.preventDefault();
                         e.stopPropagation();
-                        openCitationSource(c, docIdNum);
+                        void openCitationSource(c, docIdNum);
                       }
                     }}
                   >
@@ -533,11 +588,13 @@ function CitationSources({ citations }: { citations: CitationItem[] }) {
                 )}
               </div>
               <p
-                className={`mt-1 text-xs text-muted-foreground leading-relaxed break-words ${
-                  expanded ? "" : "line-clamp-2"
+                className={`mt-1 text-xs text-muted-foreground leading-relaxed break-words whitespace-pre-line ${
+                  // 展开时优先显示 chunk 全文（新消息有 content），限高滚动防长文撑爆卡片；
+                  // 历史消息无 content 退化为 snippet（原本展开即全文，行为不变）
+                  expanded ? "max-h-64 overflow-y-auto" : "line-clamp-2"
                 }`}
               >
-                {c.snippet}
+                {c.content ?? c.snippet}
               </p>
             </button>
           );
@@ -581,9 +638,9 @@ const ChatBubble: React.FC<ChatBubbleProps> = ({
   // 局部管理 attachments 的变更（删除/收藏），不需要冒泡到 useChat
   const [localAttachments, setLocalAttachments] = useState<MessageAttachment[] | undefined>(message.attachments);
 
-  // 聊天态 markdown 前处理（卫生过滤 + 引用标注），见 prepareChatMarkdown 注释；
+  // 聊天态 markdown 前处理（卫生过滤 + 引用标注 + 句子提取），见顶部注释；
   // memo 化：流式渲染高频重渲染时不重复执行正则
-  const displayContent = useMemo(
+  const { markdown: displayContent, sentences: citationSentences } = useMemo(
     () => prepareChatMarkdown(message.content),
     [message.content],
   );
@@ -613,6 +670,21 @@ const ChatBubble: React.FC<ChatBubbleProps> = ({
       prev?.map(a => a.key === key ? { ...a, favorited } : a),
     );
   }, []);
+
+  /**
+   * 正文角标点击跳转（MarkdownRenderer 回调）：与"查看原文"入口同一逻辑。
+   * target 由渲染侧按角标出现序号解析（citation.spans 中的已验证 span 优先，
+   * 旧消息退化为句子提示 hint），使同一引用的多次点击各自定位到实际引用的片段。
+   * 非数字 documentId（占位兜底值）无法定位文档，静默忽略（悬停弹层仍可用）
+   */
+  const handleOpenCitation = useCallback(
+    (citation: CitationItem, target?: CitationAnchorTarget) => {
+      const docIdNum = Number.parseInt(citation.documentId, 10);
+      if (!Number.isFinite(docIdNum) || docIdNum <= 0) return;
+      void openCitationSource(citation, docIdNum, target);
+    },
+    [],
+  );
 
   const attachments = localAttachments;
 
@@ -652,7 +724,13 @@ const ChatBubble: React.FC<ChatBubbleProps> = ({
                     校验中
                   </div>
                 )}
-                <MarkdownRenderer citations={message.citations}>{displayContent}</MarkdownRenderer>
+                <MarkdownRenderer
+                  citations={message.citations}
+                  citationSentences={citationSentences}
+                  onOpenCitation={handleOpenCitation}
+                >
+                  {displayContent}
+                </MarkdownRenderer>
                 {/* 多轮编排 DAG：本次回答的执行过程回看，随正文同气泡展示（流式期间在打字气泡中实时展示） */}
                 {orchestrationSlot && <div className="mt-2">{orchestrationSlot}</div>}
                 {/* 参考来源卡片（RAG 引用定位，与正文角标 [X] 编号对应） */}

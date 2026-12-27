@@ -41,6 +41,22 @@ export const ImageNode = Node.create<ImageNodeOptions>({
         default: null,
         parseHTML: (element: HTMLElement) => element.getAttribute('title'),
       },
+      /**
+       * 图片在文档内的序号（plan 4.5 图片引用定位，0 基）：服务端导入链路
+       * （html-to-tiptap 的 data-asset-index / markdown-to-tiptap 的占位符
+       * 配对表）写入，与图片描述块 image_source_index 元数据同源。引用定位
+       * 优先按本属性精确查找图片节点；缺失（旧文档/手动插图）时降级按
+       * anchorSectionText 文本定位。手动插图无此属性 → null（不参与查找）。
+       */
+      imageIndex: {
+        default: null,
+        parseHTML: (element: HTMLElement) => {
+          const raw = element.getAttribute('data-image-index');
+          if (raw === null) return null;
+          const idx = Number.parseInt(raw, 10);
+          return Number.isInteger(idx) && idx >= 0 ? idx : null;
+        },
+      },
     };
   },
 
@@ -63,10 +79,17 @@ export const ImageNode = Node.create<ImageNodeOptions>({
   },
 
   renderHTML({ HTMLAttributes }) {
-    // max-width 由 CSS 类控制（.editor-image，见 new.css），避免超宽图片撑破编辑区
+    // max-width 由 CSS 类控制（.editor-image，见 new.css），避免超宽图片撑破编辑区；
+    // data-image-index 落 DOM（imageIndex 有值时），供引用定位调试与 DOM 查询
+    const attrs: Record<string, unknown> = { ...HTMLAttributes };
+    if (typeof attrs.imageIndex === 'number') {
+      attrs['data-image-index'] = attrs.imageIndex;
+    } else {
+      delete attrs.imageIndex;
+    }
     return [
       'img',
-      mergeAttributes(HTMLAttributes, {
+      mergeAttributes(attrs, {
         class: 'editor-image',
         draggable: 'false',
       }),

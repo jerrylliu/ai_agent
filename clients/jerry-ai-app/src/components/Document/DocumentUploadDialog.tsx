@@ -28,6 +28,8 @@ const ACCEPTED_EXTENSIONS = [
   '.pdf',
   '.doc',
   '.docx',
+  '.xlsx',
+  '.xls',
   '.csv',
   '.json',
   '.html',
@@ -289,7 +291,7 @@ export function DocumentUploadDialog({
                 type="file"
                 className="hidden"
                 onChange={handleFileSelect}
-                accept=".txt,.md,.pdf,.doc,.docx,.csv,.json,.html"
+                accept=".txt,.md,.pdf,.doc,.docx,.xlsx,.xls,.csv,.json,.html"
               />
               {file ? (
                 <div className="flex items-center justify-center gap-2">
@@ -309,7 +311,7 @@ export function DocumentUploadDialog({
                     {isMobile ? '点击选择文件' : '点击选择文件或拖拽到此处'}
                   </p>
                   <p className="text-xs text-muted-foreground mt-1">
-                    支持 TXT, MD, PDF, DOC, DOCX, CSV, JSON, HTML
+                    支持 TXT, MD, PDF, DOC, DOCX, XLSX, XLS, CSV, JSON, HTML
                   </p>
                 </div>
               )}

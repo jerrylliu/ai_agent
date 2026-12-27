@@ -9,6 +9,7 @@ interface UIState {
   showSettings: boolean;
   showDocumentManager: boolean;
   showKnowledgeSourceManager: boolean;
+  showQuantumEditor: boolean;
   showMemorySummary: boolean;
   showTokenUsage: boolean;
   showToolUsage: boolean;
@@ -47,6 +48,7 @@ interface UIState {
   setShowSettings: (v: boolean) => void;
   setShowDocumentManager: (v: boolean) => void;
   setShowKnowledgeSourceManager: (v: boolean) => void;
+  setShowQuantumEditor: (v: boolean) => void;
   setAvatarUploading: (v: boolean) => void;
   setInputMode: (v: 'center' | 'bottom') => void;
 }
@@ -60,6 +62,7 @@ export const useUIStore = create<UIState>()((set) => ({
   showSettings: false,
   showDocumentManager: false,
   showKnowledgeSourceManager: false,
+  showQuantumEditor: false,
   showMemorySummary: false,
   showTokenUsage: false,
   showToolUsage: false,
@@ -95,6 +98,7 @@ export const useUIStore = create<UIState>()((set) => ({
   setShowSettings: (v) => set({ showSettings: v }),
   setShowDocumentManager: (v) => set({ showDocumentManager: v }),
   setShowKnowledgeSourceManager: (v) => set({ showKnowledgeSourceManager: v }),
+  setShowQuantumEditor: (v) => set({ showQuantumEditor: v }),
   setAvatarUploading: (v) => set({ avatarUploading: v }),
   setInputMode: (v) => set({ inputMode: v }),
 }));

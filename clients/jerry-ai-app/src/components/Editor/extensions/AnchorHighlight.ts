@@ -23,12 +23,18 @@ import { Decoration, DecorationSet, type EditorView } from '@tiptap/pm/view';
 export const ANCHOR_HIGHLIGHT_CLASS = 'citation-anchor-highlight';
 
 /** Plugin 专用的 state key */
-const anchorPluginKey = new PluginKey<AnchorRange | null>('anchorHighlight');
+const anchorPluginKey = new PluginKey<AnchorRange[] | null>('anchorHighlight');
 
-/** 被高亮的文档区间（闭开区间，与 ProseMirror 位置语义一致） */
+/** 被高亮的单个文档区间（闭开区间，与 ProseMirror 位置语义一致） */
 interface AnchorRange {
   from: number;
   to: number;
+  /**
+   * 是否行内字符级高亮（引用契约升级后句子级定位的形态）：
+   * - true  → Decoration.inline，可精确覆盖段落内的若干字符（已验证片段）；
+   * - false/缺省 → Decoration.node，from/to 必须是完整块节点边界（chunk 范围高亮）。
+   */
+  inline?: boolean;
 }
 
 /**
@@ -47,29 +53,38 @@ function clearTimer(view: EditorView): void {
 }
 
 /**
- * 高亮文档中 [from, to) 区间的块级节点，durationMs 后自动清除。
+ * 高亮文档中一个或多个 [from, to) 块级节点区间，durationMs 后自动清除。
+ *
+ * 多区间（chunk 级范围定位）：引用 chunk 常横跨标题 + 段落 + 表格等多个块，
+ * 一次传入全部命中块的区间，整体闪烁高亮（用户白框期望的完整范围）。
  *
  * @param view 编辑器 view 实例
- * @param from 区间起点（块节点起始位置）
- * @param to 区间终点（from + node.nodeSize）
+ * @param ranges 单个 {from,to} 或区间数组；块级区间必须是精确的块节点边界，
+ *               行内区间（inline: true）为任意字符区间
  * @param durationMs 高亮持续时长，应与 new.css 中动画总时长一致
- * @returns 是否成功打上高亮；false 表示区间非法（越界或为空）
+ * @returns 是否成功打上高亮；false 表示全部区间非法（越界或为空）
  */
 export function highlightAnchor(
   view: EditorView,
-  from: number,
-  to: number,
+  ranges: AnchorRange | AnchorRange[],
   durationMs: number,
 ): boolean {
+  const list = Array.isArray(ranges) ? ranges : [ranges];
   // 边界校验：Decoration.node 对越界/空区间会抛 RangeError，
-  // 这里提前拦掉，让调用方可以降级为"只定位不高亮"
+  // 逐条过滤非法区间（部分非法不影响其余区间高亮），全部非法才放弃
   const docSize = view.state.doc.content.size;
-  if (!Number.isInteger(from) || !Number.isInteger(to)) return false;
-  if (from < 0 || to > docSize || from >= to) return false;
+  const valid = list.filter(
+    (r) =>
+      Number.isInteger(r.from) &&
+      Number.isInteger(r.to) &&
+      r.from >= 0 &&
+      r.to <= docSize &&
+      r.from < r.to,
+  );
+  if (valid.length === 0) return false;
 
   clearTimer(view);
-  view.dispatch(view.state.tr.setMeta(anchorPluginKey, { from, to } satisfies AnchorRange));
-
+  view.dispatch(view.state.tr.setMeta(anchorPluginKey, valid));
   const timer = setTimeout(() => {
     timerMap.set(view, null);
     clearAnchorHighlight(view);
@@ -102,28 +117,45 @@ export const AnchorHighlight = Extension.create<AnchorHighlightOptions>({
 
   addProseMirrorPlugins() {
     return [
-      new Plugin<AnchorRange | null>({
+      new Plugin<AnchorRange[] | null>({
         key: anchorPluginKey,
         state: {
           init: () => null,
-          apply(tr, oldRange) {
+          apply(tr, oldRanges) {
             const meta = tr.getMeta(anchorPluginKey);
-            if (meta !== undefined) return (meta ?? null) as AnchorRange | null;
-            // 文档变化时把区间映射到新位置，保证用户继续编辑时高亮跟着内容走；
-            // 映射后区间坍缩（如整篇被 setContent 替换）则自动清除
-            if (!oldRange || !tr.docChanged) return oldRange;
-            const from = tr.mapping.map(oldRange.from, 1);
-            const to = tr.mapping.map(oldRange.to, -1);
-            return from >= to ? null : { from, to };
+            if (meta !== undefined) return (meta ?? null) as AnchorRange[] | null;
+            // 文档变化时把各区间映射到新位置，保证用户继续编辑时高亮跟着内容走；
+            // 映射后区间坍缩（如整篇被 setContent 替换）则丢弃该条，全部坍缩自动清除
+            if (!oldRanges || !tr.docChanged) return oldRanges;
+            const mapped = oldRanges
+              .map((r) => ({
+                ...r,
+                from: tr.mapping.map(r.from, 1),
+                to: tr.mapping.map(r.to, -1),
+              }))
+              .filter((r) => r.from < r.to);
+            return mapped.length > 0 ? mapped : null;
           },
         },
         props: {
           decorations(state) {
-            const range = anchorPluginKey.getState(state);
-            if (!range) return DecorationSet.empty;
-            return DecorationSet.create(state.doc, [
-              Decoration.node(range.from, range.to, { class: ANCHOR_HIGHLIGHT_CLASS }),
-            ]);
+            const ranges = anchorPluginKey.getState(state);
+            if (!ranges || ranges.length === 0) return DecorationSet.empty;
+            // 块级区间用 node decoration（Decoration.node 要求 from/to 精确等于
+            // 单个节点边界，跨多块必须拆成多条，chunk 级范围定位的核心）；
+            // 行内区间用 inline decoration（已验证片段的字符级精确高亮）
+            return DecorationSet.create(
+              state.doc,
+              ranges.map((r) =>
+                r.inline
+                  ? Decoration.inline(r.from, r.to, {
+                      class: ANCHOR_HIGHLIGHT_CLASS,
+                    })
+                  : Decoration.node(r.from, r.to, {
+                      class: ANCHOR_HIGHLIGHT_CLASS,
+                    }),
+              ),
+            );
           },
         },
         view(editorView: EditorView) {

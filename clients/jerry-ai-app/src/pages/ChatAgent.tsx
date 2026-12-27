@@ -38,6 +38,7 @@ import { DataPersonBackground } from "../components/Background";
 import { clearKnowledgeBase, respondToConfirmation, respondToResearchPlan } from "../lib/api";
 import { DocumentManager } from "../components/Document";
 import { KnowledgeSourceManager } from "../components/KnowledgeSource";
+import { QuantumCircuitEditor } from "../components/Quantum";
 import { ErrorBoundary } from "../components/ui/error-boundary";
 import { SidebarHeader, SessionList, UserProfile, IconRail, type RailPanel } from "../components/Sidebar";
 import { FavoriteDocumentsPanel } from "../components/Document";
@@ -109,6 +110,8 @@ const ChatAgent: React.FC = () => {
     setShowDocumentManager,
     showKnowledgeSourceManager,
     setShowKnowledgeSourceManager,
+    showQuantumEditor,
+    setShowQuantumEditor,
     avatarUploading,
     setAvatarUploading,
     inputMode,
@@ -153,6 +156,8 @@ const ChatAgent: React.FC = () => {
       setShowDocumentManager: state.setShowDocumentManager,
       showKnowledgeSourceManager: state.showKnowledgeSourceManager,
       setShowKnowledgeSourceManager: state.setShowKnowledgeSourceManager,
+      showQuantumEditor: state.showQuantumEditor,
+      setShowQuantumEditor: state.setShowQuantumEditor,
       avatarUploading: state.avatarUploading,
       setAvatarUploading: state.setAvatarUploading,
       inputMode: state.inputMode,
@@ -904,7 +909,9 @@ const ChatAgent: React.FC = () => {
                 <div
                   className="absolute left-1/2 flex flex-col items-center transition-opacity duration-500 ease-in-out pointer-events-none"
                   style={{
-                    top: "calc(62% - 37px)",
+                    // 矮视口（手机横屏）钳制：62% 锚点会把 chips 推进输入框下方，
+                    // 用 min() 保证"标题+chips"组底边永远在输入框上方（高度 <463px 时生效）
+                    top: "min(calc(62% - 37px), calc(100% - 213px))",
                     transform: "translate(-50%, 0)",
                     opacity: messages.length === 0 ? 1 : 0,
                     visibility: messages.length === 0 ? "visible" : "hidden",
@@ -1071,6 +1078,22 @@ const ChatAgent: React.FC = () => {
                 onContentChange={() =>
                   void checkKnowledgeBaseStatus().catch(() => {})
                 }
+              />
+            </ErrorBoundary>
+          </div>
+        </div>
+      )}
+
+      {showQuantumEditor && (
+        <div
+          className="fixed inset-0 z-50 bg-black/50"
+          style={{ top: isMobile ? 0 : "25px" }}
+        >
+          {/* 量子线路编辑器：全屏弹层，与文档管理/知识源管理同构 */}
+          <div className={`absolute inset-0 shadow-2xl pt-[var(--safe-top)] pb-[calc(var(--safe-bottom)+var(--safe-keyboard))] pl-[var(--safe-left)] pr-[var(--safe-right)] ${isMobile ? "bg-card" : "cyberpunk-frosted-panel"}`}>
+            <ErrorBoundary>
+              <QuantumCircuitEditor
+                onClose={() => setShowQuantumEditor(false)}
               />
             </ErrorBoundary>
           </div>

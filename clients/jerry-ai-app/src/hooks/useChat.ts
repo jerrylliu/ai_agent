@@ -2,6 +2,7 @@ import { useState, useRef, useEffect } from "react";
 import {
   saveChatHistory,
   getAIResponse,
+  callQuantumCommand,
   getSessions,
   createSession,
   deleteSession,
@@ -40,9 +41,19 @@ import type { AppSettings } from "../stores/settings-store";
 import { useSettingsStore } from "../stores/settings-store";
 import { useConfirmStore } from "../stores/confirm-store";
 import { generateId, generateSessionId } from "../lib/utils";
+import { useQuantumCircuitStore } from "../stores/quantum-circuit-store";
+import { useUIStore } from "../stores/ui-store";
 import { taskPlanToOrchestrationPlan } from "../lib/sse-parser";
 import { ERROR_MESSAGE } from "../lib/constants";
 import { isTauri, isMobileViewport } from "../lib/window";
+
+/**
+ * 量子线路指令关键词：命中才调用 POST /quantum/command 结构化解析。
+ * 前置关键词门避免每条普通聊天都多一次 LLM 结构化调用；
+ * 解析失败或判定非量子指令时回落普通聊天链路
+ */
+const QUANTUM_INTENT_PATTERN =
+  /量子|贝尔|纠缠|GHZ|CNOT|量子门|量子线路|线路编辑器|叠加态|量子叠加|量子模拟/;
 import {
   DEFAULT_DISK_VOLUME,
   openDiskAnalyzerWithIntent,
@@ -1041,6 +1052,63 @@ export function useChat(
           timestamp: new Date(),
         };
         setHistory((prev) => [newHistoryItem, ...prev].slice(0, 10));
+      }
+
+      // ===== 量子线路 AI 指令（AI Copilot 第一层）=====
+      // 关键词命中才走结构化解析：后端 LLM 生成画布操作序列 + 物理解读，
+      // 前端按序应用到量子 store 并自动打开编辑器。解析失败或判定为
+      // 普通消息（isQuantumCommand=false）时静默回落普通聊天链路
+      if (QUANTUM_INTENT_PATTERN.test(userInput)) {
+        try {
+          const commandResult = await callQuantumCommand(
+            userInput,
+            useQuantumCircuitStore.getState().present.gates,
+          );
+          if (commandResult.isQuantumCommand) {
+            // 按序应用操作：clear → addGate 逐个落子
+            // （addGate 自带合法性校验、挤开与历史提交，非法操作被静默忽略）
+            const circuit = useQuantumCircuitStore.getState();
+            for (const op of commandResult.ops) {
+              if (op.op === "clear") {
+                circuit.clearCircuit();
+              } else {
+                circuit.addGate(op.gateType, op.qubit, op.column);
+              }
+            }
+            // 自动打开编辑器，让用户立即看到画布变化
+            useUIStore.getState().setShowQuantumEditor(true);
+
+            // 回复必须先入库再追加：会话轮询检测到 updatedAt 变化会强制从
+            // 服务端重载消息，本地追加若不落库会在数秒内被冲掉（E2E 实测复现）
+            const savedAssistant = await saveChatHistoryWithRetry({
+              sessionId: currentSessionId,
+              role: "assistant",
+              content: commandResult.reply,
+              // 幂等键与主链路同构：用户消息 id + 用途后缀
+              clientMessageId: `${userMessage.id}:quantum`,
+            });
+            setMessages((prev) => [
+              ...prev,
+              {
+                id: savedAssistant?.id?.toString() ?? generateId(),
+                content: commandResult.reply,
+                role: "assistant",
+                timestamp: new Date(),
+                fromKnowledgeBase: false,
+                attachments: [],
+              },
+            ]);
+            // 量子指令不走流式链路，这里手动复位本轮生成状态
+            // （与主链路 finally 的复位清单对齐；流空闲定时器此时尚未启动）
+            setIsTyping(false);
+            isTypingRef.current = false;
+            activeGeneratingSessionIdRef.current = null;
+            abortControllerRef.current = null;
+            return;
+          }
+        } catch {
+          // 量子指令服务异常：回落普通聊天链路，用户仍能得到 AI 回复
+        }
       }
 
       // 准备历史消息（排除默认消息与本地错误气泡：

@@ -340,12 +340,11 @@ export function DocumentManager({ onClose, onRefreshKnowledgeBase }: DocumentMan
       const result = await publishToVectorStore(selectedDocId, versionId);
       // 扫描门禁关闭时 scanGate 为 null，保持旧行为提示
       const verdict = result.scanGate?.verdict;
-      if (verdict === 'needs_review') {
-        showFeedback(false, '安全扫描发现可疑内容，已暂扣等待人工复核');
+      // 拦截级与可疑级都会进安全复核队列（不再自动拒绝），统一提示已暂扣
+      if (verdict === 'needs_review' || verdict === 'blocked') {
+        showFeedback(false, '安全扫描发现问题，已暂扣等待安全复核确认');
         // 有新版本进入复核队列，刷新角标
         loadPendingReviewCount();
-      } else if (verdict === 'blocked') {
-        showFeedback(false, '安全扫描命中高危内容，该版本已被拒绝入库');
       } else {
         showFeedback(true, '已发布到知识库');
         onRefreshKnowledgeBase?.();

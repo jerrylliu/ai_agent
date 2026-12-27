@@ -10,8 +10,9 @@
  */
 
 import { describe, it, expect, vi } from 'vitest';
-import { render } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import MarkdownRenderer from './MarkdownRenderer';
+import type { CitationItem } from '@/types/session';
 
 // mermaid 在模块导入期执行 initialize；jsdom 下只需要它不抛错
 vi.mock('mermaid', () => ({
@@ -82,5 +83,284 @@ describe('MarkdownRenderer（纯渲染）', () => {
     );
     expect(container.querySelector('details')).toBeNull();
     expect(container.textContent).toContain('<details>');
+  });
+});
+
+/* =====================================================================
+ * 引用角标（CitationChip）：plan 7.1 引用角标组件级用例
+ * ==================================================================*/
+function makeCitation(overrides: Partial<CitationItem> = {}): CitationItem {
+  return {
+    ref: 1,
+    documentId: '12',
+    title: '测试文档',
+    snippet: '片段预览',
+    content: '完整 chunk 内容',
+    ...overrides,
+  };
+}
+
+describe('CitationChip 引用角标', () => {
+  it('文档角标 #cite-1-1：按 occurrence 取已验证 span 传给跳转回调', () => {
+    const span = {
+      occurrence: 1,
+      quote: '原文片段',
+      start: 0,
+      end: 4,
+      nodeId: 'nnode00000001',
+    };
+    const citation = makeCitation({ spans: [span] });
+    const onOpenCitation = vi.fn();
+    render(
+      <MarkdownRenderer citations={[citation]} onOpenCitation={onOpenCitation}>
+        {'正文[1](#cite-1-1)结尾'}
+      </MarkdownRenderer>,
+    );
+    const chip = screen.getByRole('button', { name: '引用来源 1：测试文档' });
+    expect(chip).toHaveTextContent('[1]');
+    fireEvent.click(chip);
+    expect(onOpenCitation).toHaveBeenCalledTimes(1);
+    expect(onOpenCitation).toHaveBeenCalledWith(citation, {
+      span,
+      hint: null,
+    });
+  });
+
+  it('同一引用两次出现：各自绑定各自 occurrence 的 span', () => {
+    const spanA = { occurrence: 1, quote: '第一句', start: 0, end: 3 };
+    const spanB = { occurrence: 2, quote: '第二句', start: 4, end: 7 };
+    const citation = makeCitation({ spans: [spanA, spanB] });
+    const onOpenCitation = vi.fn();
+    render(
+      <MarkdownRenderer citations={[citation]} onOpenCitation={onOpenCitation}>
+        {'一[1](#cite-1-1)二[1](#cite-1-2)'}
+      </MarkdownRenderer>,
+    );
+    const chips = screen.getAllByRole('button', { name: '引用来源 1：测试文档' });
+    expect(chips).toHaveLength(2);
+    fireEvent.click(chips[0]);
+    expect(onOpenCitation).toHaveBeenLastCalledWith(citation, {
+      span: spanA,
+      hint: null,
+    });
+    fireEvent.click(chips[1]);
+    expect(onOpenCitation).toHaveBeenLastCalledWith(citation, {
+      span: spanB,
+      hint: null,
+    });
+  });
+
+  it('逐 occurrence 降级：服务端未校验的角标仍可点击，并带该角标回答句去编辑器搜索', () => {
+    const spanA = { occurrence: 1, quote: '第一句', start: 0, end: 3 };
+    const citation = makeCitation({
+      spans: [spanA],
+      unlocatableOccurrences: [2],
+    });
+    const onOpenCitation = vi.fn();
+    render(
+      <MarkdownRenderer
+        citations={[citation]}
+        citationSentences={{
+          '1-1': '第一句所在回答句。',
+          '1-2': '第二句所在回答句。',
+        }}
+        onOpenCitation={onOpenCitation}
+      >
+        {'一[1](#cite-1-1)二[1](#cite-1-2)'}
+      </MarkdownRenderer>,
+    );
+    const chips = screen.getAllByRole('button', { name: '引用来源 1：测试文档' });
+    // 不再用琥珀色吓用户：两个角标都是可点击的蓝色，只是服务端校验状态不同
+    expect(chips[0].className).not.toContain('bg-amber-100');
+    expect(chips[1].className).not.toContain('bg-amber-100');
+    expect(chips[1].getAttribute('title')).toContain('自动搜索定位');
+
+    fireEvent.click(chips[0]);
+    expect(onOpenCitation).toHaveBeenCalledWith(citation, {
+      span: spanA,
+      hint: '第一句所在回答句。',
+    });
+
+    onOpenCitation.mockClear();
+    fireEvent.click(chips[1]);
+    expect(onOpenCitation).toHaveBeenCalledWith(citation, {
+      span: null,
+      hint: '第二句所在回答句。',
+    });
+  });
+
+  it('已有 spans 但当前 occurrence 无已验证 span：仍传该角标回答句作为编辑器搜索线索', () => {
+    const spanA = { occurrence: 1, quote: '第一句', start: 0, end: 3 };
+    const citation = makeCitation({ spans: [spanA] });
+    const onOpenCitation = vi.fn();
+    render(
+      <MarkdownRenderer
+        citations={[citation]}
+        citationSentences={{ '1-1': '第一句所在回答句。', '1-2': '第二句所在回答句。' }}
+        onOpenCitation={onOpenCitation}
+      >
+        {'一[1](#cite-1-1)二[1](#cite-1-2)'}
+      </MarkdownRenderer>,
+    );
+    const chips = screen.getAllByRole('button', { name: '引用来源 1：测试文档' });
+    fireEvent.click(chips[1]);
+    expect(onOpenCitation).toHaveBeenCalledWith(citation, {
+      span: null,
+      hint: '第二句所在回答句。',
+    });
+  });
+
+  it('无 spans（旧消息）：用客户端句子提示 hint 兜底', () => {
+    const citation = makeCitation();
+    const onOpenCitation = vi.fn();
+    render(
+      <MarkdownRenderer
+        citations={[citation]}
+        citationSentences={{ '1-1': '这是角标所在的句子。' }}
+        onOpenCitation={onOpenCitation}
+      >
+        {'正文[1](#cite-1-1)'}
+      </MarkdownRenderer>,
+    );
+    fireEvent.click(screen.getByRole('button', { name: '引用来源 1：测试文档' }));
+    expect(onOpenCitation).toHaveBeenCalledWith(citation, {
+      span: null,
+      hint: '这是角标所在的句子。',
+    });
+  });
+
+  it('无 spans 无 hint：target 为 undefined（chunk 级定位）', () => {
+    const citation = makeCitation();
+    const onOpenCitation = vi.fn();
+    render(
+      <MarkdownRenderer citations={[citation]} onOpenCitation={onOpenCitation}>
+        {'正文[1](#cite-1-1)'}
+      </MarkdownRenderer>,
+    );
+    fireEvent.click(screen.getByRole('button', { name: '引用来源 1：测试文档' }));
+    expect(onOpenCitation).toHaveBeenCalledWith(citation, undefined);
+  });
+
+  it('locatable=false：仍可点击打开编辑器，带回答句交给前端搜索定位', () => {
+    const citation = makeCitation({
+      locatable: false,
+      spans: [],
+    });
+    const onOpenCitation = vi.fn();
+    render(
+      <MarkdownRenderer
+        citations={[citation]}
+        citationSentences={{ '1-1': '来源说明句。' }}
+        onOpenCitation={onOpenCitation}
+      >
+        {'正文[1](#cite-1-1)'}
+      </MarkdownRenderer>,
+    );
+    const chip = screen.getByRole('button', { name: '引用来源 1：测试文档' });
+    // 不再显示"失败"琥珀色；title 说明会尝试自动搜索定位
+    expect(chip.className).not.toContain('bg-amber-100');
+    expect(chip.getAttribute('title')).toContain('自动搜索定位');
+
+    fireEvent.click(chip);
+    expect(onOpenCitation).toHaveBeenCalledWith(citation, {
+      span: null,
+      hint: '来源说明句。',
+    });
+  });
+
+  it('locatable=false 且无跳转回调：弹层给出搜索定位说明而非失败警告', () => {
+    const citation = makeCitation({ locatable: false, spans: [] });
+    render(
+      <MarkdownRenderer citations={[citation]}>
+        {'正文[1](#cite-1-1)'}
+      </MarkdownRenderer>,
+    );
+    fireEvent.click(screen.getByRole('button', { name: '引用来源 1：测试文档' }));
+    const tooltip = screen.getByRole('tooltip');
+    expect(tooltip).toHaveTextContent(
+      '未校验到精确原句；点击角标会在打开文档后自动搜索并定位对应内容。',
+    );
+  });
+
+  it('图片角标 #cite-img-1-1：kind 感知查找图片引用条目（与同 ref 的文档引用互不串）', () => {
+    const docCitation = makeCitation({ spans: [] });
+    const imageCitation = makeCitation({
+      kind: 'image',
+      imageIndex: 2,
+      anchorSectionText: '图表一说明',
+    });
+    const onOpenCitation = vi.fn();
+    render(
+      <MarkdownRenderer
+        citations={[docCitation, imageCitation]}
+        onOpenCitation={onOpenCitation}
+      >
+        {'文档[1](#cite-1-1)图片[图1](#cite-img-1-1)'}
+      </MarkdownRenderer>,
+    );
+    const imageChip = screen.getByRole('button', {
+      name: '引用来源 图1：测试文档',
+    });
+    expect(imageChip).toHaveTextContent('[图1]');
+    fireEvent.click(imageChip);
+    expect(onOpenCitation).toHaveBeenCalledWith(imageCitation, undefined);
+
+    onOpenCitation.mockClear();
+    fireEvent.click(
+      screen.getByRole('button', { name: '引用来源 1：测试文档' }),
+    );
+    expect(onOpenCitation).toHaveBeenCalledWith(docCitation, undefined);
+  });
+
+  it('图片角标无 citations 数据：退化为静态 [图N] 上标', () => {
+    const { container } = render(
+      <MarkdownRenderer>{'图[图1](#cite-img-1-1)'}</MarkdownRenderer>,
+    );
+    const sup = container.querySelector('sup');
+    expect(sup).not.toBeNull();
+    expect(sup).toHaveTextContent('[图1]');
+    expect(sup?.getAttribute('title')).toBe('引用图片 1');
+  });
+
+  it('旧格式 #cite-2（无出现序号）：兼容渲染且 target 为 undefined', () => {
+    const citation = makeCitation({ ref: 2 });
+    const onOpenCitation = vi.fn();
+    render(
+      <MarkdownRenderer citations={[citation]} onOpenCitation={onOpenCitation}>
+        {'正文[2](#cite-2)'}
+      </MarkdownRenderer>,
+    );
+    const chip = screen.getByRole('button', { name: '引用来源 2：测试文档' });
+    expect(chip).toHaveTextContent('[2]');
+    fireEvent.click(chip);
+    expect(onOpenCitation).toHaveBeenCalledWith(citation, undefined);
+  });
+
+  it('未传 onOpenCitation（文档预览等场景）：点击仅开合来源弹层', () => {
+    const citation = makeCitation();
+    render(
+      <MarkdownRenderer citations={[citation]}>
+        {'正文[1](#cite-1-1)'}
+      </MarkdownRenderer>,
+    );
+    fireEvent.click(screen.getByRole('button', { name: '引用来源 1：测试文档' }));
+    const tooltip = screen.getByRole('tooltip');
+    expect(tooltip).toHaveTextContent('测试文档');
+    expect(tooltip).toHaveTextContent('完整 chunk 内容');
+  });
+
+  it('悬停 200ms 延迟打开来源弹层', async () => {
+    const citation = makeCitation();
+    render(
+      <MarkdownRenderer citations={[citation]} onOpenCitation={vi.fn()}>
+        {'正文[1](#cite-1-1)'}
+      </MarkdownRenderer>,
+    );
+    fireEvent.mouseEnter(
+      screen.getByRole('button', { name: '引用来源 1：测试文档' }),
+    );
+    await waitFor(() => {
+      expect(screen.getByRole('tooltip')).toHaveTextContent('测试文档');
+    });
   });
 });

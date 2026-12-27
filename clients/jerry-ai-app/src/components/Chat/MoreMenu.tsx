@@ -1,7 +1,8 @@
 import React, { useState } from "react";
 import { Button } from "../ui/button";
-import { MoreHorizontal, Database, Trash2, Brain, FileText, Layers, Bell, BarChart3, Star, Wrench, RefreshCw, Network } from "lucide-react";
+import { MoreHorizontal, Database, Trash2, Brain, FileText, Layers, Bell, BarChart3, Star, Wrench, RefreshCw, Network, Atom } from "lucide-react";
 import { ConfirmDialog } from "../ui/confirm-dialog";
+import { useUIStore } from "../../stores/ui-store";
 
 /**
  * MoreMenu - 「更多」功能菜单（顶栏 / 窄轨共用）
@@ -138,6 +139,14 @@ const MoreMenu: React.FC<MoreMenuProps> = ({
                             onClick={() => { onToggleMoreMenu(); onOpenKnowledgeSourceManager?.(); }}
                         >
                             <Layers className="h-4 w-4 mr-2" />知识源管理
+                        </button>
+                        {/* 量子线路编辑器：demo 功能入口，直接驱动 ui-store
+                            （不走 props 透传，窄轨/移动端顶栏两个挂载点共享同一动作） */}
+                        <button
+                            className="w-full px-4 py-2 text-left text-sm text-gray-700 dark:text-gray-200 hover:bg-gray-100 dark:hover:bg-slate-700 flex items-center cyberpunk-menu-item"
+                            onClick={() => { onToggleMoreMenu(); useUIStore.getState().setShowQuantumEditor(true); }}
+                        >
+                            <Atom className="h-4 w-4 mr-2" />量子线路编辑器
                         </button>
                         <button
                             className="w-full px-4 py-2 text-left text-sm text-gray-700 dark:text-gray-200 hover:bg-gray-100 dark:hover:bg-slate-700 flex items-center cyberpunk-menu-item"

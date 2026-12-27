@@ -35,6 +35,7 @@ import {
 import { CalloutExtension } from './extensions/CalloutExtension';
 import { ImageNode } from './extensions/ImageNode';
 import { AnchorHighlight } from './extensions/AnchorHighlight';
+import { NodeId } from './extensions/NodeId';
 import { useSettingsStore } from '@/stores/settings-store';
 import { useIsMobile } from '@/hooks/useMediaQuery';
 import { Button } from '@/components/ui/button';
@@ -113,6 +114,9 @@ export function DocumentEditor({
       ImageNode,
       // 引用锚点定位命中后的段落高亮
       AnchorHighlight,
+      // 块级 nodeId（plan 5.3 引用定位坐标化找块）：schema attrs 声明 +
+      // 编辑事务继承规则（split 新块赋新 id / 块级粘贴赋新 id / 加载存量补发）
+      NodeId,
     ],
     content: value ?? EMPTY_DOC,
     onUpdate: ({ editor: e }) => {

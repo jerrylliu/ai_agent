@@ -9,15 +9,52 @@
  * - 消息元信息（时间戳、已读标记、知识库来源）
  */
 
-import { describe, it, expect, vi } from 'vitest';
-import { render, screen } from '@testing-library/react';
+import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import ChatBubble from './ChatBubble';
+import { getDocumentVersions } from '../../lib/api';
+import { openEditorWindow } from '../../lib/window';
+import { useToastStore } from '../../stores/toast-store';
+import type { CitationItem } from '../../types/session';
+
+/** 模拟角标点击时渲染器回调传入的定位目标（各用例可改） */
+const citationMock = vi.hoisted(() => ({
+  target: undefined as { span?: unknown; hint?: string | null } | undefined,
+}));
 
 /* =====================================================================
- * Mock MarkdownRenderer — 简单透出 children
+ * Mock MarkdownRenderer — 简单透出 children + 引用角标触发按钮
  * ==================================================================*/
 vi.mock('@/components/Markdown/MarkdownRenderer', () => ({
-  default: ({ children }: { children: string }) => <span data-testid="md">{children}</span>,
+  default: ({
+    children,
+    citations,
+    onOpenCitation,
+  }: {
+    children: string;
+    citations?: CitationItem[];
+    onOpenCitation?: (citation: CitationItem, target?: unknown) => void;
+  }) => (
+    <span data-testid="md">
+      {children}
+      {citations?.[0] && onOpenCitation ? (
+        <button
+          data-testid="mock-citation-chip"
+          type="button"
+          onClick={() => onOpenCitation(citations[0], citationMock.target)}
+        >
+          chip
+        </button>
+      ) : null}
+    </span>
+  ),
+}));
+
+/* Mock 窗口桥接：引用跳转断言"是否进入编辑器"与载荷 */
+vi.mock('../../lib/window', () => ({
+  openEditorWindow: vi.fn(),
+  openEditorWithContent: vi.fn(),
+  isMobileViewport: () => false,
 }));
 
 /* =====================================================================
@@ -31,13 +68,23 @@ vi.mock('lucide-react', () => ({
   CheckCheck: () => <span data-testid="icon-check" />,
   RefreshCw: () => <span data-testid="icon-refresh" />,
   AlertTriangle: () => <span data-testid="icon-warning" />,
+  Pencil: () => <span data-testid="icon-pencil" />,
+  FileText: () => <span data-testid="icon-filetext" />,
+  Download: () => <span data-testid="icon-download" />,
+  FileCode: () => <span data-testid="icon-filecode" />,
+  FileType: () => <span data-testid="icon-filetype" />,
+  ExternalLink: () => <span data-testid="icon-external" />,
+  FileX: () => <span data-testid="icon-filex" />,
 }));
 
 /* =====================================================================
- * Mock submitFeedback API
+ * Mock API（反馈 + 引用跳转的文档版本检查）
  * ==================================================================*/
 vi.mock('../../lib/api', () => ({
   submitFeedback: vi.fn(),
+  getDocumentVersions: vi.fn(),
+  exportVersion: vi.fn(),
+  getDocumentByTitle: vi.fn(),
 }));
 
 const defaultProps = {
@@ -122,7 +169,7 @@ describe('ChatBubble', () => {
       expect(screen.getByTestId('md')).toHaveTextContent('你好，我是 AI 助手');
     });
 
-    it('聊天前处理：引用标注【文档 X】替换为 #cite-N 占位链接（chip 渲染约定）', () => {
+    it('聊天前处理：引用标注【文档 X】替换为带出现序号的 #cite-N-occ 占位链接（chip 渲染约定）', () => {
       const props = {
         ...aiProps,
         message: {
@@ -131,7 +178,8 @@ describe('ChatBubble', () => {
         },
       };
       render(<ChatBubble {...props} />);
-      expect(screen.getByTestId('md')).toHaveTextContent('[2](#cite-2)');
+      // 序号后缀是该 ref 的出现序号（与服务端 spans.occurrence 同源，句子级定位用）
+      expect(screen.getByTestId('md')).toHaveTextContent('[2](#cite-2-1)');
     });
 
     it('聊天前处理：think 块不出现在渲染内容里', () => {
@@ -317,6 +365,135 @@ describe('ChatBubble', () => {
       render(<ChatBubble {...props} />);
       const downBtn = screen.getByTitle('需改进');
       expect(downBtn.className).toContain('text-red-500');
+    });
+  });
+
+  /* ====================================================================
+   * 引用溯源跳转（plan 7.1：点击角标 → 载荷 → 编辑器窗口；5.0b 删除边界）
+   * ==================================================================*/
+  describe('引用跳转与文档删除边界', () => {
+    const baseCitation: CitationItem = {
+      ref: 1,
+      documentId: '12',
+      title: '测试文档',
+      snippet: '片段预览',
+      content: '完整 chunk 原文',
+      spans: [
+        {
+          occurrence: 1,
+          quote: '原文片段',
+          start: 0,
+          end: 4,
+          nodeId: 'nnode00000001',
+        },
+      ],
+      versionId: '4',
+      locatable: true,
+    };
+
+    const citationMsgProps = (citations: CitationItem[]) => ({
+      ...defaultProps,
+      message: {
+        ...defaultProps.message,
+        role: 'assistant' as const,
+        content: '正文内容',
+        citations,
+      },
+    });
+
+    beforeEach(() => {
+      vi.clearAllMocks();
+      citationMock.target = { span: baseCitation.spans![0], hint: null };
+    });
+
+    it('点击角标（文档未删除）：携带 span/versionId 载荷打开编辑器窗口', async () => {
+      vi.mocked(getDocumentVersions).mockResolvedValue([]);
+      render(<ChatBubble {...citationMsgProps([baseCitation])} />);
+      fireEvent.click(screen.getByTestId('mock-citation-chip'));
+      await waitFor(() => expect(openEditorWindow).toHaveBeenCalledTimes(1));
+      const [docId, title, , payload] = vi.mocked(openEditorWindow).mock
+        .calls[0] as [number, string, unknown, string];
+      expect(docId).toBe(12);
+      expect(title).toBe('测试文档 - 查看');
+      const parsed = JSON.parse(payload) as Record<string, unknown>;
+      expect(parsed.v).toBe(2);
+      expect(parsed.chunk).toBe('完整 chunk 原文');
+      expect(parsed.versionId).toBe('4');
+      expect(parsed.span).toMatchObject({
+        quote: '原文片段',
+        nodeId: 'nnode00000001',
+      });
+    });
+
+    it('文档已删除（getDocumentVersions 404）：居中提示并中止，不打开编辑器', async () => {
+      vi.mocked(getDocumentVersions).mockRejectedValue(new Error('Not Found'));
+      const toastSpy = vi.spyOn(
+        useToastStore.getState(),
+        'showFeedbackToast',
+      );
+      render(<ChatBubble {...citationMsgProps([baseCitation])} />);
+      fireEvent.click(screen.getByTestId('mock-citation-chip'));
+      await waitFor(() =>
+        expect(toastSpy).toHaveBeenCalledWith(
+          '来源文档已删除或无法访问，无法定位原文',
+          Math.round(window.innerWidth / 2),
+          48,
+        ),
+      );
+      expect(openEditorWindow).not.toHaveBeenCalled();
+    });
+
+    it('图片引用：载荷携带 imageIndex 与 anchorSectionText（不带 span）', async () => {
+      vi.mocked(getDocumentVersions).mockResolvedValue([]);
+      const imageCitation: CitationItem = {
+        ...baseCitation,
+        kind: 'image',
+        imageIndex: 2,
+        anchorSectionText: '图表一说明',
+      };
+      render(<ChatBubble {...citationMsgProps([imageCitation])} />);
+      fireEvent.click(screen.getByTestId('mock-citation-chip'));
+      await waitFor(() => expect(openEditorWindow).toHaveBeenCalledTimes(1));
+      const payload = vi.mocked(openEditorWindow).mock.calls[0][3] as string;
+      const parsed = JSON.parse(payload) as Record<string, unknown>;
+      expect(parsed.imageIndex).toBe(2);
+      expect(parsed.anchorSectionText).toBe('图表一说明');
+      expect(parsed.span).toBeUndefined();
+    });
+
+    it('"查看原文"入口无 spans 时：载荷退化为 chunk 纯字符串', async () => {
+      vi.mocked(getDocumentVersions).mockResolvedValue([]);
+      const plainCitation: CitationItem = {
+        ...baseCitation,
+        spans: undefined,
+      };
+      render(<ChatBubble {...citationMsgProps([plainCitation])} />);
+      fireEvent.click(screen.getByTitle('在编辑器中查看原文档'));
+      await waitFor(() => expect(openEditorWindow).toHaveBeenCalledTimes(1));
+      const payload = vi.mocked(openEditorWindow).mock.calls[0][3] as string;
+      expect(payload).toBe('完整 chunk 原文');
+    });
+
+    it('非数字 documentId：静默忽略，不查版本不进编辑器', async () => {
+      render(
+        <ChatBubble
+          {...citationMsgProps([{ ...baseCitation, documentId: 'default' }])}
+        />,
+      );
+      fireEvent.click(screen.getByTestId('mock-citation-chip'));
+      await Promise.resolve();
+      expect(getDocumentVersions).not.toHaveBeenCalled();
+      expect(openEditorWindow).not.toHaveBeenCalled();
+    });
+
+    it('locatable=false：参考来源卡不显示"查看原文"入口', () => {
+      render(
+        <ChatBubble
+          {...citationMsgProps([{ ...baseCitation, locatable: false }])}
+        />,
+      );
+      expect(screen.getByText('参考来源（1）')).toBeInTheDocument();
+      expect(screen.queryByTitle('在编辑器中查看原文档')).toBeNull();
     });
   });
 });

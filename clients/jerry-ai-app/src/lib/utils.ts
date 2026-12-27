@@ -42,9 +42,18 @@ const THINK_BLOCK_RE = /<think[\s\S]*?<\/think>/gs;
  * 后端落库的是原始文本，这里按行过滤（容忍前后空白）。
  */
 const DOC_BODY_MARKER_LINE_RE = /^[ \t]*<!--\/?doc-body-->[ \t]*$/gm;
+/**
+ * citation-map 引用协议块（引用契约 v3，plan 3.3 前端兜底）：
+ * 与后端 citation-map.ts 的标记字面量保持一致。旧消息（后端剥除逻辑上线前
+ * 落库）可能残留协议块；正常新消息后端落库前已剥除，此处兜底保证渲染干净。
+ * 完整块整段删除（取末块语义由后端负责，前端对渲染而言所有协议块都是噪声）；
+ * 未闭合的开标记截断其后内容（流式中断残留）。
+ */
+const CITATION_MAP_BLOCK_RE = /<citation-map>[\s\S]*?<\/citation-map>/g;
 
 /**
- * 消息内容渲染兜底清洗：移除 think 块与残留的工具调用控制标签（DSML / 裸 XML 方言）
+ * 消息内容渲染兜底清洗：移除 think 块、残留的工具调用控制标签（DSML / 裸 XML 方言）、
+ * citation-map 引用协议块
  *
  * 仅用于展示/复制文本，不修改原始消息数据。
  *
@@ -54,6 +63,14 @@ const DOC_BODY_MARKER_LINE_RE = /^[ \t]*<!--\/?doc-body-->[ \t]*$/gm;
 export function sanitizeMessageContent(content: string): string {
   if (!content) return content;
   let text = content.replace(THINK_BLOCK_RE, '');
+  // citation-map 协议块：完整块整段删除（旧消息兜底；新消息后端已剥除，幂等）
+  text = text.replace(CITATION_MAP_BLOCK_RE, '');
+  // 未闭合的 <citation-map>：流式中断残留，截断其后内容（与 DSML 未闭合同策略）
+  const mapOpenIdx = text.lastIndexOf('<citation-map>');
+  const mapCloseIdx = text.lastIndexOf('</citation-map>');
+  if (mapOpenIdx !== -1 && mapCloseIdx < mapOpenIdx) {
+    text = text.slice(0, mapOpenIdx);
+  }
   // 整块删除：内层块删除后外层同名嵌套块才可能闭合完整，循环至稳定
   let prev: string;
   do {

@@ -7,7 +7,7 @@ import { useState } from 'react';
 import {
   RotateCcw, Trash2, Archive, GitCompare, UploadCloud,
   CheckCircle, AlertCircle, Clock, Loader2, FileText,
-  FileCode, FileType, ShieldCheck, ShieldAlert, ShieldX,
+  FileCode, FileType, ShieldCheck, ShieldAlert, ShieldX, FileWarning,
 } from 'lucide-react';
 import { Button } from '../ui/button';
 import { Badge } from '../ui/badge';
@@ -101,10 +101,25 @@ export function VersionTimeline({
       case 'needs_review':
         return { label: '待人工复核', icon: <ShieldAlert className="h-3 w-3" />, className: 'bg-orange-100 text-orange-800 dark:bg-orange-900 dark:text-orange-200' };
       case 'rejected':
-        return { label: '扫描拒绝', icon: <ShieldX className="h-3 w-3" />, className: 'bg-red-100 text-red-800 dark:bg-red-900 dark:text-red-200' };
+        // REJECTED 仅由人工复核拒绝产生（扫描命中拦截级会进复核队列，不自动拒绝）
+        return { label: '复核拒绝', icon: <ShieldX className="h-3 w-3" />, className: 'bg-red-100 text-red-800 dark:bg-red-900 dark:text-red-200' };
       default:
         return null;
     }
+  };
+
+  // PDF 解析质量徽标（Phase 2.6 门禁）：仅 low 级展示——reject 在上传入口已被
+  // 拦截不会创建版本，pass 无需提示。悬停展示判定依据（占比/乱码率）
+  const qualityBadge = (
+    quality: NonNullable<DocumentVersionItem['parseQuality']> | null | undefined,
+  ) => {
+    if (!quality || quality.verdict !== 'low') return null;
+    return {
+      label: '解析质量较低',
+      icon: <FileWarning className="h-3 w-3" />,
+      className: 'bg-amber-100 text-amber-800 dark:bg-amber-900 dark:text-amber-200',
+      title: `${quality.reasons.join('；')}（建议使用 OCR 处理后的版本重新上传）`,
+    };
   };
 
   const formatFileSize = (bytes: number) => {
@@ -158,6 +173,7 @@ export function VersionTimeline({
               const isSelected = selectedForDiff.includes(version.id);
               const isActive = version.status === 'active';
               const scan = scanBadge(version.scanStatus);
+              const quality = qualityBadge(version.parseQuality);
 
               // 构建省略号菜单项：编辑/下载(md/txt/docx)/归档/回滚/删除
               const menuItems: PopupMenuItem[] = [];
@@ -252,6 +268,12 @@ export function VersionTimeline({
                           <Badge className={`text-[10px] ${scan.className}`}>
                             {scan.icon}
                             <span className="ml-0.5">{scan.label}</span>
+                          </Badge>
+                        )}
+                        {quality && (
+                          <Badge className={`text-[10px] ${quality.className}`} title={quality.title}>
+                            {quality.icon}
+                            <span className="ml-0.5">{quality.label}</span>
                           </Badge>
                         )}
                       </div>

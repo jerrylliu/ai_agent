@@ -27,7 +27,16 @@ import { vscDarkPlus } from 'react-syntax-highlighter/dist/esm/styles/prism';
 import mermaid from 'mermaid';
 import * as echarts from 'echarts';
 import { createPortal } from 'react-dom';
-import type { CitationItem } from '@/types/session';
+import type { CitationItem, CitationSpan } from '@/types/session';
+
+/**
+ * 角标点击携带的定位目标（与 ChatBubble 的 CitationAnchorTarget 结构一致）：
+ * span = 服务端已验证片段坐标（新消息主路径），hint = 旧消息句子提示兜底
+ */
+export interface CitationOpenTarget {
+  span?: CitationSpan | null;
+  hint?: string | null;
+}
 
 // ==================== raw HTML 白名单（allowRawHtml 时生效） ====================
 
@@ -88,9 +97,10 @@ function cacheMermaidSvg(chart: string, svg: string): void {
 
 /**
  * 正文引用标注（【文档 X】）的渲染约定：
- * 聊天侧在把内容交给本组件前，先用 ChatBubble.prepareChatMarkdown 把标注
- * 替换为 markdown 链接占位符 [X](#cite-X)（跳过代码围栏）；本组件的
- * components.a 拦截 `#cite-N` 链接渲染为角标 chip，citations 提供弹层数据。
+ * 聊天侧在把内容交给本组件前，先用 lib/citation-markdown.prepareChatMarkdown
+ * 把标注替换为 markdown 链接占位符 [X](#cite-X-occ)（occ = 该引用第几次出现，
+ * 跳过代码围栏）；本组件的 components.a 拦截 `#cite-N[-occ]` 链接渲染为角标
+ * chip，citations 提供弹层数据、citationSentences 按序号提供句子提示。
  * 用链接占位符而非直接插 React 组件，是为了保持段落内联结构不被打断（链接是 inline 元素）。
  *
  * 注意：聊天卫生过滤（think 块 / DSML 控制标签清洗，lib/utils.sanitizeMessageContent）
@@ -100,12 +110,28 @@ function cacheMermaidSvg(chart: string, svg: string): void {
  */
 
 /**
- * 引用角标 chip：显示 [X]，悬停/点击弹出来源卡片（title + snippet）
+ * 引用角标 chip：显示 [X]，悬停弹出来源卡片（title + chunk 全文预览）
+ * - 悬停：200ms 弹出来源卡片；chunk 全文（content）按行渲染、限高滚动，
+ *   不跳转就能确认"来源是哪一段"
+ * - 点击：调用方传入 onOpenCitation 时直接跳转编辑器定位（快速知道来源在
+ *   文档哪一部分的主路径）；未传入（文档预览等场景）保持开合弹层
  * - 有 citation 数据：可交互，Portal 弹层复刻 PopupMenu 的边界翻转模式
  * - 无 citation 数据（旧历史消息）：退化为静态灰色上标，不可交互、不报错
  */
-const CitationChip: React.FC<{ refNum: number; citations?: CitationItem[] }> = React.memo(
-  ({ refNum, citations }) => {
+const CitationChip: React.FC<{
+  refNum: number;
+  /** 该角标是其 refNum 的第 occ 次出现（占位链接 #cite-X-occ 中的序号），
+   *  用于绑定服务端 span（已验证片段坐标）或旧消息句子提示 */
+  occ?: number;
+  /** 引用类型（plan 4.5）：'image' = 图片角标（#cite-img-N-occ 链接），
+   *  查找引用条目按 kind 匹配（【文档 3】与【图片 3】编号并存不冲突）；
+   *  缺省 'doc' 兼容旧数据（历史引用无 kind 字段按 doc 处理） */
+  kind?: 'doc' | 'image';
+  citations?: CitationItem[];
+  citationSentences?: Record<string, string>;
+  onOpenCitation?: (citation: CitationItem, target?: CitationOpenTarget) => void;
+}> = React.memo(
+  ({ refNum, occ, kind = 'doc', citations, citationSentences, onOpenCitation }) => {
     const [open, setOpen] = useState(false);
     const triggerRef = useRef<HTMLButtonElement>(null);
     const cardRef = useRef<HTMLDivElement>(null);
@@ -118,7 +144,8 @@ const CitationChip: React.FC<{ refNum: number; citations?: CitationItem[] }> = R
       const rect = triggerRef.current.getBoundingClientRect();
       const GAP = 6;
       const CARD_W = 280;
-      const CARD_H = 150;
+      // 高度估算用于翻转判定：全文预览（max-h-40=160px + 标题区）比纯 snippet 卡片高
+      const CARD_H = 230;
 
       let top = rect.bottom + GAP;
       let left = rect.left;
@@ -195,7 +222,11 @@ const CitationChip: React.FC<{ refNum: number; citations?: CitationItem[] }> = R
       };
     }, []);
 
-    const citation = citations?.find((c) => c.ref === refNum);
+    // kind 感知查找（plan 4.5）：图片引用与文档引用编号并存（都是 1 起），
+    // 必须按 kind 区分；旧数据无 kind 字段按 doc（?? 'doc'）处理，行为不变
+    const citation = citations?.find(
+      (c) => c.ref === refNum && (c.kind ?? 'doc') === kind,
+    );
 
     // 无数据退化：静态上标（历史消息中没有 citations 富化数据）
     // 注意：此分支必须位于所有 hooks 之后，否则 hooks 调用顺序会因条件渲染而错乱
@@ -203,12 +234,50 @@ const CitationChip: React.FC<{ refNum: number; citations?: CitationItem[] }> = R
       return (
         <sup
           className="mx-0.5 text-[10px] leading-none text-gray-400 dark:text-slate-500 select-none"
-          title={`引用文档 ${refNum}`}
+          title={kind === 'image' ? `引用图片 ${refNum}` : `引用文档 ${refNum}`}
         >
-          [{refNum}]
+          {kind === 'image' ? `[图${refNum}]` : `[${refNum}]`}
         </sup>
       );
     }
+
+    // 全文预览内容：新消息带 chunk 全文，旧数据退化为 snippet
+    const previewText = citation.content ?? citation.snippet;
+    // 服务端校验状态仅用于"定位线索是否已验证"的元信息，不再作为能否点击的闸门：
+    // 服务端没校验出原句时，点击仍会打开编辑器，由前端按当前文档内容隐藏搜索定位
+    // （章节标题 → 回答句逐字 → 段落语义），并给出分层反馈。
+    // 引用协议 v3：同一 ref 多次出现各自校验，个别 occurrence 未通过只影响该角标
+    // （unlocatableOccurrences），其余角标仍直接用各自已验证 span。
+    const occurrenceUnlocatable =
+      occ !== undefined &&
+      citation.unlocatableOccurrences?.includes(occ) === true;
+    const serverLocatable =
+      citation.locatable !== false && !occurrenceUnlocatable;
+    // 句子级定位线索：已验证 span（服务端坐标）作为快路径；无论是否有 span，
+    // 当前 occurrence 的回答句都作为前端编辑器搜索兜底线索传入。
+    // 同一角标各自取自己的句子，避免同一 ref 多次出现共用一句。
+    const span =
+      occ !== undefined
+        ? citation.spans?.find((s) => s.occurrence === occ)
+        : undefined;
+    const sentenceHint =
+      occ !== undefined ? citationSentences?.[`${refNum}-${occ}`] : undefined;
+    const anchorTarget: CitationOpenTarget | undefined =
+      span || sentenceHint
+        ? { span: span ?? null, hint: sentenceHint ?? null }
+        : undefined;
+    // 图片引用仍以服务端可定位为准（无图片锚点线索时不能乱跳）；
+    // 文本引用始终允许打开编辑器——即使服务端未校验出 span，前端也会搜索并反馈
+    const isImageCitation = kind === 'image';
+    const canOpenEditor =
+      !!onOpenCitation && (!isImageCitation || serverLocatable);
+    // 可跳转状态用正常蓝色（服务端未精确校验也只是需要前端搜索，不是错误）；
+    // 仅不可跳转的图片引用保留琥珀色静态态
+    const chipColorClass = canOpenEditor
+      ? open
+        ? 'bg-blue-100 dark:bg-blue-900/60 text-blue-700 dark:text-blue-300'
+        : 'bg-blue-50 dark:bg-blue-950/50 text-blue-600 dark:text-blue-400 hover:bg-blue-100 dark:hover:bg-blue-900/60'
+      : 'bg-amber-100 dark:bg-amber-950/50 text-amber-700 dark:text-amber-400';
 
     return (
       <>
@@ -218,7 +287,15 @@ const CitationChip: React.FC<{ refNum: number; citations?: CitationItem[] }> = R
           // 气泡内嵌在 markdown 流里，阻止点击冒泡触发消息层行为
           onClick={(e) => {
             e.stopPropagation();
-            // 触屏/未 hover 直接点击时也要定位弹层（hover 路径已在 openWithDelay 中定位过）
+            // 主路径：点击角标直接跳编辑器定位（用户"快速知道来源在哪"的核心动作）；
+            // span 与回答句 hint 同时传出——服务端坐标优先，失配时编辑器自动搜索兜底
+            if (canOpenEditor) {
+              setOpen(false);
+              onOpenCitation?.(citation, anchorTarget);
+              return;
+            }
+            // 不可跳转（如无图片锚点的图片引用）或未提供跳转回调（文档预览等场景）
+            // → 保持原有开合弹层；触屏/未 hover 直接点击时也要定位弹层
             if (!open) {
               computePosition();
             }
@@ -226,15 +303,15 @@ const CitationChip: React.FC<{ refNum: number; citations?: CitationItem[] }> = R
           }}
           onMouseEnter={openWithDelay}
           onMouseLeave={closeWithDelay}
-          className={`citation-chip inline-flex items-center align-super mx-0.5 px-1 rounded text-[10px] leading-none font-medium select-none transition-colors ${
-            open
-              ? 'bg-blue-100 dark:bg-blue-900/60 text-blue-700 dark:text-blue-300'
-              : 'bg-blue-50 dark:bg-blue-950/50 text-blue-600 dark:text-blue-400 hover:bg-blue-100 dark:hover:bg-blue-900/60'
-          }`}
-          title={citation.title}
-          aria-label={`引用来源 ${refNum}：${citation.title}`}
+          className={`citation-chip inline-flex items-center align-super mx-0.5 px-1 rounded text-[10px] leading-none font-medium select-none transition-colors ${chipColorClass}`}
+          title={
+            serverLocatable
+              ? citation.title
+              : `${citation.title}（未校验到精确原句，点击将在文档中自动搜索定位）`
+          }
+          aria-label={`引用来源 ${kind === 'image' ? '图' : ''}${refNum}：${citation.title}`}
         >
-          [{refNum}]
+          {kind === 'image' ? `[图${refNum}]` : `[${refNum}]`}
         </button>
         {open &&
           createPortal(
@@ -252,7 +329,7 @@ const CitationChip: React.FC<{ refNum: number; citations?: CitationItem[] }> = R
             >
               <div className="flex items-start gap-1.5">
                 <span className="citation-chip shrink-0 mt-0.5 inline-flex items-center px-1 rounded bg-blue-50 dark:bg-blue-950/50 text-blue-600 dark:text-blue-400 text-[10px] font-medium">
-                  [{refNum}]
+                  {kind === 'image' ? `[图${refNum}]` : `[${refNum}]`}
                 </span>
                 {/* min-w-0 + break-all：长文档名/URL 不得撑破弹框（flex 子项默认 min-width:auto 会被长单词撑开）；两行截断，完整名悬停可见 */}
                 <span
@@ -262,8 +339,20 @@ const CitationChip: React.FC<{ refNum: number; citations?: CitationItem[] }> = R
                   {citation.title}
                 </span>
               </div>
-              <p className="mt-1.5 text-xs text-muted-foreground leading-relaxed break-words max-h-24 overflow-y-auto">
-                {citation.snippet}
+              {/* 服务端未校验到精确原句：不再是"失败"警告，提示点击后会搜索定位 */}
+              {!serverLocatable && (
+                <p className="mt-1.5 rounded bg-sky-50 dark:bg-sky-950/40 px-1.5 py-1 text-[10px] leading-4 text-sky-700 dark:text-sky-300">
+                  未校验到精确原句；点击角标会在打开文档后自动搜索并定位对应内容。
+                </p>
+              )}
+              {/* 全文预览：chunk 全文按行渲染（表格类 CSV 行可读），限高滚动防长文撑爆屏幕；
+                  旧数据无 content 时为 120 字 snippet（max-h-24 原口径） */}
+              <p
+                className={`mt-1.5 text-xs text-muted-foreground leading-relaxed break-words overflow-y-auto whitespace-pre-line ${
+                  citation.content ? 'max-h-40' : 'max-h-24'
+                }`}
+              >
+                {previewText}
               </p>
             </div>,
             document.body,
@@ -282,6 +371,22 @@ interface MarkdownRendererProps {
    * 非空时正文中的【文档 X】标注渲染为可点击角标；为空时角标退化为静态样式。
    */
   citations?: CitationItem[];
+  /**
+   * 句子提示映射（聊天态由 ChatBubble 的 prepareChatMarkdown 产出）：
+   * key = `${refNum}-${occurrence}`（占位链接 #cite-X-occ 中的序号），value =
+   * 该角标所在的句子。作为编辑器定位搜索线索：citation.spans 存在时优先用
+   * 服务端已验证片段坐标；服务端失配或旧消息无 spans 时，编辑器按该句自动搜索定位。
+   */
+  citationSentences?: Record<string, string>;
+  /**
+   * 角标点击跳转回调（聊天态由 ChatBubble 传入）：点击角标直接打开编辑器
+   * 定位到来源（span 坐标优先，hint 句子提示兜底，均无则 chunk 级范围）。
+   * 未传入（文档预览等场景）时角标点击仅开合弹层。
+   */
+  onOpenCitation?: (
+    citation: CitationItem,
+    target?: CitationOpenTarget,
+  ) => void;
   /**
    * 给标题生成 id（slug）：文档预览里正文自带的目录链接 [标题](#标题) 才能跳转。
    * 聊天态不开（消息内锚点没有意义，且会给 DOM 加无用 id）。
@@ -618,7 +723,7 @@ const CodeBlock: React.FC<any> = React.memo(
 CodeBlock.displayName = 'CodeBlock';
 
 const MarkdownRenderer: React.FC<MarkdownRendererProps> = React.memo(
-  ({ children, className, citations, headingIds = false, lazyCharts = false, allowRawHtml = false }) => {
+  ({ children, className, citations, citationSentences, onOpenCitation, headingIds = false, lazyCharts = false, allowRawHtml = false }) => {
     // 渲染器是**纯渲染**：不做任何内容过滤/替换。聊天态的卫生过滤与引用
     // 标注替换由 ChatBubble.prepareChatMarkdown 前处理（见上方约定注释）；
     // 文档预览直接渲染原文，保证与导出的 .md 内容一致。
@@ -678,12 +783,24 @@ const MarkdownRenderer: React.FC<MarkdownRendererProps> = React.memo(
               />
             ),
             a: ({ href, ...props }) => {
-              // 引用角标占位链接（transformCitationMarkers 产出）：渲染为 CitationChip
+              // 引用角标占位链接（transformCitationMarkers 产出）：渲染为 CitationChip。
+              // -occ 后缀为出现序号（同一引用第 n 次出现），旧格式 #cite-X 无序号兼容；
+              // img- 前缀为图片角标命名空间（#cite-img-N-occ，plan 4.5），kind 随之传给
+              // CitationChip 做 kind 感知的引用条目查找
               const citeMatch =
-                typeof href === 'string' ? /^#cite-(\d+)$/.exec(href) : null;
+                typeof href === 'string'
+                  ? /^#cite-(?:(img)-)?(\d+)(?:-(\d+))?$/.exec(href)
+                  : null;
               if (citeMatch) {
                 return (
-                  <CitationChip refNum={Number(citeMatch[1])} citations={citations} />
+                  <CitationChip
+                    refNum={Number(citeMatch[2])}
+                    occ={citeMatch[3] ? Number(citeMatch[3]) : undefined}
+                    kind={citeMatch[1] === 'img' ? 'image' : 'doc'}
+                    citations={citations}
+                    citationSentences={citationSentences}
+                    onOpenCitation={onOpenCitation}
+                  />
                 );
               }
               return (

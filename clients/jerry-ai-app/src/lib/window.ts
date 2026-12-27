@@ -69,8 +69,10 @@ function readHashQuery(name: string): string | null {
  * @param transientToken 跨窗口传递内容的 token（可选）
  * @param anchor 引用定位锚点文本（可选，原始未编码文本，函数内部统一 encodeURIComponent）；
  *               编辑器窗口加载后滚动高亮到该片段位置（RAG 引用定位闭环）。
- *               长度建议：传片段前 120 个原始字符。编辑器侧会去除空白后按 [60,40,25]
- *               阶梯逐档匹配，传得过短会使阶梯退化为单档，降低 PDF/Word 解析差异下的命中率
+ *               推荐传引用携带的 chunk 全文（CitationItem.content，可达数百字）：
+ *               编辑器会做 chunk 级块区间匹配，把"标题+段落+表格"等多个命中块
+ *               整体高亮；传短 snippet（如 120 字）时降级为单块/单行定位。
+ *               上限建议 2000 字符（浏览器降级路径走 URL query，超长截断）。
  * @returns 窗口 label（Tauri）或空字符串（浏览器）
  */
 export async function openEditorWindow(

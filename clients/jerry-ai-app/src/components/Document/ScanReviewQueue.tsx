@@ -1,15 +1,15 @@
 /**
  * ScanReviewQueue - 注入扫描人工复核队列
  *
- * 展示被安全扫描判定为"可疑（待人工复核）"的文档版本，
+ * 展示被安全扫描判定为"可疑 / 拦截级（待人工复核）"的文档版本，
  * 复核人可查看命中明细（静态规则 / 模型判定 + 证据片段），
- * 并通过"通过并发布"或"拒绝"完成处置。
+ * 并通过"通过并发布"、"全部通过"或"拒绝"完成处置。
  * 通过时后端会校验内容哈希（TOCTOU 防护），若复核期间内容被修改会拒绝放行。
  */
 
 import { useState, useEffect, useCallback, useRef } from 'react';
 import {
-  ShieldAlert, ShieldCheck, ShieldX, RefreshCw, X, Loader2, FileSearch,
+  ShieldAlert, ShieldCheck, ShieldX, RefreshCw, X, Loader2, FileSearch, CheckCheck,
 } from 'lucide-react';
 import { Button } from '../ui/button';
 import { Badge } from '../ui/badge';
@@ -17,6 +17,7 @@ import { ConfirmDialog } from '../ui/confirm-dialog';
 import {
   getScanPendingReviews,
   approveScanReview,
+  approveAllScanReviews,
   rejectScanReview,
   type PendingScanReviewItem,
   type ScanFindingItem,
@@ -54,9 +55,12 @@ export function ScanReviewQueue({ onClose, onQueueChanged, onPublished }: ScanRe
     show: false, success: false, message: '',
   });
 
-  // 确认弹窗状态：通过 / 拒绝分开管理，避免互相干扰
+  // 确认弹窗状态：通过 / 拒绝 / 全部通过分开管理，避免互相干扰
   const [approveTarget, setApproveTarget] = useState<PendingScanReviewItem | null>(null);
   const [rejectTarget, setRejectTarget] = useState<PendingScanReviewItem | null>(null);
+  const [bulkApproveOpen, setBulkApproveOpen] = useState(false);
+  // 批量通过进行中（逐条串行发布，期间禁用所有处置按钮防止并发冲突）
+  const [bulkProcessing, setBulkProcessing] = useState(false);
 
   // 父组件以内联箭头函数传入回调，每次父组件重渲染都会产生新引用；
   // 用 ref 持有最新回调，避免将其放进 useCallback 依赖 →
@@ -113,6 +117,41 @@ export function ScanReviewQueue({ onClose, onQueueChanged, onPublished }: ScanRe
     }
   };
 
+  /** 全部通过：后端串行放行队列中所有待复核版本，单条失败不影响其余条目 */
+  const handleApproveAll = async () => {
+    setBulkApproveOpen(false);
+    setBulkProcessing(true);
+    try {
+      const result = await approveAllScanReviews();
+      const approvedCount = result.approvedVersionIds.length;
+      const failedCount = result.failed.length;
+      if (failedCount === 0) {
+        showFeedback(true, `已全部通过，共发布 ${approvedCount} 个版本`);
+      } else {
+        // 失败明细取首条展示，完整信息保留在队列中（失败项刷新后仍在列表里）
+        const first = result.failed[0];
+        const detail = `${first.documentTitle} v${first.versionNumber}：${first.error}`;
+        showFeedback(
+          false,
+          approvedCount > 0
+            ? `通过 ${approvedCount} 个，失败 ${failedCount} 个（${detail}）`
+            : `全部通过失败（${failedCount} 项）：${detail}`,
+        );
+      }
+      // 以服务端为准刷新队列：成功项移除，失败项保留
+      await loadQueue();
+      if (approvedCount > 0) {
+        onPublishedRef.current();
+      }
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : '批量复核通过失败';
+      showFeedback(false, message);
+      loadQueue();
+    } finally {
+      setBulkProcessing(false);
+    }
+  };
+
   const handleReject = async () => {
     if (!rejectTarget) return;
     const target = rejectTarget;
@@ -145,7 +184,19 @@ export function ScanReviewQueue({ onClose, onQueueChanged, onPublished }: ScanRe
             <Badge variant="secondary" className="text-xs">{items.length}</Badge>
           </h3>
           <div className="flex items-center gap-2">
-            <Button variant="outline" size="sm" onClick={loadQueue} disabled={loading}>
+            <Button
+              size="sm"
+              onClick={() => setBulkApproveOpen(true)}
+              disabled={items.length === 0 || loading || bulkProcessing || processingVersionId !== null}
+            >
+              {bulkProcessing ? (
+                <Loader2 className="h-4 w-4 mr-1 animate-spin" />
+              ) : (
+                <CheckCheck className="h-4 w-4 mr-1" />
+              )}
+              全部通过
+            </Button>
+            <Button variant="outline" size="sm" onClick={loadQueue} disabled={loading || bulkProcessing}>
               <RefreshCw className={`h-4 w-4 ${loading ? 'animate-spin' : ''}`} />
             </Button>
             <Button variant="ghost" size="icon-sm" onClick={onClose}>
@@ -227,7 +278,7 @@ export function ScanReviewQueue({ onClose, onQueueChanged, onPublished }: ScanRe
                       variant="outline"
                       size="xs"
                       onClick={() => setRejectTarget(item)}
-                      disabled={processing}
+                      disabled={processing || bulkProcessing}
                     >
                       <ShieldX className="h-3 w-3 mr-1 text-red-500" />
                       拒绝入库
@@ -235,7 +286,7 @@ export function ScanReviewQueue({ onClose, onQueueChanged, onPublished }: ScanRe
                     <Button
                       size="xs"
                       onClick={() => setApproveTarget(item)}
-                      disabled={processing}
+                      disabled={processing || bulkProcessing}
                     >
                       {processing ? (
                         <Loader2 className="h-3 w-3 mr-1 animate-spin" />
@@ -264,6 +315,20 @@ export function ScanReviewQueue({ onClose, onQueueChanged, onPublished }: ScanRe
         }
         confirmLabel="通过并发布"
         onConfirm={handleApprove}
+      />
+
+      {/* 全部通过确认 */}
+      <ConfirmDialog
+        open={bulkApproveOpen}
+        onOpenChange={setBulkApproveOpen}
+        title="全部复核通过并发布"
+        description={
+          `确认将队列中 ${items.length} 个待复核版本全部通过并发布入库？\n` +
+          `其中 ${items.filter(i => (i.version.scanFindings ?? []).some(f => f.severity === 'blocked')).length} 个含"拦截"级命中，请确认已核对命中证据。\n` +
+          '逐条串行发布，单条失败不影响其余条目，失败项会保留在队列中。'
+        }
+        confirmLabel="全部通过"
+        onConfirm={handleApproveAll}
       />
 
       {/* 拒绝确认 */}

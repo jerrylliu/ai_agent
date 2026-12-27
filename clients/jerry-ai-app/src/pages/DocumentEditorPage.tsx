@@ -65,12 +65,14 @@ import {
   isTauri,
   readHashQueryValue,
 } from '@/lib/window';
+import { parseCitationAnchorPayload } from '@/lib/citation-markdown';
 import {
-  ANCHOR_NOT_FOUND,
-  findAnchorBlockIndex,
-  normalizeAnchorText,
-} from '@/lib/anchor-match';
-import { highlightAnchor } from '@/components/Editor/extensions/AnchorHighlight';
+  buildAnchorLocateFeedback,
+  findLatestNonTxtVersion,
+  isAnchorVersionStale,
+  locateAnchorInEditor,
+  type AnchorLocateFeedback,
+} from '@/components/Editor/anchor-locate';
 import {
   docContainsTable,
   flattenDocText,
@@ -133,18 +135,46 @@ function tryConvertSheetContent(
   }
 }
 
-/** 锚点未命中提示文案 */
-const ANCHOR_MISS_NOTICE =
-  '未能定位到该引用片段，已打开全文（文档可能已被修改，或引用来自图片说明）';
-
-/** 高亮动画总时长（ms），= new.css 中 1s × 5 次，需与 .citation-anchor-highlight 动画时长一致 */
-const ANCHOR_HIGHLIGHT_MS = 5000;
+/**
+ * 加载内容时的表格化入口（contentJson 优先，contentText 兜底恢复）。
+ *
+ * 历史坏数据恢复：此前 xlsx 的 contentJson 走了 markdown 转换器，连续行被合并成
+ * 单段落（换行结构丢失），基于 contentJson 已无法还原 sheet 结构；而 contentText
+ * 始终保留原始逐行 sheet 文本，据此重建表格。json 已含表格时直接返回 null
+ * （调用方原样使用 json，不重复转换）。
+ *
+ * @param json 后端/草稿的 contentJson（可能为 null）
+ * @param contentText 后端 contentText（原始逐行文本，用于兜底）
+ * @param xlsxHint 明确的 Excel 来源信号
+ * @returns 转换后的表格 doc；无需转换/无法转换时返回 null
+ */
+function resolveLoadedContent(
+  json: JSONContent | null | undefined,
+  contentText: string | null | undefined,
+  xlsxHint = false,
+): JSONContent | null {
+  if (json && docContainsTable(json)) return null;
+  const fromJson = json ? tryConvertSheetContent(json, xlsxHint) : null;
+  // contentJson 转换已产出表格 → 采用；否则尝试用 contentText 恢复（优先级更高，
+  // 因为坏数据转出来的可能是无表格的纯文本降级形态）
+  if (fromJson && docContainsTable(fromJson)) return fromJson;
+  if (contentText && isSheetStructuredText(contentText)) {
+    try {
+      const { doc } = sheetTextToTableDoc(contentText);
+      if (docContainsTable(doc)) return doc;
+    } catch (err) {
+      console.warn('[DocumentEditorPage] 从 contentText 恢复表格失败', err);
+    }
+    // contentText 确认是 sheet 文本但表格化未产出（超硬限降级/解析异常）：
+    // 返回 null 用原 json，不采用 fromJson——坏 contentJson 的转换产物含
+    // 冗余 heading（sheet 名吞并整行数据），比原 json 更差
+    return null;
+  }
+  return fromJson;
+}
 
 /** 锚点定位遇到"编辑器内容尚未同步"时的重试上限，防极端情况下无限循环 */
 const ANCHOR_MAX_ATTEMPTS = 5;
-
-/** 锚点定位结果：hit 成功 / miss 未命中（降级普通打开） / stale 内容未同步（需重试） */
-type AnchorScrollResult = 'hit' | 'miss' | 'stale';
 
 export default function DocumentEditorPage({
   documentId,
@@ -228,21 +258,37 @@ export default function DocumentEditorPage({
    * 两个来源统一进入 pending 队列，编辑器内容就绪后消费一次：
    *   1. 独立窗口 URL query 的 anchor（新建窗口场景，URLSearchParams 已自动解码）
    *   2. Tauri `editor-anchor` 事件（窗口已存在场景，payload 为 encodeURIComponent 串需手动解码）
+   *
+   * 用递增 seq 而非裸字符串：用户连续点击同一个引用角标时载荷完全相同，
+   * 裸字符串 setState 会被 React 判定为无变化而不触发定位；携带 seq 保证
+   * 每次点击都重新执行定位并给出反馈。
    */
-  const [pendingAnchor, setPendingAnchor] = useState<string | null>(null);
+  interface PendingAnchorRequest {
+    value: string;
+    seq: number;
+  }
+  const [pendingAnchor, setPendingAnchor] =
+    useState<PendingAnchorRequest | null>(null);
+  const anchorRequestSeqRef = useRef(0);
+  const enqueuePendingAnchor = useCallback((value: string): void => {
+    anchorRequestSeqRef.current += 1;
+    setPendingAnchor({ value, seq: anchorRequestSeqRef.current });
+  }, []);
 
   /**
    * 锚点未命中提示：非阻塞浮层文案，null 表示不显示。
    * 用浮层而非 alert——定位失败是"降级为普通打开"，不是错误，
    * 阻塞式弹窗会打断用户阅读文档本身。
    */
-  const [anchorNotice, setAnchorNotice] = useState<string | null>(null);
+  const [anchorNotice, setAnchorNotice] = useState<AnchorLocateFeedback | null>(
+    null,
+  );
 
   // 锚点来源 1：独立窗口 URL query（新建窗口场景；URLSearchParams.get 已自动解码）
   useEffect(() => {
     const anchor = readHashQueryValue('anchor');
-    if (anchor) setPendingAnchor(anchor);
-  }, []);
+    if (anchor) enqueuePendingAnchor(anchor);
+  }, [enqueuePendingAnchor]);
 
   // 锚点来源 2：Tauri 事件（编辑器窗口已存在时，Rust 端 emit 推送新锚点）
   // 仅 Tauri 桌面端注册；payload 是前端 encodeURIComponent 后的编码串，需手动解码
@@ -256,9 +302,9 @@ export default function DocumentEditorPage({
       .then(({ listen }) =>
         listen<string>('editor-anchor', (e) => {
           try {
-            setPendingAnchor(decodeURIComponent(e.payload));
+            enqueuePendingAnchor(decodeURIComponent(e.payload));
           } catch {
-            setPendingAnchor(e.payload);
+            enqueuePendingAnchor(e.payload);
           }
         }),
       )
@@ -276,88 +322,35 @@ export default function DocumentEditorPage({
       disposed = true;
       unlisten?.();
     };
-  }, []);
-
-  /**
-   * 引用锚点定位：在编辑器文本块中查找 anchor 片段，命中后滚动居中并闪烁高亮。
-   * 匹配与容错策略（长度阶梯、空白归一化）见 @/lib/anchor-match；
-   * 高亮走 AnchorHighlight 扩展（ProseMirror Decoration）：class 由编辑器引擎
-   * 亲手绘制，重绘不会被抹掉——之前用 classList.add 从外部加 class 会被
-   * ProseMirror 的 DOM 观察机制回滚，表现为"定位成功但高亮看不见"。
-   * @returns 'hit' 成功 / 'miss' 未命中（降级普通打开，由调用方提示） / 'stale' 内容尚未同步（需重试）
-   */
-  const scrollToAnchorInEditor = useCallback(
-    (editor: Editor, anchor: string): AnchorScrollResult => {
-      try {
-        // 编辑器还是空文档：value→setContent 同步可能尚未完成，此时匹配会误报未命中
-        if (!editor.state.doc.textContent.trim()) return 'stale';
-
-        // 单次遍历收集全部文本块（节点位置 + 节点长度 + 归一化文本），阶梯匹配在内存中完成，
-        // 避免每一档都重新遍历全文档
-        const blocks: Array<{ pos: number; size: number; text: string }> = [];
-        editor.state.doc.descendants((node, pos) => {
-          // 只收含文本的块级节点（段落/标题/列表项等），空块无匹配价值
-          if (node.isTextblock && node.textContent) {
-            blocks.push({
-              pos,
-              size: node.nodeSize,
-              text: normalizeAnchorText(node.textContent),
-            });
-          }
-          return true;
-        });
-
-        const hitIndex = findAnchorBlockIndex(
-          blocks.map((block) => block.text),
-          anchor,
-        );
-        if (hitIndex === ANCHOR_NOT_FOUND) {
-          console.warn(
-            '[DocumentEditorPage] 引用锚点未命中（文档可能已被编辑，或为图片描述类引用）',
-          );
-          return 'miss';
-        }
-
-        const hit = blocks[hitIndex];
-        const dom = editor.view.nodeDOM(hit.pos);
-        if (dom instanceof HTMLElement) {
-          dom.scrollIntoView({ behavior: 'smooth', block: 'center' });
-        } else {
-          console.warn(
-            '[DocumentEditorPage] 引用锚点命中但无法取得 DOM 节点，跳过滚动',
-          );
-        }
-
-        // 高亮动画总长 5s，远覆盖平滑滚动的 ~0.45s，随滚动同步启动即可
-        highlightAnchor(
-          editor.view,
-          hit.pos,
-          hit.pos + hit.size,
-          ANCHOR_HIGHLIGHT_MS,
-        );
-        return 'hit';
-      } catch (err) {
-        // 定位异常同样降级为普通打开，由调用方给出可观察提示
-        console.warn('[DocumentEditorPage] 引用锚点定位失败', err);
-        return 'miss';
-      }
-    },
-    [],
-  );
+  }, [enqueuePendingAnchor]);
 
   // 消费锚点：编辑器实例就绪后定位一次；内容尚未同步（stale）时限次重试
   const anchorAttemptsRef = useRef(0);
+  const anchorAttemptSeqRef = useRef(0);
   const [anchorRetryTick, setAnchorRetryTick] = useState(0);
+  /** 最新非 txt 版本 id（plan 5.1 版本失效比对；load 时写入） */
+  const latestNonTxtVersionIdRef = useRef<string | null>(null);
   useEffect(() => {
     if (!pendingAnchor || !editorInstance || loading) return;
+    // 新请求到来时重置旧请求的 stale 重试计数
+    if (anchorAttemptSeqRef.current !== pendingAnchor.seq) {
+      anchorAttemptSeqRef.current = pendingAnchor.seq;
+      anchorAttemptsRef.current = 0;
+    }
     // DocumentEditor 的 value→Tiptap 同步走 queueMicrotask，本 effect 同步执行时
     // editor.state.doc 可能仍是旧内容（如 EMPTY_DOC），直接匹配会误报"未命中"。
     // 推迟到宏任务：微任务队列（含 setContent）必然已执行完毕，文档内容已就位。
-    const anchor = pendingAnchor;
+    const request = pendingAnchor;
+    const anchor = request.value;
     const timer = window.setTimeout(() => {
-      const result = scrollToAnchorInEditor(editorInstance, anchor);
+      // 载荷解析在消费点统一做（两个锚点来源传的都是不透明串）：
+      // 版本化对象 { v, chunk, span?, hint? } → chunk 范围 + 已验证片段（span）
+      // 或旧消息句子提示（hint）；纯串（旧消息/查看原文）→ 整体作为 chunk，
+      // 只做范围高亮
+      const parsedAnchor = parseCitationAnchorPayload(anchor);
+      const outcome = locateAnchorInEditor(editorInstance, parsedAnchor);
       if (
-        result === 'stale' &&
+        outcome.status === 'stale' &&
         anchorAttemptsRef.current < ANCHOR_MAX_ATTEMPTS
       ) {
         // 内容还没到位：保留 pendingAnchor，通过 tick 变化触发本 effect 下一次重试
@@ -366,9 +359,18 @@ export default function DocumentEditorPage({
         return;
       }
       anchorAttemptsRef.current = 0;
-      setPendingAnchor(null);
-      // 未命中时给出非阻塞提示：静默降级会让用户误以为"跳转功能没生效"
-      if (result === 'miss') setAnchorNotice(ANCHOR_MISS_NOTICE);
+      // 只有仍是本次请求时才清空；若执行期间来了新锚点（seq 变化），保留新请求
+      setPendingAnchor((prev) =>
+        prev && prev.seq === request.seq ? null : prev,
+      );
+      // plan 5.1：版本失效提示（非阻塞，定位照常执行；缺失 legacy 数据不提示）
+      const versionMismatch = isAnchorVersionStale(
+        parsedAnchor.versionId,
+        latestNonTxtVersionIdRef.current,
+      );
+      // 分层反馈：精确原文/章节/段落/来源块/仅文档/未命中都要给用户明确交代，
+      // 静默或无差别报错都会让用户误以为定位功能没生效
+      setAnchorNotice(buildAnchorLocateFeedback(outcome, versionMismatch));
     }, 0);
     return () => window.clearTimeout(timer);
   }, [
@@ -376,7 +378,6 @@ export default function DocumentEditorPage({
     editorInstance,
     loading,
     anchorRetryTick,
-    scrollToAnchorInEditor,
   ]);
 
   // 锚点未命中提示 5 秒后自动消失，避免长期占据顶部空间
@@ -411,16 +412,27 @@ export default function DocumentEditorPage({
             if (cancelled) return;
             if (content.contentJson) {
               const json = content.contentJson as JSONContent;
-              // xlsx 来源的旧版本可能是纯段落形态：能识别 sheet 结构则表格化
-              setContent(tryConvertSheetContent(json) ?? json);
+              // xlsx 来源的旧版本可能是纯段落形态：能识别 sheet 结构则表格化；
+              // contentJson 结构已坏（markdown 合并吞换行）时用 contentText 恢复
+              setContent(
+                resolveLoadedContent(json, content.contentText) ?? json,
+              );
             } else {
-              // 后端无内容 → 尝试本地草稿
-              const cached = localStorage.getItem(draftKey(documentId));
-              if (cached) {
-                try {
-                  setContent(JSON.parse(cached) as JSONContent);
-                } catch {
-                  // 损坏的缓存忽略
+              // 后端无 contentJson 时：xlsx 逐行文本可直接重建表格（contentText 兜底），
+              // 否则尝试本地草稿
+              const recovered = content.contentText
+                ? resolveLoadedContent(null, content.contentText)
+                : null;
+              if (recovered) {
+                setContent(recovered);
+              } else {
+                const cached = localStorage.getItem(draftKey(documentId));
+                if (cached) {
+                  try {
+                    setContent(JSON.parse(cached) as JSONContent);
+                  } catch {
+                    // 损坏的缓存忽略
+                  }
                 }
               }
             }
@@ -442,11 +454,14 @@ export default function DocumentEditorPage({
           try {
             const versions = await getDocumentVersions(documentId);
             if (cancelled) return;
-            const original = versions
-              .slice()
-              .sort((a, b) => b.versionNumber - a.versionNumber)
-              .find((v) => v.fileType !== 'txt');
+            const original = findLatestNonTxtVersion(versions);
             setSourceFileType(original?.fileType ?? null);
+            // plan 5.1：记录"最新非 txt 版本" id 供引用锚点的版本失效比对
+            // （docx/pdf 编辑保存会追加 txt 快照版本，按"最新非 txt"规则取，
+            //  否则编辑一次就全员误报"版本已更新"）
+            latestNonTxtVersionIdRef.current = original
+              ? String(original.id)
+              : null;
           } catch (err) {
             console.warn('[DocumentEditorPage] 加载版本列表失败', err);
           }
@@ -476,13 +491,21 @@ export default function DocumentEditorPage({
                   const contentResp = await getDocumentContent(existingDoc.id);
                   if (!cancelled && contentResp.contentJson) {
                     const json = contentResp.contentJson as JSONContent;
-                    setContent(tryConvertSheetContent(json, xlsxHint) ?? json);
+                    setContent(
+                      resolveLoadedContent(
+                        json,
+                        contentResp.contentText,
+                        xlsxHint,
+                      ) ?? json,
+                    );
                   }
                 } catch {
                   // 加载远端内容失败，用 transient 快照兜底
                   if (!cancelled) {
                     const json = transient.contentJson as JSONContent;
-                    setContent(tryConvertSheetContent(json, xlsxHint) ?? json);
+                    setContent(
+                      resolveLoadedContent(json, undefined, xlsxHint) ?? json,
+                    );
                   }
                 }
                 foundRemote = true;
@@ -490,10 +513,7 @@ export default function DocumentEditorPage({
                 try {
                   const versions = await getDocumentVersions(existingDoc.id);
                   if (!cancelled) {
-                    const original = versions
-                      .slice()
-                      .sort((a, b) => b.versionNumber - a.versionNumber)
-                      .find((v) => v.fileType !== 'txt');
+                    const original = findLatestNonTxtVersion(versions);
                     setSourceFileType(original?.fileType ?? (xlsxHint ? 'xlsx' : null));
                   }
                 } catch {
@@ -507,7 +527,7 @@ export default function DocumentEditorPage({
             // 后端未找到 → 用 transient 的旧快照（来源格式由 transient 提示决定）
             if (!foundRemote && !cancelled) {
               const json = transient.contentJson as JSONContent;
-              setContent(tryConvertSheetContent(json, xlsxHint) ?? json);
+              setContent(resolveLoadedContent(json, undefined, xlsxHint) ?? json);
               setSourceFileType(xlsxHint ? 'xlsx' : null);
               setDoc({
                 id: 0,
@@ -653,6 +673,7 @@ export default function DocumentEditorPage({
    * 发布到知识库
    * 先保存未保存的修改，再调 publishToVectorStore 向量化 + 激活
    * 需要获取最新版本 ID（DRAFT 版本 currentVersionId 可能为 null）
+   * 注意：扫描门禁命中的版本只会暂扣进安全复核队列，并未真正入库，必须按 scanGate 区分提示
    */
   const handlePublish = useCallback(async () => {
     if (!currentDocId) return;
@@ -680,8 +701,17 @@ export default function DocumentEditorPage({
         a.versionNumber > b.versionNumber ? a : b,
       );
 
-      await publishToVectorStore(currentDocId, latestVersion.id);
+      const result = await publishToVectorStore(currentDocId, latestVersion.id);
       setSavedAt(new Date());
+      // 扫描门禁关闭时 scanGate 为 null，保持旧行为；拦截级与可疑级都会暂扣进安全复核队列
+      const verdict = result.scanGate?.verdict;
+      if (verdict === 'needs_review' || verdict === 'blocked') {
+        const message =
+          '安全扫描发现问题，该版本已暂扣等待「安全复核」确认；请到 文档管理 → 安全复核 中点击通过后才会入库';
+        setError(message);
+        alert(message);
+        return;
+      }
       setError(null);
       // 用 alert 提示成功（编辑器窗口可能没有 toast 系统）
       alert('已发布到知识库');
@@ -886,10 +916,7 @@ export default function DocumentEditorPage({
         a.versionNumber > b.versionNumber ? a : b,
       );
       // 与预览类型判定同一规则：最新非 txt 版本 = 最近一次上传的原始文件
-      const original = versions
-        .slice()
-        .sort((a, b) => b.versionNumber - a.versionNumber)
-        .find((v) => v.fileType !== 'txt');
+      const original = findLatestNonTxtVersion(versions);
       const format: 'xlsx' | 'docx' | 'pdf' | 'md' =
         original?.fileType === 'xlsx'
           ? 'xlsx'
@@ -1137,10 +1164,18 @@ export default function DocumentEditorPage({
         </div>
       )}
 
-      {/* 引用锚点未命中提示：非阻塞，5 秒自动消失，可手动关闭 */}
+      {/* 引用锚点定位反馈：命中/降级/未命中都给用户明确反馈，5 秒自动消失，可手动关闭 */}
       {anchorNotice && (
-        <div className="flex items-start gap-2 px-4 py-2 text-xs text-foreground/80 bg-muted border-b border-border">
-          <span className="flex-1">{anchorNotice}</span>
+        <div
+          className={`flex items-start gap-2 px-4 py-2 text-xs border-b border-border ${
+            anchorNotice.tone === 'success'
+              ? 'text-emerald-700 dark:text-emerald-300 bg-emerald-500/10'
+              : anchorNotice.tone === 'info'
+                ? 'text-sky-700 dark:text-sky-300 bg-sky-500/10'
+                : 'text-amber-700 dark:text-amber-300 bg-amber-500/10'
+          }`}
+        >
+          <span className="flex-1">{anchorNotice.text}</span>
           <button
             type="button"
             onClick={() => setAnchorNotice(null)}
