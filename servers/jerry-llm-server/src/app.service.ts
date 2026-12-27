@@ -48,6 +48,8 @@ export class AppService {
       workflowCards?: unknown[],
       /** 文档生成失败回执：同上，由服务端落库 */
       documentFailures?: unknown[],
+      /** 本轮生成的文件卡片：落库后用于精确归属 assistant 消息 */
+      fileCards?: unknown[],
     ) => void,
     /** 客户端是否开启"自动打开磁盘分析窗口"：透传到工具上下文，仅影响回复措辞 */
     autoOpenDisk?: boolean,
@@ -167,6 +169,9 @@ export class AppService {
             usage.diskActions,
             usage.workflowCards,
             usage.documentFailures,
+            // 显式传数组（含空数组）：落库为 [] 表示"本轮确认无文档"，
+            // 与存量行的 NULL（未知归属，走时间兜底）区分，避免后续消息误吸附文档
+            usage.fileCards ?? [],
           );
         }
       },
@@ -178,7 +183,15 @@ export class AppService {
       // 不会触发 onUsageComplete；这里单独回调，保证刷新后助手侧提示仍在
       (reply: string) => {
         if (onAssistantReply && sessionId && reply.trim()) {
-          onAssistantReply(reply);
+          // 短回执不经过工具循环，显式传空数组声明本轮无文档
+          onAssistantReply(
+            reply,
+            undefined,
+            undefined,
+            undefined,
+            undefined,
+            [],
+          );
         }
       },
     );

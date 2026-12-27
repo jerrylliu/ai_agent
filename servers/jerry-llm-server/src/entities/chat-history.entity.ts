@@ -77,6 +77,15 @@ export class ChatHistory {
   diskActions: string | null;
 
   /**
+   * 助手消息本轮生成的文件卡片（JSON 数组，元素为 { key }）。
+   * 新链路由服务端随回复落库写入，getSessionHistory 据此把文档精确归属到消息；
+   * 显式 "[]" 表示本轮确认没有文档，NULL 仅代表存量/旧链路（走时间兜底）。
+   * 仅 role=assistant 的消息会有此字段
+   */
+  @Column({ type: 'longtext', nullable: true })
+  fileCards: string | null;
+
+  /**
    * 幂等键：同一条逻辑消息在重试 / 多副本下复用同一个值。
    * 由客户端生成（assistant 消息用助手消息稳定 id，user 消息用用户消息 id），
    * 服务端配合 (sessionId, messageKey) 唯一索引做最终去重，不再依赖

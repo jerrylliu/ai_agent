@@ -36,6 +36,7 @@ import {
   initializeBM25Index,
   addToBM25Index,
   saveBM25Index,
+  deleteFromBM25Index,
 } from './bm25-index.js';
 import { computeChunkHash } from './vector-crud.js';
 
@@ -242,8 +243,8 @@ async function deduplicateSummaryChunks(
       }
       for (const id of idsToRemove) {
         try {
-          bm25Index.remove(id);
-          bm25DocumentStore.delete(id);
+          // 走引擎删除（同步清理倒排索引 + documentStore，批量不逐条落盘）
+          deleteFromBM25Index(id, true);
         } catch {
           // 旧条目可能已不存在，忽略
         }

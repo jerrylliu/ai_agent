@@ -8,6 +8,7 @@ import {
   isFcProtocolUrl,
   isHttpUrl,
   buildDedupeKey,
+  buildDeliveryTargetKey,
 } from './delivery-plan.js';
 
 describe('delivery-plan', () => {
@@ -94,23 +95,73 @@ describe('delivery-plan', () => {
     );
   });
 
+  describe('buildDeliveryTargetKey', () => {
+    it('同通道同接收人（顺序/大小写/空格不同）归一化为同一目标', () => {
+      const a = buildDeliveryTargetKey({
+        channel: 'email',
+        recipients: ['A@QQ.com ', 'b@qq.com'],
+      });
+      const b = buildDeliveryTargetKey({
+        channel: 'email',
+        recipients: ['b@qq.com', 'a@qq.com'],
+      });
+      expect(a).toBe(b);
+    });
+
+    it('不同通道或不同接收人生成不同目标', () => {
+      expect(
+        buildDeliveryTargetKey({ channel: 'email', recipients: ['a@qq.com'] }),
+      ).not.toBe(
+        buildDeliveryTargetKey({ channel: 'email', recipients: ['b@qq.com'] }),
+      );
+      expect(
+        buildDeliveryTargetKey({ channel: 'email', recipients: ['a@qq.com'] }),
+      ).not.toBe(
+        buildDeliveryTargetKey({ channel: 'feishu', recipients: ['a@qq.com'] }),
+      );
+    });
+
+    it('webhook 以地址作为目标身份', () => {
+      expect(
+        buildDeliveryTargetKey({
+          channel: 'webhook',
+          webhookUrl: 'https://hook.example.com/a',
+        }),
+      ).not.toBe(
+        buildDeliveryTargetKey({
+          channel: 'webhook',
+          webhookUrl: 'https://hook.example.com/b',
+        }),
+      );
+    });
+  });
+
   describe('buildDedupeKey', () => {
-    it('同会话同轮同序号生成相同键（同轮重试拿到同一键）', () => {
-      const k1 = buildDedupeKey('s1', 2, 0);
-      const k2 = buildDedupeKey('s1', 2, 0);
+    it('同会话同轮同目标生成相同键（同轮重试拿到同一键）', () => {
+      const k1 = buildDedupeKey('s1', 'turn-2', 'email:a@qq.com');
+      const k2 = buildDedupeKey('s1', 'turn-2', 'email:a@qq.com');
       expect(k1).toBe(k2);
     });
 
-    it('不同轮次生成不同键', () => {
-      expect(buildDedupeKey('s1', 1, 0)).not.toBe(buildDedupeKey('s1', 2, 0));
+    it('同会话不同请求轮次生成不同键（允许用户跨轮重新发送）', () => {
+      expect(buildDedupeKey('s1', 'turn-1', 'email:a@qq.com')).not.toBe(
+        buildDedupeKey('s1', 'turn-2', 'email:a@qq.com'),
+      );
     });
 
     it('不同会话生成不同键', () => {
-      expect(buildDedupeKey('s1', 1, 0)).not.toBe(buildDedupeKey('s2', 1, 0));
+      expect(buildDedupeKey('s1', 'turn-1', 'email:a@qq.com')).not.toBe(
+        buildDedupeKey('s2', 'turn-1', 'email:a@qq.com'),
+      );
     });
 
-    it('同轮不同序号生成不同键（一轮多计划互不干扰）', () => {
-      expect(buildDedupeKey('s1', 1, 0)).not.toBe(buildDedupeKey('s1', 1, 1));
+    it('同轮不同交付目标生成不同键（邮箱/飞书/不同接收人互不干扰）', () => {
+      expect(buildDedupeKey('s1', 'turn-1', 'email:a@qq.com')).not.toBe(
+        buildDedupeKey('s1', 'turn-1', 'feishu:oc_group1'),
+      );
+      expect(buildDedupeKey('s1', 'turn-1', 'email:a@qq.com')).not.toBe(
+        buildDedupeKey('s1', 'turn-1', 'email:b@qq.com'),
+      );
     });
   });
 });

@@ -220,6 +220,23 @@ const ScannedPdfSchema = z.object({
   renderDpi: z.coerce.number().int().positive().default(150),
 });
 
+// PDF 解析质量门禁（引用溯源方案 Phase 2.6，见 docs/citation-grounding-plan.md 4.6）：
+// 拦截扫描件/图片型 PDF 这类源头坏数据。默认开启；关闭时只做度量打日志不拦截。
+const PdfQualityGateSchema = z.object({
+  // 总开关：false 时跳过质量评估（解析链路零行为变化，= 回滚开关）
+  enabled: zBoolFromString(true),
+  // 每页基线字符数：A4 中文密度估算，占比 = 实际字符数 / (页数 × 基线)
+  charsPerPageBaseline: z.coerce.number().int().positive().default(1500),
+  // 通过线：占比 ≥ passRatio 判 pass
+  passRatio: z.coerce.number().min(0).max(1).default(0.5),
+  // 拒绝线：占比 < lowRatio 判 reject（lowRatio~passRatio 之间判 low）
+  lowRatio: z.coerce.number().min(0).max(1).default(0.2),
+  // 乱码率上限：超过即 reject（U+FFFD + 控制字符占比）
+  maxMojibakeRate: z.coerce.number().min(0).max(1).default(0.1),
+  // 绝对字符数下限：页数未知（MinerU 路径）时的兜底判定
+  minAbsoluteChars: z.coerce.number().int().positive().default(200),
+});
+
 // 文档入库注入扫描配置（发布门禁：静态签名 + LLM chunk 级判定 + 人工复核）
 // 默认关闭；关闭时发布链路完全透传原有逻辑，扫描相关字段保持初始值
 const DocScanSchema = z.object({
@@ -229,8 +246,6 @@ const DocScanSchema = z.object({
   llmJudgeEnabled: zBoolFromString(true),
   // 单文档最大扫描 chunk 数，超出部分截断，防止超大文档拖垮模型调用成本
   maxChunksPerDocument: z.coerce.number().int().positive().default(100),
-  // suspicious 级别处置方式：'review' = 转人工复核（默认）；'block' = 直接拒绝
-  suspiciousAction: z.enum(['review', 'block']).default('review'),
 });
 
 // AI 输出自检（方案 C：草稿态显示）配置
@@ -443,9 +458,7 @@ const RootSchema = z.object({
    * - 单节点计划仍走原 FC 链路，简单问答延迟不变
    * - 关闭后回落旧多轮编排（MULTI_AGENT_ORCHESTRATOR_ENABLED）与 FC
    */
-  taskGraphEnabled: zBoolFromString(true).describe(
-    '统一任务图开关，默认 true',
-  ),
+  taskGraphEnabled: zBoolFromString(true).describe('统一任务图开关，默认 true'),
 
   /** 单次任务图的整体截止时间（毫秒），超时中止后续节点 */
   taskGraphDeadlineMs: z.coerce
@@ -658,6 +671,7 @@ const RootSchema = z.object({
   imageRetry: ImageRetrySchema,
   formula: FormulaSchema,
   scannedPdf: ScannedPdfSchema,
+  pdfQualityGate: PdfQualityGateSchema,
   docScan: DocScanSchema,
   kg: KgSchema,
   evalOps: EvalOpsSchema,
@@ -841,11 +855,18 @@ function buildRawConfig() {
       charsPerPageThreshold: env.SCANNED_PDF_CHARS_THRESHOLD,
       renderDpi: env.SCANNED_PDF_RENDER_DPI,
     },
+    pdfQualityGate: {
+      enabled: env.PDF_QUALITY_GATE_ENABLED,
+      charsPerPageBaseline: env.PDF_QUALITY_GATE_CHARS_PER_PAGE_BASELINE,
+      passRatio: env.PDF_QUALITY_GATE_PASS_RATIO,
+      lowRatio: env.PDF_QUALITY_GATE_LOW_RATIO,
+      maxMojibakeRate: env.PDF_QUALITY_GATE_MAX_MOJIBAKE_RATE,
+      minAbsoluteChars: env.PDF_QUALITY_GATE_MIN_ABS_CHARS,
+    },
     docScan: {
       enabled: env.DOC_SCAN_ENABLED,
       llmJudgeEnabled: env.DOC_SCAN_LLM_JUDGE_ENABLED,
       maxChunksPerDocument: env.DOC_SCAN_MAX_CHUNKS_PER_DOC,
-      suspiciousAction: env.DOC_SCAN_SUSPICIOUS_ACTION,
     },
     kg: {
       enabled: env.KG_ENABLED,
@@ -1075,6 +1096,7 @@ export const config = {
   imageRetry: parsed.imageRetry,
   formula: parsed.formula,
   scannedPdf: parsed.scannedPdf,
+  pdfQualityGate: parsed.pdfQualityGate,
   docScan: parsed.docScan,
   kg: parsed.kg,
 } as const;

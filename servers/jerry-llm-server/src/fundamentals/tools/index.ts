@@ -241,8 +241,8 @@ export interface ToolContext {
    */
   deliveryPlans?: import('../delivery/delivery-plan').DeliveryPlan[];
 
-  /** 当前执行轮次（FC 工具循环 iteration / DSML 流式 streamRound），用于生成幂等键 */
-  iteration?: number;
+  /** 本轮用户请求唯一 ID（fc-loop 每次请求生成），用于交付幂等键作用域 */
+  turnId?: string;
 
   /** 登记来源标记：DSML 流式阶段传 'dsml-stream'，FC 循环不传（默认 fc-loop） */
   source?: 'fc-loop' | 'dsml-stream';
@@ -598,7 +598,8 @@ export function getAllToolSchemas(): any[] {
  * 新增工具时需在此处补充 compact 版本
  */
 const TOOL_COMPACT_DESCRIPTIONS: Record<string, string> = {
-  search_knowledge_base: '搜索知识库文档，涉及已上传文档时使用，不用于通用问题',
+  search_knowledge_base:
+    '搜索知识库文档原文片段，涉及已上传文档或需引用原文/标注来源时必须优先使用，不用于通用问题',
   list_knowledge_base:
     '列出知识库所有文档清单，用户问知识库有什么内容时使用，不用于搜索具体内容',
   search_web: '联网搜索实时信息，涉及最新新闻或实时数据时使用，不用于查天气',
@@ -930,7 +931,13 @@ async function ensureCompactDescriptions(): Promise<void> {
  */
 export async function getToolSchemasForModel(
   modelId: string,
-  options?: { contextLength?: number; supportsFC?: boolean; query?: string },
+  options?: {
+    contextLength?: number;
+    supportsFC?: boolean;
+    query?: string;
+    /** 上游路由/意图已判定所需、不允许被动态 Top-K 裁剪的工具名 */
+    requiredTools?: string[];
+  },
 ): Promise<any[]> {
   // 工具数 > 15 时，确保所有工具都有压缩描述（可能触发 LLM 生成）
   await ensureCompactDescriptions();
@@ -949,7 +956,9 @@ export async function getToolSchemasForModel(
 
   // 动态工具选择：工具数 > 15 时，根据 query 筛选最相关的工具
   if (allNames.length > TOOL_RETRIEVAL_THRESHOLD && query) {
-    const selectedNames = selectToolsByQuery(query);
+    const selectedNames = selectToolsByNames(query, allNames, {
+      requiredTools: options?.requiredTools,
+    });
     allNames = selectedNames;
     logger.info('动态工具选择已激活', {
       module: 'ToolRegistry',
@@ -1019,10 +1028,14 @@ export async function getToolSchemasForModel(
  * 基于用户 query 动态选择最相关的工具（委托 tool-selection 模块）
  *
  * @param query 用户输入的查询文本
+ * @param options 上游策略传入的必选工具约束
  * @returns 选出的工具名称列表
  */
-export function selectToolsByQuery(query: string): string[] {
-  return selectToolsByNames(query, getAvailableToolNames());
+export function selectToolsByQuery(
+  query: string,
+  options?: { requiredTools?: string[] },
+): string[] {
+  return selectToolsByNames(query, getAvailableToolNames(), options);
 }
 
 export async function executeTool(

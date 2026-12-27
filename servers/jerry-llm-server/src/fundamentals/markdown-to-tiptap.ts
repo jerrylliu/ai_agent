@@ -16,6 +16,7 @@
  */
 
 import { parseHtmlTable } from './html-to-tiptap';
+import { assignNodeIds } from './block-nodes';
 
 /** 内联文本段：文字 + marks（与 Tiptap TextNode JSON 一致） */
 export interface TiptapTextSegment {
@@ -28,7 +29,7 @@ export interface TiptapTextSegment {
 }
 
 /** Tiptap JSONContent（本文件只产出用到的节点形状，宽松索引便于组装） */
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
+
 type TiptapNode = Record<string, any>;
 
 /** 解析中间态：块级节点队列 */
@@ -417,6 +418,54 @@ function extractHtmlTables(text: string): { text: string; tables: string[] } {
 }
 
 /**
+ * markdownToTiptapJson 选项（plan 4.5 图片引用定位）
+ */
+export interface MarkdownToTiptapOptions {
+  /**
+   * 占位符 → 图片 sourceIndex 配对表（substituteImagePlaceholders 产出，
+   * 按占位符出现顺序，-1 = 该占位符配对失败）。转换完成后按文档序把第 i 个
+   * image 节点的 imageIndex 属性赋为 imageIndexes[i]（无效项不赋值）——
+   * 编辑器图片节点据此与图片描述块的 image_source_index 元数据建立稳定
+   * 映射，引用定位可精确到图片节点。
+   * 未提供时按文档序顺序编号（0 起）——适用于无占位符配对信息的直转场景
+   * （markdown 内原生 `![..](..)` 图片，文档序即其唯一稳定标识）。
+   */
+  imageIndexes?: number[];
+}
+
+/**
+ * 后处理：按文档序为 image 节点赋 imageIndex（plan 4.5）。
+ * pre-order 遍历（文档序 = 节点树先序），image 是块级 atom 节点（无 content），
+ * 不会嵌套在行内 text 流里出现，只可能作为块级节点挂在 content 数组上。
+ */
+function assignImageIndexes(
+  content: TiptapNode[],
+  imageIndexes?: number[],
+): void {
+  let seq = 0;
+  const walk = (nodes: TiptapNode[]): void => {
+    for (const node of nodes) {
+      if (node.type === 'image') {
+        const provided = imageIndexes?.[seq];
+        if (imageIndexes) {
+          // 有配对表：严格按表赋值（无效项不赋值——宁可不定位，不给错定位）
+          if (typeof provided === 'number' && provided >= 0) {
+            node.attrs = { ...node.attrs, imageIndex: provided };
+          }
+        } else {
+          // 无配对表：文档序顺序编号
+          node.attrs = { ...node.attrs, imageIndex: seq };
+        }
+        seq++;
+        continue;
+      }
+      if (Array.isArray(node.content)) walk(node.content);
+    }
+  };
+  walk(content);
+}
+
+/**
  * 解析 markdown 文本为 Tiptap doc JSON（主入口）。
  * 空文本返回 null（调用方决定空文档兜底）。
  *
@@ -424,10 +473,12 @@ function extractHtmlTables(text: string): { text: string; tables: string[] } {
  *        由 extractHtmlTables 在行解析前统一抽取）
  * @param onTruncated 触发顶层节点上限截断时的回调（纯函数不依赖 logger，
  *        由调用方决定如何告警）；回调参数为被丢弃的块数。未截断不回调。
+ * @param options 图片索引配对（见 MarkdownToTiptapOptions）
  */
 export function markdownToTiptapJson(
   markdown: string,
   onTruncated?: (droppedBlocks: number) => void,
+  options?: MarkdownToTiptapOptions,
 ): unknown {
   const state: ParseState = { content: [], pushed: 0, dropped: 0 };
   // 行解析前先抽取 HTML 表格（根治见 extractHtmlTables JSDoc）——
@@ -598,10 +649,7 @@ export function markdownToTiptapJson(
     // ---- 缩进代码块（4 空格 / 1 tab 起行）----
     // 只认"块级起始位置"（上一行是空行或文档开头）：列表项的缩进续行
     // （`- 项\n    说明`）属于列表内容，不能误判成代码块。
-    if (
-      (i === 0 || lines[i - 1].trim() === '') &&
-      /^(\t| {4})/.test(line)
-    ) {
+    if ((i === 0 || lines[i - 1].trim() === '') && /^(\t| {4})/.test(line)) {
       const codeLines: string[] = [];
       while (i < lines.length) {
         const raw = lines[i];
@@ -729,5 +777,11 @@ export function markdownToTiptapJson(
   }
 
   if (state.content.length === 0) return null;
+  // plan 4.5：为 image 节点赋 imageIndex（配对表或文档序），供编辑器按节点
+  // 属性精确定位图片引用
+  assignImageIndexes(state.content, options?.imageIndexes);
+  // plan 5.3：为块级节点赋 nodeId（导入源头即分配，编辑保存后随 contentJson
+  // 持久化，入库分块据此记录 node_id 实现引用定位的坐标化找块）
+  assignNodeIds({ type: 'doc', content: state.content });
   return { type: 'doc', content: state.content };
 }

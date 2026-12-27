@@ -3,6 +3,8 @@
 const board: Array<{ title: string; content: string }> = [];
 const sendAgentNode = jest.fn();
 const sendFileCard = jest.fn();
+const sendDocumentFailed = jest.fn();
+const saveSessionAssets = jest.fn().mockResolvedValue(undefined);
 const saveOrchestrationSnapshot = jest.fn().mockResolvedValue(undefined);
 const executeSearchWeb = jest.fn();
 const executeSearchKnowledgeBase = jest.fn();
@@ -26,10 +28,15 @@ jest.mock('../sse-writer.js', () => ({
   sendAgentNode: (...args: unknown[]) => sendAgentNode(...args),
   sendContent: jest.fn(),
   sendFileCard: (...args: unknown[]) => sendFileCard(...args),
+  sendDocumentFailed: (...args: unknown[]) => sendDocumentFailed(...args),
   sendOrchestrationPlan: jest.fn(),
   sendTaskPlan: jest.fn(),
   startHeartbeat: jest.fn().mockReturnValue({}),
   stopHeartbeat: jest.fn(),
+}));
+
+jest.mock('../session-assets.js', () => ({
+  saveSessionAssets: (...args: unknown[]) => saveSessionAssets(...args),
 }));
 
 jest.mock('../tools/search-web.js', () => ({
@@ -150,6 +157,18 @@ describe('task-graph/engine', () => {
     expect(documentParams.content).toBe('回答(有材料)');
     expect(documentParams.format).toBe('docx');
     expect(sendFileCard).toHaveBeenCalledTimes(1);
+    // 文件卡片随用量上抛，供服务端落库归属到本条 assistant 消息
+    expect(onUsageComplete).toHaveBeenCalledWith(
+      expect.objectContaining({
+        fileCards: [
+          expect.objectContaining({ key: 'k1', filename: '对比.docx' }),
+        ],
+      }),
+    );
+    // 与 FC 路径一致：产物登记到会话资产缓存/资产注册表，供下一轮引用
+    expect(saveSessionAssets).toHaveBeenCalledWith('s-session', [], [], [], [
+      { key: 'k1', filename: '对比.docx', format: 'docx' },
+    ]);
     // 用量口径：命中知识库即标记，并带上命中的文档
     expect(onUsageComplete).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -203,14 +222,33 @@ describe('task-graph/engine', () => {
     expect(String(result?.content)).toBe('回答(有材料)');
   });
 
-  it('文档生成失败：汇总仍执行，最终回答保留分析结论', async () => {
+  it('文档生成失败：汇总仍执行，推送失败回执并随用量落库', async () => {
     executeGenerateDocument.mockResolvedValue({ success: false, message: '文档服务未初始化' });
+    const onUsageComplete = jest.fn();
 
-    const result = await runTaskGraph({ question: 'q', history: [], plan: buildPlan(), res: createRes() });
+    const result = await runTaskGraph({
+      question: 'q',
+      history: [],
+      plan: buildPlan(),
+      res: createRes(),
+      onUsageComplete,
+    });
 
     expect(lastEvent('s4')?.ok).toBe(false);
     expect(lastEvent('s4')?.detail).toBe('文档服务未初始化');
     expect(sendFileCard).not.toHaveBeenCalled();
+    expect(saveSessionAssets).not.toHaveBeenCalled();
+    expect(sendDocumentFailed).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ format: 'docx', reason: '文档服务未初始化' }),
+    );
+    expect(onUsageComplete).toHaveBeenCalledWith(
+      expect.objectContaining({
+        documentFailures: [
+          expect.objectContaining({ format: 'docx', reason: '文档服务未初始化' }),
+        ],
+      }),
+    );
     expect(lastEvent('synthesizer')?.ok).toBe(true);
     expect(String(result?.content)).toBe('回答(有材料)');
   });
@@ -230,6 +268,31 @@ describe('task-graph/engine', () => {
     expect(String(result?.content)).not.toContain('已生成文件');
     // 检索原文不是回答：回退时不能把搜索结果直接发给用户
     expect(String(result?.content)).not.toContain('知识库片段');
+  });
+
+  it('文档格式与标题：按节点 format 生成 PDF，标题取正文一级标题而非用户指令原话', async () => {
+    mockInvoke.mockImplementation(async () => ({
+      content: '# 2026年12月科技新闻热点\n\n正文内容',
+      usage_metadata: { input_tokens: 10, output_tokens: 5 },
+    }));
+    const plan = buildPlan();
+    plan.nodes[3].format = 'pdf';
+
+    await runTaskGraph({
+      question: '生成一个有关近期热点科技新闻的pdf文档',
+      history: [],
+      plan,
+      res: createRes(),
+      userId: 'u1',
+      sessionId: 's-session',
+    });
+
+    const documentParams = executeGenerateDocument.mock.calls[0][0] as {
+      title: string;
+      format: string;
+    };
+    expect(documentParams.format).toBe('pdf');
+    expect(documentParams.title).toBe('2026年12月科技新闻热点');
   });
 
   it('未注册的能力属于编程错误：直接抛出，不当成普通节点失败', async () => {

@@ -87,7 +87,7 @@ export interface CreateTurnJobParams {
 }
 
 /**
- * 创建作业（短窗口幂等：重复提交返回既有作业）。
+ * 创建作业（短窗口幂等：仅活跃作业会被重复提交复用）。
  */
 export async function createTurnJob(
   params: CreateTurnJobParams,
@@ -102,8 +102,10 @@ export async function createTurnJob(
           sessionId: params.sessionId,
           userId: params.userId,
           idempotencyKey: params.idempotencyKey,
-          // 已取消/失败的旧作业不能复用：用户重新发同一句话应当开启新一轮作业
-          status: Not(In(['cancelled', 'failed', 'timed_out'])),
+          // 只有活跃作业视为同一逻辑回合的重复提交（双击/网络重试）；
+          // 已完成或失败的旧作业不能复用，否则用户再次发同一句话会拿到旧 job
+          // （回执/状态/幂等键都被旧回合污染），应当开启新一轮作业。
+          status: In(ACTIVE_JOB_STATUSES),
           createdAt: MoreThan(new Date(Date.now() - IDEMPOTENCY_WINDOW_MS)),
         },
         order: { createdAt: 'DESC' },

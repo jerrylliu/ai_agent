@@ -33,6 +33,18 @@ export interface ImagePlaceholderResult {
   replacedCount: number;
   /** 占位符总数（替换 + 保留） */
   placeholderCount: number;
+  /**
+   * 占位符 → 图片 sourceIndex 配对表（plan 4.5 图片引用定位，按占位符出现顺序）。
+   * 第 i 项 = 文中第 i+1 个图片占位符对应 ImageAsset 的 sourceIndex；
+   * 配对失败（越界/无 buffer/path 不匹配）为 -1。
+   * 消费方：markdown-to-tiptap 转换后按文档序把 imageIndexes[i] 赋给第 i 个
+   * image 节点的 imageIndex 属性——编辑器图片节点据此与图片描述块
+   * （image_source_index 元数据）建立稳定映射，引用定位可精确到图片节点。
+   * 为什么不能按"文档序 = sourceIndex"直接推：MinerU 的 images 数组顺序是
+   * API 返回顺序，与占位符出现顺序不一定一致（本模块的配对逻辑是唯一
+   * 精确的占位符 → 资产映射，见上方配对说明）。
+   */
+  imageIndexes: number[];
 }
 
 /**
@@ -65,6 +77,7 @@ export function substituteImagePlaceholders(
   let replacedCount = 0;
   let placeholderCount = 0;
   let seq = 0; // 无编号占位符的顺序游标
+  const imageIndexes: number[] = [];
 
   const markdown = text.replace(
     /\[图片(?:\s*(\d+))?\]/g,
@@ -81,6 +94,7 @@ export function substituteImagePlaceholders(
             placeholder: full,
             refPath,
           });
+          imageIndexes.push(-1);
           return full;
         }
       } else {
@@ -94,12 +108,15 @@ export function substituteImagePlaceholders(
             placeholder: full,
             refPath,
           });
+          imageIndexes.push(-1);
           return full;
         }
       }
       if (!asset.buffer || asset.buffer.length === 0) {
+        imageIndexes.push(-1);
         return full;
       }
+      imageIndexes.push(asset.sourceIndex);
       const url = saveAsset(
         asset.buffer,
         inferExtension(asset.originalPath),
@@ -107,12 +124,12 @@ export function substituteImagePlaceholders(
       );
       replacedCount++;
       // caption 作 alt（缺失为空）；URL 用 <> 包裹防御含空格/括号的路径
-      const alt = (asset.caption ?? '').replace(/[\[\]]/g, '').trim();
+      const alt = (asset.caption ?? '').replace(/[[\]]/g, '').trim();
       return `![${alt}](${url})`;
     },
   );
 
-  return { markdown, replacedCount, placeholderCount };
+  return { markdown, replacedCount, placeholderCount, imageIndexes };
 }
 
 /**
@@ -134,4 +151,32 @@ export function createUploadsAssetSaver(
     fs.writeFileSync(path.join(uploadsDir, filename), buffer);
     return `${baseUrl}/files/${filename}`;
   };
+}
+
+/**
+ * 计算图片定位锚点文本（plan 4.5 图片引用定位，≤100 字）：
+ * 取材优先级 section（图片上方最近章节标题）→ caption（图前标题文本）→
+ * surroundingText（图片上方段落摘要，取前 100 字）。折叠空白保证锚点与
+ * 编辑器文本形态一致（normalizeAnchorText 会去空白，此处折叠只为弹层可读）。
+ * 三者皆缺（理论不可达，surroundingText 兜底恒有值）返回空串——引用侧据此
+ * 判定无文本降级锚点，编辑器只剩 imageIndex 节点查找一条路。
+ *
+ * 消费方：图片描述块入库（ImageChunkInput.imageMetadata.anchorSectionText），
+ * 首次入库（DocumentService）与重试补入（ImageRetryScheduler）共用本函数，
+ * 保证两条路径的锚点口径一致。
+ */
+export function buildImageAnchorSectionText(record: {
+  section: string | null;
+  caption: string | null;
+  surroundingText: string | null;
+}): string {
+  const source = (
+    record.section ||
+    record.caption ||
+    record.surroundingText ||
+    ''
+  )
+    .replace(/\s+/g, ' ')
+    .trim();
+  return source.slice(0, 100);
 }

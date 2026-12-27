@@ -32,6 +32,18 @@ export interface RerankedResult extends RerankableResult {
   rerankScore: number;
 }
 
+/**
+ * 重排打分文本：Parent-Child 命中子块时用子块原文（_childContent）
+ *
+ * 不能用 content —— 子块命中后 content 已被替换为父块全文，同一父块下所有
+ * 条目的打分文本完全相同，重排器无法区分"第 3 条"与"第 15 条"（打分并列后
+ * 只能按原顺序裁 topK，指定条目常被裁掉）。子块原文才是检索真正命中的条目。
+ */
+function rerankDocumentText(r: RerankableResult): string {
+  const child = r.metadata?._childContent;
+  return typeof child === 'string' && child ? child : r.content;
+}
+
 const RERANK_PROMPT = `你是一个文档相关性评估专家。请评估每个文档片段与用户查询的相关性，给出 0-1 的分数。
 
 评分标准：
@@ -252,7 +264,7 @@ async function dashscopeRerank(
   const docsToRerank = results.slice(0, maxDocs);
   const remainingDocs = results.slice(maxDocs);
 
-  const documents = docsToRerank.map((r) => r.content);
+  const documents = docsToRerank.map(rerankDocumentText);
 
   logger.debug('DashScope Reranker 请求', {
     module: 'ResultReranker',
@@ -368,7 +380,7 @@ async function llmRerank(
   const remainingDocs = results.slice(maxDocsForLLM);
 
   const documentsStr = docsToRerank
-    .map((r, i) => `[${i}] ${r.content.substring(0, 200)}`)
+    .map((r, i) => `[${i}] ${rerankDocumentText(r).substring(0, 200)}`)
     .join('\n\n');
 
   const modelConfig = buildModelConfig(modelId, { isFCMode: false });
@@ -443,7 +455,7 @@ function keywordRerank(
   const queryTerms = extractTerms(query);
 
   const scored = results.map((r) => {
-    const contentTerms = extractTerms(r.content);
+    const contentTerms = extractTerms(rerankDocumentText(r));
     let matchCount = 0;
 
     for (const term of queryTerms) {

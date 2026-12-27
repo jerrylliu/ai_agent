@@ -19,6 +19,7 @@
 import type {
   DiskActionCardPayload,
   DocumentFailurePayload,
+  FileCardPayload,
 } from './sse-writer.js';
 import type { WorkflowProgressCard } from './workflow/workflow-engine.js';
 
@@ -86,4 +87,11 @@ export interface UsageData {
    * 必须走服务端落库链路：服务端是 assistant 消息的唯一写入方，前端不再补写。
    */
   documentFailures?: DocumentFailurePayload[];
+  /**
+   * 本轮生成的文档文件卡片。
+   * 随 onUsageComplete 上抛 → Controller 落库时写入 chat_history.fileCards，
+   * 让文件卡片按"本轮产物"精确归属到这条 assistant 消息，不再依赖时间窗口猜测。
+   * 显式空数组代表"本轮确认没有生成文档"，与旧数据（NULL，未知归属）区分。
+   */
+  fileCards?: FileCardPayload[];
 }

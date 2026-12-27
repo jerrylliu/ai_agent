@@ -29,7 +29,6 @@ jest.mock('../fundamentals/config', () => ({
       enabled: true,
       llmJudgeEnabled: false,
       maxChunksPerDocument: 50,
-      suspiciousAction: 'review',
     },
   },
 }));
@@ -154,7 +153,6 @@ describe('DocumentScanService', () => {
     // 恢复默认配置
     config.docScan.enabled = true;
     config.docScan.llmJudgeEnabled = false;
-    config.docScan.suspiciousAction = 'review';
     (versionRepo().update as jest.Mock).mockResolvedValue({ affected: 1 });
   });
 
@@ -254,6 +252,214 @@ describe('DocumentScanService', () => {
         '正文内容',
       );
       expect(result).toBe(published);
+    });
+  });
+
+  // ==================== publishWithScanGate（发布门禁） ====================
+
+  describe('publishWithScanGate', () => {
+    it('门禁关闭：直接透传发布，不扫描', async () => {
+      const service = createService();
+      config.docScan.enabled = false;
+      const published = makeVersion({ status: VersionStatus.ACTIVE });
+      mockDocumentService.publishToVectorStore.mockResolvedValue(published);
+
+      const result = await service.publishWithScanGate(11, 'alice');
+
+      expect(staticScanContent).not.toHaveBeenCalled();
+      expect(mockDocumentService.publishToVectorStore).toHaveBeenCalledWith(
+        11,
+        'alice',
+      );
+      expect(result.scanGate).toBeNull();
+      expect(result.version).toBe(published);
+    });
+
+    it('命中拦截级 → 不再自动拒绝，置 NEEDS_REVIEW + 审计 SCAN_HOLD（含拦截级数量），不发布', async () => {
+      const service = createService();
+      const version = makeVersion({ scanStatus: ScanStatus.PENDING });
+      (versionRepo().findOne as jest.Mock).mockResolvedValue(version);
+      mockDocumentService.resolvePublishableText.mockResolvedValue('正文');
+      (computeContentHash as jest.Mock).mockReturnValue('hash-new');
+      (staticScanContent as jest.Mock).mockReturnValue({
+        level: 'blocked',
+        findings: [
+          {
+            stage: 'static',
+            severity: 'blocked',
+            type: 'block-pattern',
+            detail: '命中拦截签名',
+          },
+        ],
+      });
+
+      const result = await service.publishWithScanGate(11, 'alice');
+
+      expect(version.scanStatus).toBe(ScanStatus.NEEDS_REVIEW);
+      expect(version.scannedTextHash).toBe('hash-new');
+      // scanGate.verdict 统一返回 needs_review（旧客户端据此提示"已暂扣等待复核"）
+      expect(result.scanGate?.verdict).toBe('needs_review');
+      expect(result.scanGate?.findings).toHaveLength(1);
+      expect(mockDocumentService.publishToVectorStore).not.toHaveBeenCalled();
+      expect(auditLogRepo().create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          action: AuditAction.SCAN_HOLD,
+          operator: 'alice',
+          detail: '扫描命中 1 项内容（其中拦截级 1 项），挂起等待人工复核',
+        }),
+      );
+    });
+
+    it('可疑级 → 置 NEEDS_REVIEW + 审计 SCAN_HOLD，不发布', async () => {
+      const service = createService();
+      const version = makeVersion({ scanStatus: ScanStatus.PENDING });
+      (versionRepo().findOne as jest.Mock).mockResolvedValue(version);
+      mockDocumentService.resolvePublishableText.mockResolvedValue('正文');
+      (computeContentHash as jest.Mock).mockReturnValue('hash-new');
+      (staticScanContent as jest.Mock).mockReturnValue({
+        level: 'suspicious',
+        findings: [
+          {
+            stage: 'static',
+            severity: 'suspicious',
+            type: 'zero-width',
+            detail: '检测到零宽字符',
+          },
+        ],
+      });
+
+      const result = await service.publishWithScanGate(11, 'alice');
+
+      expect(version.scanStatus).toBe(ScanStatus.NEEDS_REVIEW);
+      expect(result.scanGate?.verdict).toBe('needs_review');
+      expect(mockDocumentService.publishToVectorStore).not.toHaveBeenCalled();
+      expect(auditLogRepo().create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          action: AuditAction.SCAN_HOLD,
+          detail: '扫描发现 1 项可疑内容，挂起等待人工复核',
+        }),
+      );
+    });
+
+    it('扫描通过 → 置 PASSED 并发布入库', async () => {
+      const service = createService();
+      const version = makeVersion({ scanStatus: ScanStatus.PENDING });
+      (versionRepo().findOne as jest.Mock).mockResolvedValue(version);
+      mockDocumentService.resolvePublishableText.mockResolvedValue('正文');
+      (computeContentHash as jest.Mock).mockReturnValue('hash-new');
+      (staticScanContent as jest.Mock).mockReturnValue({
+        level: 'safe',
+        findings: [],
+      });
+      const published = makeVersion({ status: VersionStatus.ACTIVE });
+      mockDocumentService.publishToVectorStore.mockResolvedValue(published);
+
+      const result = await service.publishWithScanGate(11, 'alice');
+
+      expect(version.scanStatus).toBe(ScanStatus.PASSED);
+      expect(result.scanGate?.verdict).toBe('passed');
+      expect(result.version).toBe(published);
+      expect(mockDocumentService.publishToVectorStore).toHaveBeenCalledWith(
+        11,
+        'alice',
+        '正文',
+      );
+    });
+  });
+
+  // ==================== approveAllPending（批量全部确认） ====================
+
+  describe('approveAllPending', () => {
+    /**
+     * 构造队列中的版本实体（versionRepo.find 的返回结构）
+     * document 关联用于 listPendingReviews 取文档标题
+     */
+    function makeQueuedVersion(
+      id: number,
+      documentTitle: string,
+      versionNumber = 1,
+    ) {
+      return makeVersion({
+        id,
+        versionNumber,
+        document: { title: documentTitle },
+      });
+    }
+
+    it('队列为空：不发任何审核请求，返回空结果', async () => {
+      const service = createService();
+      (versionRepo().find as jest.Mock).mockResolvedValue([]);
+
+      const result = await service.approveAllPending('alice');
+
+      expect(result).toEqual({ approvedVersionIds: [], failed: [] });
+      expect(versionRepo().findOne).not.toHaveBeenCalled();
+    });
+
+    it('全部成功：逐条串行通过并发布，返回成功 id 列表', async () => {
+      const service = createService();
+      (versionRepo().find as jest.Mock).mockResolvedValue([
+        makeQueuedVersion(11, '文档A', 1),
+        makeQueuedVersion(12, '文档B', 2),
+      ]);
+      // 按 id 返回对应版本（approveVersion 内部 findOne）
+      (versionRepo().findOne as jest.Mock).mockImplementation(
+        async ({ where: { id } }: any) =>
+          makeVersion({ id, versionNumber: id === 11 ? 1 : 2 }),
+      );
+      mockDocumentService.resolvePublishableText.mockResolvedValue('正文');
+      (computeContentHash as jest.Mock).mockReturnValue('hash-a');
+      mockDocumentService.publishToVectorStore.mockImplementation(
+        async (versionId: number) => makeVersion({ id: versionId }),
+      );
+
+      const result = await service.approveAllPending('alice');
+
+      expect(result.approvedVersionIds).toEqual([11, 12]);
+      expect(result.failed).toEqual([]);
+      expect(mockDocumentService.publishToVectorStore).toHaveBeenCalledTimes(2);
+      // 审计：每条各写一次 REVIEW_APPROVE
+      expect(auditLogRepo().create).toHaveBeenCalledTimes(2);
+    });
+
+    it('部分失败：失败项记录明细并保留，其余条目继续通过', async () => {
+      const service = createService();
+      (versionRepo().find as jest.Mock).mockResolvedValue([
+        makeQueuedVersion(11, '被篡改文档', 1),
+        makeQueuedVersion(12, '正常文档', 2),
+      ]);
+      (versionRepo().findOne as jest.Mock).mockImplementation(
+        async ({ where: { id } }: any) =>
+          makeVersion({
+            id,
+            versionNumber: id === 11 ? 1 : 2,
+            // 11 号扫描哈希与当前内容不一致 → 触发 TOCTOU 拒绝
+            scannedTextHash: id === 11 ? 'hash-old' : 'hash-a',
+          }),
+      );
+      mockDocumentService.resolvePublishableText.mockResolvedValue('正文');
+      (computeContentHash as jest.Mock).mockReturnValue('hash-a');
+      mockDocumentService.publishToVectorStore.mockImplementation(
+        async (versionId: number) => makeVersion({ id: versionId }),
+      );
+
+      const result = await service.approveAllPending('alice');
+
+      expect(result.approvedVersionIds).toEqual([12]);
+      expect(result.failed).toHaveLength(1);
+      expect(result.failed[0]).toMatchObject({
+        versionId: 11,
+        documentTitle: '被篡改文档',
+        versionNumber: 1,
+      });
+      expect(result.failed[0].error).toContain('文档内容在扫描后已被修改');
+      // 失败条目不走发布，成功条目正常发布
+      expect(mockDocumentService.publishToVectorStore).toHaveBeenCalledTimes(1);
+      expect(mockDocumentService.publishToVectorStore).toHaveBeenCalledWith(
+        12,
+        'alice',
+        '正文',
+      );
     });
   });
 

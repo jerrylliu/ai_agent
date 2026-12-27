@@ -26,7 +26,7 @@ export enum ParsingStatus {
  * - PENDING：尚未扫描（历史版本默认值）
  * - SCANNING：静态扫描 / LLM 判定进行中
  * - PASSED：扫描通过，已自动发布入库
- * - NEEDS_REVIEW：发现可疑内容，挂起等待人工复核
+ * - NEEDS_REVIEW：发现可疑或拦截级内容，挂起等待人工复核
  * - APPROVED：人工复核通过，已发布入库
  * - REJECTED：人工复核拒绝，未入库
  */
@@ -46,7 +46,7 @@ export enum ScanStatus {
 export interface ScanFinding {
   /** 产生阶段：静态签名扫描 / LLM chunk 级判定 */
   stage: 'static' | 'llm';
-  /** 严重级别：拦截（直接拒绝）/ 可疑（需人工复核）/ 仅记录（不影响裁决） */
+  /** 严重级别：拦截（高危，人工复核重点）/ 可疑 / 仅记录（不影响裁决） */
   severity: 'blocked' | 'suspicious' | 'info';
   /** 发现项类型标识（如 block-pattern / zero-width / llm-judge / llm-judge-error） */
   type: string;
@@ -111,6 +111,21 @@ export class DocumentVersion {
   /** 注入扫描发现项列表（复核界面展示 + 审计溯源） */
   @Column({ type: 'simple-json', nullable: true })
   scanFindings: ScanFinding[] | null;
+
+  /**
+   * PDF 解析质量报告（Phase 2.6 门禁，仅 PDF 版本可能非空）：
+   * verdict='low' 时文档详情页据此标记"解析质量较低，建议使用 OCR 版本"；
+   * reject 级在上传入口已被拦截（不会创建版本），此处只承载 low 及以上。
+   */
+  @Column({ type: 'simple-json', nullable: true })
+  parseQuality: {
+    extractableRatio: number | null;
+    mojibakeRate: number;
+    verdict: 'pass' | 'low' | 'reject';
+    reasons: string[];
+    textChars: number;
+    baselineChars: number | null;
+  } | null;
 
   /** 扫描完成时间（无论通过还是挂起都记录） */
   @Column({ type: 'timestamp', nullable: true })

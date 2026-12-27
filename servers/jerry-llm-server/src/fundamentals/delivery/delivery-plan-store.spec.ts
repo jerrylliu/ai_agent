@@ -70,7 +70,7 @@ function makePlan(overrides: Partial<DeliveryPlan> = {}): DeliveryPlan {
     title: '测试',
     content: '正文',
     recipients: ['u@x.com'],
-    dedupeKey: buildDedupeKey('s1', 1, 0),
+    dedupeKey: buildDedupeKey('s1', 'turn-1', 'email:a@qq.com'),
     createdAt: Date.now(),
     source: 'fc-loop',
     ...overrides,
@@ -166,7 +166,7 @@ describe('compensateStalePlans', () => {
   it('防雪崩：单轮最多补偿 3 个（MAX_COMPENSATE_PER_SCAN）', async () => {
     for (let i = 0; i < 5; i++) {
       await persistPendingPlan(
-        makePlan({ dedupeKey: buildDedupeKey('s', 1, i) }),
+        makePlan({ dedupeKey: buildDedupeKey('s', 'turn-1', `email:u${i}@qq.com`) }),
       );
     }
     mockedExecute.mockResolvedValue([

@@ -10,7 +10,12 @@
  */
 
 import { z } from 'zod';
-import { hybridSearchKnowledgeBase } from '../vector-store';
+import {
+  hybridSearchKnowledgeBase,
+  fetchEntriesByNo,
+  fetchGroupNeighbors,
+  chunkIdentityKey,
+} from '../vector-store';
 import {
   rewriteQuery,
   type RewrittenQuery,
@@ -31,6 +36,7 @@ import { buildToolJsonSchema, safeParseToolParams } from './_helpers';
 import {
   enrichWithImageDescriptions,
   dedupeByNormalizedContent,
+  PARENT_QUOTA,
 } from '../rag-service';
 import { buildNormalizedCacheKey } from '../cache-key-normalizer';
 import { evaluateRewriteQuality } from '../query-rewriter-fallback';
@@ -73,7 +79,7 @@ export type SearchKnowledgeBaseLLMParams = z.infer<
 
 export const searchKnowledgeBaseSchema = buildToolJsonSchema(
   'search_knowledge_base',
-  '搜索知识库中与查询相关的文档内容。当用户的问题可能涉及已上传的文档、知识库中的信息时，使用此工具进行精确搜索。不要对与知识库无关的通用问题使用此工具。',
+  '搜索知识库中与查询相关的文档原文片段。当用户的问题涉及已上传的文档、知识库中的信息，或需要引用原文、标注来源、核查具体条款时，必须优先使用本工具检索原文，不要仅凭文档摘要回答。不要对与知识库无关的通用问题使用此工具。',
   searchKnowledgeBaseParamsSchema,
 );
 
@@ -136,6 +142,38 @@ export interface SearchKnowledgeBaseResult {
       total: number;
     };
   };
+}
+
+/**
+ * 解析用户问题里的显式条目序号（"第 3、8、15、21、25 条" / "第3条" / "3、8 条"）。
+ *
+ * 为什么需要：逐条型清单的条目高度同构，语义检索对指定序号没有分辨力，
+ * 用户说"第 N 条"时唯一可靠的做法是解析序号后按 entry_no 元数据确定性召回。
+ * 只认带量词（条/项/个）的枚举，避免把"2024 年""第 2 章"之类的数字误当条目号。
+ * 返回去重后的序号（保持出现顺序），解析不到返回 []。
+ */
+export function parseRequestedEntryNos(
+  text: string | undefined,
+): number[] {
+  if (!text) return [];
+  const result: number[] = [];
+  const add = (token: string): void => {
+    const n = parseInt(token.trim(), 10);
+    if (Number.isInteger(n) && n > 0 && !result.includes(n)) result.push(n);
+  };
+  // 主模式："第 3、8、15 条" / "第 3 条"
+  const withDi = /第\s*([0-9]+(?:\s*[、,，和及与/]\s*[0-9]+)*)\s*(?:条|项|个)/g;
+  let m: RegExpExecArray | null;
+  while ((m = withDi.exec(text)) !== null) {
+    for (const token of m[1].split(/[、,，和及与/]/)) add(token);
+  }
+  if (result.length > 0) return result.slice(0, 20);
+  // 兜底模式：无"第"字但明确枚举量词，如 "3、8、15、21、25 条"
+  const enumerated = /([0-9]+(?:\s*[、,，]\s*[0-9]+)+)\s*(?:条|项)/g;
+  while ((m = enumerated.exec(text)) !== null) {
+    for (const token of m[1].split(/[、,，]/)) add(token);
+  }
+  return result.slice(0, 20);
 }
 
 export async function executeSearchKnowledgeBase(
@@ -201,6 +239,35 @@ export async function executeSearchKnowledgeBase(
 
   if (documentId) {
     filter.documentId = String(documentId);
+  }
+
+  // ==================== 显式条目序号召回（逐条型文档） ====================
+  // 用户原话带"第 N 条"时按 entry_no 元数据确定性取条目（清单条目嵌入高度
+  // 同构，语义检索对指定序号无分辨力）；精确命中在收口阶段排前、语义结果补位。
+  const originalNos = parseRequestedEntryNos(context?.originalQuery);
+  const requestedEntryNos =
+    originalNos.length > 0 ? originalNos : parseRequestedEntryNos(query);
+  let entryHits: RerankedResult[] = [];
+  if (requestedEntryNos.length > 0) {
+    const looked = await fetchEntriesByNo(
+      requestedEntryNos,
+      Object.keys(filter).length > 0 ? filter : undefined,
+    );
+    entryHits = looked.map((r) => ({
+      ...r,
+      hop: 1,
+      originalScore: r.score,
+      rerankScore: r.score,
+    }));
+    logger.info('FC工具 [search_knowledge_base] 显式条目序号召回完成', {
+      module: 'Tool:SearchKnowledgeBase',
+      requestedEntryNos,
+      hitCount: entryHits.length,
+      hitEntryNos: looked.map((r) => r.metadata?.entry_no),
+      documentIds: Array.from(
+        new Set(looked.map((r) => String(r.metadata?.documentId || ''))),
+      ),
+    });
   }
 
   // ==================== 阶段 1：查询改写 ====================
@@ -422,7 +489,10 @@ export async function executeSearchKnowledgeBase(
   // 重排关闭/失败时同样生效（此时为原始 score 排序的前 topK 条）。
   rerankedResults.sort((a, b) => b.score - a.score);
   const beforeDedupCount = rerankedResults.length;
-  rerankedResults = dedupeByNormalizedContent(rerankedResults);
+  // 同源配额恢复固定 PARENT_QUOTA：逐条型条目的 content 已是条目原文本身
+  // （不再同父块同内容），配额只兜底叙述型"同父块展开成相同 content"场景，
+  // 不再需要按 top_k 放宽——清单多条目各自独立成条，互不挤占。
+  rerankedResults = dedupeByNormalizedContent(rerankedResults, PARENT_QUOTA);
   if (rerankedResults.length < beforeDedupCount) {
     logger.info('FC工具 [search_knowledge_base] 精排后父块去重', {
       module: 'Tool:SearchKnowledgeBase',
@@ -549,6 +619,23 @@ export async function executeSearchKnowledgeBase(
   }
   rerankedResults = rerankedResults.slice(0, topK);
 
+  // ==================== 显式条目命中优先合并 ====================
+  // 精确按序号召回的条目排前（按请求序号顺序），语义结果按排名补位去重，
+  // 总数仍收口到 top_k：用户问 5 条时 5 条精确条目都在场，不会被语义同构
+  // 条目挤掉（2026-12-25 清单对抗：问 5 条只召回 2 条）。
+  if (entryHits.length > 0) {
+    const merged: RerankedResult[] = [...entryHits];
+    const seenKeys = new Set(merged.map((r) => chunkIdentityKey(r)));
+    for (const r of rerankedResults) {
+      if (merged.length >= topK) break;
+      const key = chunkIdentityKey(r);
+      if (seenKeys.has(key)) continue;
+      seenKeys.add(key);
+      merged.push(r);
+    }
+    rerankedResults = merged.slice(0, topK);
+  }
+
   // ==================== KG 图补充位（基线优先，图只占末尾 supplementSlots 个槽位） ====================
   // document_id 限定时不补充：调用方显式收窄到单文档，图补充块来自其他文档，注入即越界。
   // 位置刻意放在 slice(0, topK) 之后、enrichWithImageDescriptions 之前，
@@ -578,6 +665,20 @@ export async function executeSearchKnowledgeBase(
         mergedCount: rerankedResults.length,
         topK,
       });
+    }
+  }
+
+  // ==================== 逐条型条目：附带同组邻条（上下文背景） ====================
+  // 命中条目后取同组相邻条目作为不可引用的上下文背景（由上下文组装渲染到
+  // <上下文背景>），既给模型足够语境，又不重复注入整篇清单、不占来源名额。
+  for (const r of rerankedResults) {
+    const meta = r.metadata as Record<string, any> | undefined;
+    if (!meta || meta.entry_index === undefined || meta.entry_index === null) {
+      continue;
+    }
+    const neighbors = await fetchGroupNeighbors(meta, 4);
+    if (neighbors.length > 0) {
+      r.metadata = { ...meta, _groupNeighbors: neighbors };
     }
   }
 

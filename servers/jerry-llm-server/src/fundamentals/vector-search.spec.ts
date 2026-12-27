@@ -74,9 +74,11 @@ jest.mock('./runtime-config', () => ({
 
 // Mock 向量存储依赖
 const mockSimilaritySearchWithScore = jest.fn();
+const mockCollectionGet = jest.fn();
 const mockInitializeVectorStore = jest.fn().mockResolvedValue({
   similaritySearchWithScore: mockSimilaritySearchWithScore,
   delete: jest.fn(),
+  collection: { get: mockCollectionGet },
 });
 
 jest.mock('./vector-store/store-state', () => ({
@@ -107,6 +109,8 @@ import { LRUCache, searchCache } from './cache';
 import {
   searchKnowledgeBase,
   hybridSearchKnowledgeBase,
+  fetchEntriesByNo,
+  fetchGroupNeighbors,
 } from './vector-store/vector-search';
 
 // 搜索结果模板
@@ -543,5 +547,258 @@ describe('vector-search 缓存逻辑', () => {
       );
       expect(mockSimilaritySearchWithScore).toHaveBeenCalledTimes(0);
     });
+  });
+
+  // ==================== Parent-Child 同父块多子块融合（chunk 身份键） ====================
+
+  describe('Parent-Child 同父块多子块融合', () => {
+    // 真实场景：清单类文档只有 1 个父块、25 个条目化子块；命中任一子块后
+    // content 均被替换为父块全文（完全相同）。融合键必须用 chunk 身份
+    // （chunk_hash），否则同父块多条目被误判为同一条而坍缩（P0 回归）
+    const PARENT = '父块全文：含 25 个同构条目（每条一行）';
+    const childDoc = (entry: string, hash: string) => ({
+      pageContent: entry,
+      metadata: {
+        source: 'list.md',
+        documentId: 'doc-list',
+        versionStatus: 'active',
+        chunk_role: 'child',
+        parent_content: PARENT,
+        chunk_hash: hash,
+      },
+    });
+
+    beforeEach(() => {
+      mockBm25Search.mockReset();
+      mockBm25Search.mockResolvedValue([]);
+      mockSimilaritySearchWithScore.mockResolvedValue([
+        [childDoc('1. 条目一 https://a.com', 'hash-1'), 0.1],
+        [childDoc('2. 条目二 https://b.com', 'hash-2'), 0.2],
+        [childDoc('3. 条目三 https://c.com', 'hash-3'), 0.3],
+      ]);
+    });
+
+    it('同父块 3 个子块命中（content 均为父块全文）→ 3 条独立保留', async () => {
+      const results = await hybridSearchKnowledgeBase('清单条目', 5, 0.7, 0.3);
+
+      expect(results).toHaveLength(3);
+      // content 都是父块全文（LLM 上下文完整性设计），靠 metadata 区分身份
+      expect(results.every((r) => r.content === PARENT)).toBe(true);
+      expect(results.map((r) => r.metadata._childContent).sort()).toEqual([
+        '1. 条目一 https://a.com',
+        '2. 条目二 https://b.com',
+        '3. 条目三 https://c.com',
+      ]);
+      expect(results.map((r) => r.metadata.chunk_hash).sort()).toEqual([
+        'hash-1',
+        'hash-2',
+        'hash-3',
+      ]);
+    });
+
+    it('向量路与 BM25 路命中同一子块（chunk_hash 一致）→ 融合为一条（分数叠加）', async () => {
+      mockBm25Search.mockResolvedValue([
+        {
+          content: '2. 条目二 https://b.com',
+          metadata: childDoc('2. 条目二 https://b.com', 'hash-2').metadata,
+          score: 8,
+        },
+      ]);
+
+      const results = await hybridSearchKnowledgeBase('清单条目', 5, 0.7, 0.3);
+
+      // 仍是 3 条（BM25 命中的条目二已存在 → 叠加 RRF 分数，不重复产出）
+      expect(results).toHaveLength(3);
+      // 条目二两路命中叠加，排第一
+      expect(results[0].metadata.chunk_hash).toBe('hash-2');
+    });
+
+    it('逐条型条目子块（entry_index 有值）不做父块展开：content 保持条目原文、不写 _childContent', async () => {
+      const entryDoc = (entry: string, hash: string, entryNo: number) => ({
+        pageContent: entry,
+        metadata: {
+          source: 'list.md',
+          documentId: 'doc-list',
+          versionStatus: 'active',
+          chunk_role: 'child',
+          parent_content: PARENT,
+          chunk_hash: hash,
+          entry_index: entryNo - 1,
+          entry_no: entryNo,
+          group_index: 0,
+          block_type: 'list-item',
+        },
+      });
+      mockSimilaritySearchWithScore.mockResolvedValue([
+        [entryDoc('3. 条目三 https://c.com', 'hash-3', 3), 0.1],
+        [entryDoc('8. 条目八 https://h.com', 'hash-8', 8), 0.2],
+      ]);
+
+      const results = await hybridSearchKnowledgeBase('清单条目', 5, 0.7, 0.3);
+
+      expect(results).toHaveLength(2);
+      expect(results.map((r) => r.content).sort()).toEqual([
+        '3. 条目三 https://c.com',
+        '8. 条目八 https://h.com',
+      ]);
+      expect(results.every((r) => r.metadata._childContent === undefined)).toBe(
+        true,
+      );
+      expect(
+        results.every((r) => r.metadata.parent_content === undefined),
+      ).toBe(true);
+      expect(results.map((r) => r.metadata.entry_no).sort()).toEqual([3, 8]);
+    });
+  });
+});
+
+// ==================== 逐条型：确定性序号召回 / 同组邻条 ====================
+
+describe('逐条型条目：fetchEntriesByNo 与 fetchGroupNeighbors', () => {
+  const entryMeta = (overrides: Record<string, unknown> = {}) => ({
+    source: 'list.md',
+    documentId: 'doc-list',
+    versionStatus: 'active',
+    chunk_role: 'child',
+    parent_id: 'parent_0_0',
+    parent_content: '# 整篇清单\n1. 条目1\n2. 条目2',
+    entry_index: 2,
+    entry_no: 3,
+    group_index: 0,
+    chunk_index: 2,
+    node_id: 'n-3',
+    ...overrides,
+  });
+
+  beforeEach(() => {
+    mockCollectionGet.mockReset();
+  });
+
+  it('fetchEntriesByNo：按请求顺序返回，跳过非 active 版本', async () => {
+    mockCollectionGet.mockImplementation(
+      async (args: { where?: Record<string, unknown> }) => {
+        const no = (args.where as { entry_no?: number })?.entry_no;
+        if (no === 3) {
+          return {
+            documents: ['条目3正文', '条目3旧版'],
+            metadatas: [
+              entryMeta({ entry_no: 3 }),
+              entryMeta({ entry_no: 3, versionStatus: 'archived' }),
+            ],
+          };
+        }
+        if (no === 8) {
+          return {
+            documents: ['条目8正文'],
+            metadatas: [entryMeta({ entry_no: 8, entry_index: 7 })],
+          };
+        }
+        return { documents: [], metadatas: [] };
+      },
+    );
+
+    const hits = await fetchEntriesByNo([8, 3]);
+
+    expect(hits.map((h) => h.content)).toEqual(['条目8正文', '条目3正文']);
+    expect(hits.map((h) => h.metadata.entry_no)).toEqual([8, 3]);
+    // 结构瘦身：parent_content（整篇父块拷贝）不随显式条目录回泄漏
+    expect(hits.every((h) => h.metadata.parent_content === undefined)).toBe(
+      true,
+    );
+  });
+
+  it('fetchEntriesByNo：带 filter 时多条件用 $and 包裹（Chroma 只接受单操作符 where）', async () => {
+    mockCollectionGet.mockResolvedValue({
+      documents: ['条目3正文'],
+      metadatas: [entryMeta()],
+    });
+
+    await fetchEntriesByNo([3], { documentId: 'doc-list' });
+
+    const where = mockCollectionGet.mock.calls[0][0].where as {
+      $and?: Array<Record<string, unknown>>;
+    };
+    expect(Array.isArray(where.$and)).toBe(true);
+    expect(where.$and).toEqual([
+      { documentId: 'doc-list' },
+      { entry_no: 3 },
+    ]);
+  });
+
+  it('fetchEntriesByNo：多文档同名序号时取覆盖请求序号最多的文档（不跨文档拼盘）', async () => {
+    mockCollectionGet.mockImplementation(
+      async (args: { where?: Record<string, unknown> }) => {
+        const no = (args.where as { entry_no?: number })?.entry_no;
+        if (no === 3) {
+          return {
+            documents: ['A-3', 'B-3'],
+            metadatas: [
+              entryMeta({ documentId: 'doc-A', entry_no: 3 }),
+              entryMeta({ documentId: 'doc-B', entry_no: 3 }),
+            ],
+          };
+        }
+        if (no === 8) {
+          return {
+            documents: ['B-8'],
+            metadatas: [entryMeta({ documentId: 'doc-B', entry_no: 8 })],
+          };
+        }
+        return { documents: [], metadatas: [] };
+      },
+    );
+
+    const hits = await fetchEntriesByNo([3, 8]);
+
+    expect(hits.map((h) => h.content)).toEqual(['B-3', 'B-8']);
+  });
+
+  it('fetchGroupNeighbors：$and 查询同组、排除自身/归档、合并同条目切分片并按邻近截断', async () => {
+    mockCollectionGet.mockResolvedValue({
+      documents: [
+        '当前条目',
+        '第4条前半',
+        '第4条后半',
+        '第2条',
+        '第5条',
+        '旧版第4条',
+      ],
+      metadatas: [
+        entryMeta({ entry_index: 2, entry_no: 3, versionStatus: 'active' }),
+        entryMeta({
+          entry_index: 3,
+          entry_no: 4,
+          chunk_index: 3,
+          versionStatus: 'active',
+        }),
+        entryMeta({
+          entry_index: 3,
+          entry_no: 4,
+          chunk_index: 4,
+          versionStatus: 'active',
+        }),
+        entryMeta({ entry_index: 1, entry_no: 2, versionStatus: 'active' }),
+        entryMeta({ entry_index: 4, entry_no: 5, versionStatus: 'active' }),
+        entryMeta({ entry_index: 3, entry_no: 4, versionStatus: 'archived' }),
+      ],
+    });
+
+    const neighbors = await fetchGroupNeighbors(
+      entryMeta({ entry_index: 2, entry_no: 3 }),
+      2,
+    );
+
+    const where = mockCollectionGet.mock.calls[0][0].where as {
+      $and?: Array<Record<string, unknown>>;
+    };
+    expect(where.$and).toEqual([
+      { parent_id: 'parent_0_0' },
+      { group_index: 0 },
+      { source: 'list.md' },
+    ]);
+    expect(neighbors).toEqual([
+      { entryIndex: 1, entryNo: 2, text: '第2条' },
+      { entryIndex: 3, entryNo: 4, text: '第4条前半\n第4条后半' },
+    ]);
   });
 });

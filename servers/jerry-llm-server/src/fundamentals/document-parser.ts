@@ -26,6 +26,13 @@ import {
   isScannedPdfDetectionEnabled,
   type PdfDocumentLike,
 } from './scanned-pdf-detector';
+import {
+  assessPdfTextQuality,
+  isPdfQualityGateError,
+  logPdfQuality,
+  PdfQualityGateError,
+  type PdfQualityReport,
+} from './pdf-quality-gate';
 
 // --- pdfjs-dist 资源路径 ---
 // 注意：pdfjs 要求 cMapUrl / standardFontDataUrl 必须以斜杠结尾，
@@ -166,6 +173,21 @@ export async function getPdfjs(): Promise<PdfjsModule> {
 }
 
 /**
+ * 解析文档的额外选项
+ */
+export interface ParseDocumentOptions {
+  /**
+   * PDF 质量门禁模式（引用溯源方案 Phase 2.6）：
+   * - 'observe'（默认）：只度量 + 打日志 + 附带 pdfQuality 元数据，不拦截——
+   *   适用于 diff/重解析等已入库内容的再消费路径（拒绝会破坏既有流程）；
+   * - 'enforce'：低质量 PDF 先转投另一引擎重试一次，仍不合格则抛
+   *   PdfQualityGateError（上游转 422 明确回执）——适用于所有入库入口。
+   * 仅影响 PDF 路径；其他格式不受影响。
+   */
+  pdfQualityGate?: 'enforce' | 'observe';
+}
+
+/**
  * 解析不同格式的文档，返回文本和图片资源
  *
  * 返回的 ParsedDocument 包含：
@@ -178,16 +200,20 @@ export async function getPdfjs(): Promise<PdfjsModule> {
  *
  * @param filePath 文件的绝对路径
  * @param mimeType 文件的 MIME 类型
+ * @param options 解析选项（PDF 质量门禁模式等）
  * @returns 解析结果
  */
 export async function parseDocument(
   filePath: string,
   mimeType: string,
+  options?: ParseDocumentOptions,
 ): Promise<ParsedDocument> {
   // 检查文件是否存在
   if (!fs.existsSync(filePath)) {
     throw new Error(`文件不存在: ${filePath}`);
   }
+
+  const gateMode = options?.pdfQualityGate ?? 'observe';
 
   // 根据文件类型选择解析方法
   switch (mimeType) {
@@ -200,7 +226,7 @@ export async function parseDocument(
       return await parseTextFile(filePath);
 
     case 'application/pdf':
-      return await parsePdfFile(filePath);
+      return await parsePdfFile(filePath, gateMode);
 
     case 'application/vnd.openxmlformats-officedocument.wordprocessingml.document':
     case 'application/msword':
@@ -211,7 +237,12 @@ export async function parseDocument(
       return await parseExcelFile(filePath);
 
     default: {
-      // 对于 application/octet-stream 等未知 MIME 类型，按扩展名回退解析
+      // 对于 application/octet-stream 等未知 MIME 类型，按扩展名回退解析。
+      // 扩展名是比 mimeType 更可靠的信号：Tauri WebView / Windows 下大量
+      // 文件的 Content-Type 恒为 octet-stream，若此处只认文本扩展名，
+      // xlsx/docx/pdf 等二进制文档会被误报"不支持的文件类型"（而它们的
+      // mimetype 分支根本走不到——multer 的 mimetype 恒 truthy，
+      // upload.controller 的 getMimeType 兜底永远不会触发）
       const ext = path.extname(filePath).toLowerCase();
       const textExts = [
         '.txt',
@@ -231,6 +262,15 @@ export async function parseDocument(
       ];
       if (textExts.includes(ext)) {
         return await parseTextFile(filePath);
+      }
+      // 已知二进制格式按扩展名路由（与上方 mimetype 分支同一解析器）
+      const binaryExts: Array<[string[], () => Promise<ParsedDocument>]> = [
+        [['.pdf'], () => parsePdfFile(filePath, gateMode)],
+        [['.docx', '.doc'], () => parseWordFile(filePath)],
+        [['.xlsx', '.xls'], () => parseExcelFile(filePath)],
+      ];
+      for (const [exts, parser] of binaryExts) {
+        if (exts.includes(ext)) return await parser();
       }
       throw new Error(`不支持的文件类型: ${mimeType}（扩展名: ${ext}）`);
     }
@@ -255,6 +295,26 @@ async function parseTextFile(filePath: string): Promise<ParsedDocument> {
 }
 
 /**
+ * MinerU 解析 + 质量评估（编排公共步骤，消除三处复制粘贴）：
+ * 解析成功后立即评估（MinerU 拿不到页数 → 占比不判，仅乱码率 + 绝对字符数兜底），
+ * 报告写入 parsed.pdfQuality 并打日志。engine 用于日志区分主路径/转投重试。
+ */
+async function parsePdfWithMineruAssessed(
+  filePath: string,
+  engine: 'mineru' | 'mineru-retry',
+  gateEnabled: boolean,
+): Promise<ParsedDocument> {
+  const fileName = path.basename(filePath);
+  const parsed = await parsePdfWithMineru(filePath);
+  if (gateEnabled) {
+    const report = assessPdfTextQuality(parsed.text, null);
+    logPdfQuality(report, fileName, engine);
+    parsed.pdfQuality = report;
+  }
+  return parsed;
+}
+
+/**
  * 解析 PDF 文件
  * 优先使用 MinerU API（支持图片/代码块/表格/公式），失败降级到 pdfjs-dist
  *
@@ -266,17 +326,60 @@ async function parseTextFile(filePath: string): Promise<ParsedDocument> {
  * 图片提取：
  * - MinerU 路径：从 result.images 提取，构造 ImageAsset 数组
  * - pdfjs 降级路径：不提取图片（Slice 4 会引入页面渲染方案）
+ *
+ * 质量门禁（Phase 2.6，pdf-quality-gate.ts）：
+ * - observe（默认）：所有路径只度量 + 打日志 + 附带 pdfQuality，不拦截
+ * - enforce：解析结果为 reject 级时先转投另一引擎重试一次（pdfjs 拒绝 → 试 MinerU；
+ *   MinerU 拒绝 → 试 pdfjs），仍 reject 才抛 PdfQualityGateError。
+ *   MinerU 是 OCR 通道，纯扫描件只有它能救——"有 OCR 能力却直接拒绝"是体验断层
  */
-async function parsePdfFile(filePath: string): Promise<ParsedDocument> {
-  // 检查 MinerU 是否可用
-  if (isMineruAvailable()) {
+async function parsePdfFile(
+  filePath: string,
+  gateMode: 'enforce' | 'observe',
+): Promise<ParsedDocument> {
+  const fileName = path.basename(filePath);
+  const gateEnabled = config.pdfQualityGate.enabled;
+  const mineruAvailable = isMineruAvailable();
+
+  // MinerU 主路径
+  if (mineruAvailable) {
     try {
       logger.info('使用 MinerU API 解析 PDF', {
         module: 'DocumentParser',
-        filePath: path.basename(filePath),
+        filePath: fileName,
       });
-      return await parsePdfWithMineru(filePath);
+      const mineruParsed = await parsePdfWithMineruAssessed(
+        filePath,
+        'mineru',
+        gateEnabled,
+      );
+      const mineruReport = mineruParsed.pdfQuality ?? null;
+
+      if (mineruReport?.verdict === 'reject' && gateMode === 'enforce') {
+        // MinerU 主路径产出坏数据（enforce）：转投 pdfjs 一次换引擎重试。
+        // pdfjs 无 OCR 能力，若同样 reject 则最终拒绝—— MinerU 都救不了的
+        // 文本层，非 OCR 引擎更救不了，此时快速失败比静默返回垃圾更诚实。
+        // 抛错用 pdfjsReport（最后一次真实度量，页数已知、占比可判），
+        // 它比 mineruReport 信息更完整，不能随手复用旧报告
+        logger.warn('MinerU 解析质量不合格，转投 pdfjs 重试', {
+          module: 'DocumentParser',
+          fileName,
+          reasons: mineruReport.reasons.join('; '),
+        });
+        const { parsed: pdfjsParsed, pdfQuality: pdfjsReport } =
+          await parsePdfWithPdfjs(filePath);
+        if (pdfjsReport && pdfjsReport.verdict !== 'reject') {
+          return pdfjsParsed;
+        }
+        throw new PdfQualityGateError(pdfjsReport ?? mineruReport);
+      }
+
+      return mineruParsed;
     } catch (err: unknown) {
+      // 门禁拒绝必须向上传播（上游转 422 回执），不能被降级逻辑吞掉
+      if (isPdfQualityGateError(err)) {
+        throw err;
+      }
       // MinerU 失败的常见原因：网络错误、超时、Token 失效、配额超限、文件格式不支持
       // 无论什么原因，都降级到本地 pdfjs-dist，保证 PDF 解析可用
       const errMsg = err instanceof Error ? err.message : String(err);
@@ -285,13 +388,56 @@ async function parsePdfFile(filePath: string): Promise<ParsedDocument> {
         module: 'DocumentParser',
         error: errMsg,
         stack: errStack,
-        filePath: path.basename(filePath),
+        filePath: fileName,
       });
     }
   }
 
-  // 降级：使用本地 pdfjs-dist 解析
-  return await parsePdfWithPdfjs(filePath);
+  // pdfjs 路径（MinerU 不可用 / 失败降级）
+  const { parsed: pdfjsParsed, pdfQuality: pdfjsReport } =
+    await parsePdfWithPdfjs(filePath);
+
+  if (pdfjsReport?.verdict === 'reject' && gateMode === 'enforce') {
+    // pdfjs 降级路径产出坏数据（enforce）：转投 MinerU 一次（OCR 能救扫描件）。
+    // MinerU 已失败过也允许重试——降级可能是网络抖动等瞬时原因；
+    // 重试仍失败/不可用才最终拒绝（plan 4.6"仍失败才拒绝"）。
+    // 抛错始终用 pdfjsReport（本路径的真实度量），不混用重试路径的报告
+    if (mineruAvailable) {
+      logger.warn('pdfjs 解析质量不合格，转投 MinerU 重试（OCR）', {
+        module: 'DocumentParser',
+        fileName,
+        reasons: pdfjsReport.reasons.join('; '),
+      });
+      try {
+        const retryParsed = await parsePdfWithMineruAssessed(
+          filePath,
+          'mineru-retry',
+          gateEnabled,
+        );
+        const retryReport = retryParsed.pdfQuality ?? null;
+        if (retryReport?.verdict !== 'reject') {
+          return retryParsed;
+        }
+        logger.warn('MinerU 转投重试后质量仍不合格，最终拒绝', {
+          module: 'DocumentParser',
+          fileName,
+          reasons: retryReport.reasons.join('; '),
+        });
+      } catch (err: unknown) {
+        if (isPdfQualityGateError(err)) {
+          throw err;
+        }
+        logger.warn('MinerU 转投重试失败', {
+          module: 'DocumentParser',
+          fileName,
+          error: err instanceof Error ? err.message : String(err),
+        });
+      }
+    }
+    throw new PdfQualityGateError(pdfjsReport);
+  }
+
+  return pdfjsParsed;
 }
 
 /**
@@ -413,8 +559,14 @@ async function parsePdfWithMineru(filePath: string): Promise<ParsedDocument> {
  * - getOperatorList 遍历所有页面开销大
  * - MinerU 路径已覆盖嵌入图片提取
  * - 降级路径优先保证文本可用，图片是增强项
+ *
+ * 质量评估：文本拼接完成后立即 assess（页数已知，占比可判），报告随返回值
+ * 交给 parsePdfFile 做门禁裁决（observe 只打日志 / enforce 决定转投或拒绝）
  */
-async function parsePdfWithPdfjs(filePath: string): Promise<ParsedDocument> {
+async function parsePdfWithPdfjs(filePath: string): Promise<{
+  parsed: ParsedDocument;
+  pdfQuality: PdfQualityReport | null;
+}> {
   const pdfjs = await getPdfjs();
 
   const dataBuffer = fs.readFileSync(filePath);
@@ -532,7 +684,16 @@ async function parsePdfWithPdfjs(filePath: string): Promise<ParsedDocument> {
     }
 
     await loadingTask.destroy();
-    return { text, images };
+
+    // 质量评估（页数已知，extractableRatio 可判）：observe 只打日志，
+    // enforce 由 parsePdfFile 依据报告裁决转投/拒绝
+    let pdfQuality: PdfQualityReport | null = null;
+    if (config.pdfQualityGate.enabled) {
+      pdfQuality = assessPdfTextQuality(text, pdfDocument.numPages);
+      logPdfQuality(pdfQuality, path.basename(filePath), 'pdfjs');
+    }
+
+    return { parsed: { text, images }, pdfQuality };
   } catch (err: unknown) {
     try {
       await loadingTask.destroy();

@@ -21,9 +21,17 @@ jest.mock('../config', () => ({
   config: { rerankCandidatePool: 30 },
 }));
 
-jest.mock('../vector-store', () => ({
-  hybridSearchKnowledgeBase: jest.fn(),
-}));
+jest.mock('../vector-store', () => {
+  const actualIdentity = jest.requireActual(
+    '../vector-store/chunk-identity',
+  ) as { chunkIdentityKey: (r: unknown) => string };
+  return {
+    hybridSearchKnowledgeBase: jest.fn(),
+    fetchEntriesByNo: jest.fn().mockResolvedValue([]),
+    fetchGroupNeighbors: jest.fn().mockResolvedValue([]),
+    chunkIdentityKey: actualIdentity.chunkIdentityKey,
+  };
+});
 jest.mock('../vector-store/query-rewriter', () => ({
   rewriteQuery: jest.fn(),
 }));
@@ -35,6 +43,7 @@ jest.mock('../vector-store/result-reranker', () => ({
 }));
 // rag-service 是重型模块（拉起 TypeORM 等依赖），executor 只用到图片补查与父块去重两个函数
 jest.mock('../rag-service', () => ({
+  PARENT_QUOTA: 3,
   enrichWithImageDescriptions: jest.fn().mockResolvedValue(undefined),
   // 去重逻辑与 rag-service.ts 中实现保持一致（内联真实实现，行为测试才有意义）
   dedupeByNormalizedContent: (results: Array<{ content: string }>) => {
@@ -58,9 +67,16 @@ jest.mock('../kg/kg-link', () => ({
   fuseGraphSupplements: jest.fn((baseline: unknown[]) => baseline),
 }));
 
-import { executeSearchKnowledgeBase } from './search-knowledge-base';
+import {
+  executeSearchKnowledgeBase,
+  parseRequestedEntryNos,
+} from './search-knowledge-base';
 import { multiHopSearch } from '../vector-store/multi-hop-search';
-import { hybridSearchKnowledgeBase } from '../vector-store';
+import {
+  hybridSearchKnowledgeBase,
+  fetchEntriesByNo,
+  fetchGroupNeighbors,
+} from '../vector-store';
 import { rerankResults } from '../vector-store/result-reranker';
 import { rewriteQuery } from '../vector-store/query-rewriter';
 
@@ -68,6 +84,8 @@ const mockedMultiHop = multiHopSearch as jest.Mock;
 const mockedHybrid = hybridSearchKnowledgeBase as jest.Mock;
 const mockedRerank = rerankResults as jest.Mock;
 const mockedRewrite = rewriteQuery as jest.Mock;
+const mockedFetchEntriesByNo = fetchEntriesByNo as jest.Mock;
+const mockedFetchGroupNeighbors = fetchGroupNeighbors as jest.Mock;
 
 /** 构造 n 条递减分数的检索结果（模拟宽召回池） */
 function makeWidePool(n: number): Array<Record<string, unknown>> {
@@ -212,6 +230,109 @@ describe('二段式检索：父块去重', () => {
     expect(result.results.map((r) => r.content)).toEqual([
       'parent-A',
       'parent-B',
+    ]);
+  });
+});
+
+describe('parseRequestedEntryNos', () => {
+  it('解析"第 3、8、15、21、25 条工具的完整信息"', () => {
+    expect(
+      parseRequestedEntryNos('请列出清单中第 3、8、15、21、25 条工具的完整信息，标注来源'),
+    ).toEqual([3, 8, 15, 21, 25]);
+  });
+
+  it('支持单个条目与"和/与"连接、去重保序', () => {
+    expect(parseRequestedEntryNos('看看第5条')).toEqual([5]);
+    expect(parseRequestedEntryNos('第 2 条和第 4 条，以及第 2 条')).toEqual([
+      2, 4,
+    ]);
+  });
+
+  it('兜底解析无"第"字的枚举："3、8、15 条"', () => {
+    expect(parseRequestedEntryNos('3、8、15 条分别是什么')).toEqual([3, 8, 15]);
+  });
+
+  it('无条目序号语义的文本返回空数组（不误伤年份等数字）', () => {
+    expect(parseRequestedEntryNos('2024 年有哪些变化')).toEqual([]);
+    expect(parseRequestedEntryNos(undefined)).toEqual([]);
+  });
+});
+
+describe('逐条型：显式条目序号命中优先合并', () => {
+  const entryHit = (no: number) => ({
+    content: `条目${no}内容`,
+    score: 1,
+    metadata: {
+      documentId: 'doc-list',
+      source: 'list.md',
+      entry_index: no - 1,
+      entry_no: no,
+      chunk_id: `entry-${no}`,
+    },
+  });
+
+  it('精确序号召回排前（按请求顺序），语义结果补位且按身份键去重', async () => {
+    mockedFetchEntriesByNo.mockResolvedValue([entryHit(3), entryHit(8)]);
+    mockedMultiHop.mockResolvedValue({
+      results: [
+        { content: '条目3内容', score: 0.9, metadata: { documentId: 'doc-list', chunk_id: 'entry-3' } },
+        { content: '语义块A', score: 0.8, metadata: { documentId: 'doc-a', chunk_id: 'sem-a' } },
+        { content: '语义块B', score: 0.7, metadata: { documentId: 'doc-b', chunk_id: 'sem-b' } },
+      ],
+      hopsExecuted: 1,
+      hopDetails: [],
+    });
+    passthroughRerankShuffled();
+
+    const result = await executeSearchKnowledgeBase({
+      query: '请列出第 3、8 条',
+      top_k: 3,
+    });
+
+    expect(mockedFetchEntriesByNo).toHaveBeenCalledWith(
+      [3, 8],
+      undefined,
+    );
+    // 精确命中的两条排前（按请求序号 3、8 顺序），语义补位 1 条
+    expect(result.results.slice(0, 2).map((r) => r.content)).toEqual([
+      '条目3内容',
+      '条目8内容',
+    ]);
+    expect(result.results).toHaveLength(3);
+    // 语义池里的"条目3内容"已按身份键去重，不重复占位
+    expect(result.results.filter((r) => r.content === '条目3内容')).toHaveLength(1);
+  });
+
+  it('优先用 originalQuery 解析序号（改写会洗掉序号）', async () => {
+    mockedFetchEntriesByNo.mockResolvedValue([entryHit(5)]);
+    mockedHybrid.mockResolvedValue([
+      { content: '语义块', score: 0.5, metadata: { documentId: 'doc-a' } },
+    ]);
+
+    await executeSearchKnowledgeBase(
+      { query: '查询改写后的句子', top_k: 3, _options: { enableMultiHop: false, enableRerank: false } },
+      { originalQuery: '请列出清单第 5 条' },
+    );
+
+    expect(mockedFetchEntriesByNo).toHaveBeenCalledWith([5], undefined);
+  });
+
+  it('条目结果附带同组邻条（_groupNeighbors）供上下文背景渲染', async () => {
+    mockedFetchEntriesByNo.mockResolvedValue([entryHit(3)]);
+    mockedFetchGroupNeighbors.mockResolvedValue([
+      { entryIndex: 3, entryNo: 4, text: '条目4内容' },
+    ]);
+    mockedHybrid.mockResolvedValue([
+      { content: '语义块', score: 0.5, metadata: { documentId: 'doc-a' } },
+    ]);
+
+    const result = await executeSearchKnowledgeBase(
+      { query: '请列出第 3 条', top_k: 2, _options: { enableMultiHop: false, enableRerank: false } },
+    );
+
+    expect(mockedFetchGroupNeighbors).toHaveBeenCalled();
+    expect(result.results[0]?.metadata?._groupNeighbors).toEqual([
+      { entryIndex: 3, entryNo: 4, text: '条目4内容' },
     ]);
   });
 });

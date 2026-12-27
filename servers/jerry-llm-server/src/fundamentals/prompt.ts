@@ -715,6 +715,7 @@ export const promptTemplate = async (
         supervisorRouting ?? undefined,
         documentContext,
         requestDecision,
+        preparedTurn.job?.id,
       );
       await settleCurrentTurnJob();
       return fcResult;

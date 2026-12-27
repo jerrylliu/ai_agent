@@ -42,6 +42,7 @@ jest.mock('fs', () => ({
   mkdirSync: jest.fn(),
 }));
 
+import * as fs from 'fs';
 import {
   createBM25Index,
   addToBM25Index,
@@ -50,6 +51,13 @@ import {
   saveBM25Index,
   initializeBM25Index,
 } from './bm25-index';
+import { getBM25Engine, resetBM25Engine } from './bm25-engine';
+
+const mockedFs = fs as unknown as {
+  existsSync: jest.Mock;
+  readFileSync: jest.Mock;
+  writeFileSync: jest.Mock;
+};
 
 describe('BM25 索引管理', () => {
   beforeEach(() => {
@@ -135,5 +143,67 @@ describe('BM25 索引管理', () => {
       mockBM25Index = null;
       await expect(saveBM25Index()).resolves.not.toThrow();
     });
+  });
+});
+
+describe('BM25 索引一致性（删除即清理倒排 + 加载时裁剪历史残留）', () => {
+  afterEach(() => {
+    mockedFs.existsSync.mockReturnValue(false);
+  });
+
+  it('skipCommit=true 批量删除：倒排索引与 documentStore 同步清理，且不逐条写盘', async () => {
+    resetBM25Engine();
+    await initializeBM25Index();
+    await addToBM25Index('batch1', '批次删除文档 正则调试', {}, true);
+    await addToBM25Index('batch2', '批次保留文档 人工智能', {}, true);
+    mockedFs.writeFileSync.mockClear();
+
+    deleteFromBM25Index('batch1', true);
+
+    expect(mockDocumentStore.has('batch1')).toBe(false);
+    expect(mockBM25Index.documentCount).toBe(1);
+    // 删除后的文档不能再被 BM25 命中（旧实现只传 id 会抛错被吞，倒排残留）
+    expect(mockBM25Index.search('正则调试')).toHaveLength(0);
+    expect(mockBM25Index.search('人工智能')).toHaveLength(1);
+    // 批量模式不逐条落盘，由调用方统一 saveBM25Index
+    expect(mockedFs.writeFileSync).not.toHaveBeenCalled();
+  });
+
+  it('加载时裁剪倒排索引中 documentStore 已不存在的历史残留条目', async () => {
+    const staleIndex = createBM25Index();
+    staleIndex.add({
+      id: 'doc-a',
+      content: '有效文档 人工智能',
+      metadata: { documentId: '110' },
+    });
+    staleIndex.add({
+      id: 'doc-b',
+      content: '陈旧残留 正则调试',
+      metadata: {},
+    });
+    mockedFs.existsSync.mockReturnValue(true);
+    mockedFs.readFileSync.mockReturnValue(
+      JSON.stringify({
+        index: staleIndex.toJSON(),
+        documentStore: {
+          'doc-a': {
+            content: '有效文档 人工智能',
+            metadata: { documentId: '110' },
+          },
+        },
+      }),
+    );
+    mockBM25Index = null;
+    mockDocumentStore = new Map();
+    resetBM25Engine();
+
+    await initializeBM25Index();
+
+    const engine = getBM25Engine();
+    // 残留条目 doc-b 在加载时被裁剪，不再返回 metadata 为空的脏命中
+    expect(await engine.search('正则调试', 5)).toEqual([]);
+    const valid = await engine.search('人工智能', 5);
+    expect(valid).toHaveLength(1);
+    expect(valid[0].id).toBe('doc-a');
   });
 });

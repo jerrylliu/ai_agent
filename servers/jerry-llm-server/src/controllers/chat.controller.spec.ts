@@ -581,6 +581,7 @@ describe('ChatController', () => {
       } as any;
       // 捕获 Controller 传给 AppService 的 onAssistantReply（第 13 个位置参数，
       // 索引 12），模拟流结束时服务端回调落库
+      const fileCards = [{ key: 'doc-key-1' }];
       appService.prompt.mockImplementationOnce(async (...args: any[]) => {
         const onAssistantReply = args[12];
         onAssistantReply(
@@ -589,6 +590,7 @@ describe('ChatController', () => {
           undefined,
           undefined,
           undefined,
+          fileCards,
         );
       });
 
@@ -615,6 +617,60 @@ describe('ChatController', () => {
         undefined,
         // 同样带用户命名空间，防止客户端伪造他人幂等键
         expect.stringMatching(/^u[0-9a-f]{12}:assistant-msg-1$/),
+        // 本轮文件卡片透传给落库（用于刷新后把文档精确归属到该 assistant 消息）
+        fileCards,
+      );
+    });
+  });
+
+  describe('syncWebMessageToFeishu 文档归属', () => {
+    beforeEach(() => {
+      mockFindFeishuChatSessionBySessionId.mockResolvedValue({
+        ownerUserId: 'u1',
+        chatType: 'group',
+        chatId: 'chat-1',
+        senderOpenId: 'open-1',
+      });
+    });
+
+    it('传入 fileCards 时只读取本轮文档，不按 10 分钟窗口捞取上一轮文档', async () => {
+      const docSvc = (controller as any).generatedDocumentService;
+      const read = jest.fn().mockResolvedValue(null);
+      docSvc.read = read;
+
+      await (controller as any).syncWebMessageToFeishu(
+        's1',
+        'assistant',
+        '已修改完成',
+        'u1',
+        [],
+      );
+      expect(read).not.toHaveBeenCalled();
+      expect(docSvc.listRecentBySession).not.toHaveBeenCalled();
+
+      await (controller as any).syncWebMessageToFeishu(
+        's1',
+        'assistant',
+        '已生成文档',
+        'u1',
+        [{ key: 'doc-q1' }],
+      );
+      expect(read).toHaveBeenCalledWith('doc-q1', null);
+      expect(docSvc.listRecentBySession).not.toHaveBeenCalled();
+    });
+
+    it('未传 fileCards 的旧链路仍回退到最近 10 分钟查询', async () => {
+      const docSvc = (controller as any).generatedDocumentService;
+
+      await (controller as any).syncWebMessageToFeishu(
+        's1',
+        'assistant',
+        '旧链路回复',
+        'u1',
+      );
+      expect(docSvc.listRecentBySession).toHaveBeenCalledWith(
+        's1',
+        expect.any(Number),
       );
     });
   });
@@ -906,13 +962,11 @@ describe('ChatController', () => {
 
     it('HEAD 探测：归属不一致应 404', async () => {
       const svc = (controller as any).generatedDocumentService;
-      svc.findByKey = jest
-        .fn()
-        .mockResolvedValue({
-          userId: 'u1',
-          mimeType: 'text/plain',
-          sizeBytes: 1,
-        });
+      svc.findByKey = jest.fn().mockResolvedValue({
+        userId: 'u1',
+        mimeType: 'text/plain',
+        sizeBytes: 1,
+      });
       const res = makeRes();
       const token = signDocumentAccessToken('k1', 'u2');
       await controller.headGeneratedDocument(

@@ -53,7 +53,7 @@ function makePlan(overrides: Partial<DeliveryPlan> = {}): DeliveryPlan {
     content: '正文',
     recipients: ['user@qq.com'],
     attachments: undefined,
-    dedupeKey: buildDedupeKey('sess1', 1, 0),
+    dedupeKey: buildDedupeKey('sess1', 'turn-1', 'email:a@qq.com'),
     createdAt: Date.now(),
     source: 'fc-loop',
     ...overrides,
@@ -321,8 +321,8 @@ describe('executeDeliveryPlans', () => {
       });
 
     const plans = [
-      makePlan({ dedupeKey: buildDedupeKey('s', 1, 0) }),
-      makePlan({ dedupeKey: buildDedupeKey('s', 1, 1) }),
+      makePlan({ dedupeKey: buildDedupeKey('s', 'turn-1', 'email:a@qq.com') }),
+      makePlan({ dedupeKey: buildDedupeKey('s', 'turn-1', 'feishu:oc_group1') }),
     ];
     const receipts = await executeDeliveryPlans(plans, makeWorkspace());
 
@@ -340,7 +340,7 @@ describe('executeDeliveryPlans', () => {
       delivered: 1,
       refIds: ['once'],
     });
-    const sameKey = buildDedupeKey('s', 1, 0);
+    const sameKey = buildDedupeKey('s', 'turn-1', 'email:a@qq.com');
     const receipts = await executeDeliveryPlans(
       [
         makePlan({ dedupeKey: sameKey }),

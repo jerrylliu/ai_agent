@@ -41,15 +41,37 @@ import {
 export const COLLECTION_NAME_PREFIX = 'knowledge_base';
 
 /**
+ * 定位服务端项目根目录（含 package.json 的目录）
+ *
+ * __dirname 的层级随运行方式变化：src 运行（ts-node/jest）为
+ * `src/fundamentals/vector-store`，构建后运行（node dist/src/main.js）为
+ * `dist/src/fundamentals/vector-store`。固定向上 3 层在 dist 运行时会落到
+ * `dist/` 下，导致 BM25 索引写进 `dist/chromadb_data/` —— nest build 清空
+ * dist 后索引丢失，运行期 BM25 恒为空、关键词检索恒无命中（清单按序号检索失效）。
+ * 改为向上查找 package.json，两种运行方式都稳定锚定到 servers/jerry-llm-server。
+ */
+function resolveServerRoot(startDir: string): string {
+  let dir = startDir;
+  for (let i = 0; i < 6; i++) {
+    if (fs.existsSync(path.join(dir, 'package.json'))) return dir;
+    const parent = path.dirname(dir);
+    if (parent === dir) break;
+    dir = parent;
+  }
+  // 兜底：保持原行为（按 src 布局向上 3 层）
+  return path.resolve(startDir, '..', '..', '..');
+}
+
+/**
  * ChromaDB 数据持久化目录（同时作为 BM25 索引落盘根目录，见 minisearch-engine.ts）
  *
  * 可用 env `CHROMA_PERSIST_DIR` 覆盖（经 config.ts 的 zod 校验，见 config.chromaPersistDir）；
- * 未设置时回退到原默认值 = 项目根 `chromadb_data`，生产行为零变化。
+ * 未设置时回退到服务端项目根 `chromadb_data`（与 src/dist 运行方式无关）。
  * 覆盖用途：benchmark 等旁路需要与生产数据物理隔离（方案 §4.6 D5=方案 A）。
  */
 export const PERSIST_DIR = config.chromaPersistDir
   ? path.resolve(config.chromaPersistDir)
-  : path.join(__dirname, '..', '..', '..', 'chromadb_data');
+  : path.join(resolveServerRoot(__dirname), 'chromadb_data');
 
 /** 批量添加文档时的批次大小（增大批次减少嵌入请求次数，提升入库速度） */
 export const BATCH_SIZE = 20;
@@ -637,6 +659,7 @@ async function createMemoryVectorStore(): Promise<Chroma> {
   // 将 MemoryVectorStore 包装为兼容 Chroma 接口的对象
   return {
     addDocuments: memoryStore.addDocuments.bind(memoryStore),
+    addVectors: memoryStore.addVectors.bind(memoryStore),
     similaritySearchWithScore:
       memoryStore.similaritySearchWithScore.bind(memoryStore),
     delete: async () => {

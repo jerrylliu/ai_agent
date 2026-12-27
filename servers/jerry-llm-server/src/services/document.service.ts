@@ -34,6 +34,7 @@ import { ImageDescription } from '../entities/image-description.entity.js';
 import { TableRule } from '../entities/table-rule.entity.js';
 import { logger } from '../fundamentals/logger';
 import { config as appConfig } from '../fundamentals/config';
+import { extractBlockNodes } from '../fundamentals/block-nodes';
 import { runDocQaAgent } from '../fundamentals/doc-qa/index';
 import { publishDocumentChangedEvent } from '../fundamentals/chat-event-bus';
 import {
@@ -52,6 +53,7 @@ import {
   getMimeType,
   sheetTextToXlsx,
 } from '../fundamentals/document-parser';
+import { isPdfQualityGateError } from '../fundamentals/pdf-quality-gate';
 import {
   addDocuments,
   addImageChunks,
@@ -73,12 +75,15 @@ import {
 } from '../fundamentals/vision-translator';
 import { markdownToDocx } from '../fundamentals/document-generator';
 import { markdownToTiptapJson } from '../fundamentals/markdown-to-tiptap';
+import { sheetTextToTiptapJson } from '../fundamentals/sheet-to-tiptap';
 import { runtimePaths, config } from '../fundamentals/config';
 import {
   substituteImagePlaceholders,
   createUploadsAssetSaver,
+  buildImageAnchorSectionText,
 } from '../fundamentals/image-placeholder';
 import { htmlToTiptapJson } from '../fundamentals/html-to-tiptap';
+import { extractContentText } from '../fundamentals/content-text.js';
 import { tiptapToMarkdown } from '../fundamentals/tiptap-to-markdown';
 import { markdownToPdf } from '../fundamentals/pdf-export';
 
@@ -174,15 +179,47 @@ export interface ReindexProgress {
  * 审查修正：转换器触发顶层节点上限截断时必须写告警日志（携带 documentId），
  * 不再静默丢弃——此前长文档编辑器内容不完整且无任何日志痕迹。
  */
-function textToTiptapJson(text: string, documentId?: number): unknown {
-  return markdownToTiptapJson(text, (dropped) => {
-    logger.warn('文档内容超出编辑器转换上限，尾部内容被截断', {
+/**
+ * 安全解析 contentJson（publishToVectorStore 的块列表提取前置）：
+ * 解析失败返回 null 并告警——入库主流程不受影响（子块全部走内容搜索兜底）。
+ */
+function safeParseContentJson(raw: string, versionId: number): unknown | null {
+  try {
+    return JSON.parse(raw);
+  } catch (err: any) {
+    logger.warn('发布入库时 contentJson 解析失败，块级 nodeId 对齐跳过', {
       module: 'DocumentService',
-      documentId,
-      droppedBlocks: dropped,
+      versionId,
+      error: err.message,
     });
-  });
+    return null;
+  }
 }
+
+function textToTiptapJson(
+  text: string,
+  documentId?: number,
+  imageIndexes?: number[],
+): unknown {
+  return markdownToTiptapJson(
+    text,
+    (dropped) => {
+      logger.warn('文档内容超出编辑器转换上限，尾部内容被截断', {
+        module: 'DocumentService',
+        documentId,
+        droppedBlocks: dropped,
+      });
+    },
+    // plan 4.5：占位符 → sourceIndex 配对表，编辑器 image 节点据此可被
+    // 图片引用按属性精确定位
+    { imageIndexes },
+  );
+}
+
+/**
+ * 图片描述块入库统一使用 fundamentals/image-placeholder 的锚点计算
+ * （buildImageAnchorSectionText 导出函数），与重试补入路径共用同一口径。
+ */
 
 @Injectable()
 export class DocumentService implements OnApplicationBootstrap {
@@ -373,7 +410,10 @@ export class DocumentService implements OnApplicationBootstrap {
       if (parsedText) {
         // 转换器对空内容返回 null：存库保持 null 而非字面量 "null"
         //（读回端 JSON.parse("null") 虽有兜底，但存库形态应干净）
-        const contentJson = textToTiptapJson(parsedText, document.id);
+        // Excel 产物（sheet 结构化文本）直出表格节点，其余走 markdown 转换
+        const contentJson =
+          sheetTextToTiptapJson(parsedText) ??
+          textToTiptapJson(parsedText, document.id);
         document.contentJson = contentJson ? JSON.stringify(contentJson) : null;
         document.contentText = parsedText;
         // 内容级去重键：所有 contentText 写入点都必须同步重算
@@ -811,8 +851,16 @@ export class DocumentService implements OnApplicationBootstrap {
         textLength: textContent.length,
       });
 
+      // plan 5.3：从编辑器 contentJson 提取块级 nodeId 列表传给入库分块——
+      // 子块与块唯一命中时写入 node_id 元数据，引用定位可按块坐标精确找块。
+      // 无 contentJson（老文档/兜底解析路径）时为 undefined，全部走内容搜索兜底
+      const blockNodes = doc.contentJson
+        ? extractBlockNodes(safeParseContentJson(doc.contentJson, versionId))
+        : undefined;
+
       const chunkCount = await addDocuments([textContent], [metadata], {
         chunkingStrategy: 'parent-child',
+        blockNodes,
       });
 
       // 图片描述块入库（从 image_description 表读取 pending 记录处理）
@@ -1136,6 +1184,7 @@ export class DocumentService implements OnApplicationBootstrap {
             section: record.section,
             imageSourceIndex: record.sourceIndex,
             sourceType: record.sourceType,
+            anchorSectionText: buildImageAnchorSectionText(record),
           },
         });
 
@@ -1216,6 +1265,7 @@ export class DocumentService implements OnApplicationBootstrap {
               section: record.section,
               imageSourceIndex: record.sourceIndex,
               sourceType: record.sourceType,
+              anchorSectionText: buildImageAnchorSectionText(record),
             },
           });
         }
@@ -1524,6 +1574,10 @@ export class DocumentService implements OnApplicationBootstrap {
       let parsedImages: ImageAsset[] = [];
       /** 文本级重复警告（内容与其他文档相同但不拒绝入库） */
       let duplicateWarning: string | undefined;
+      /** PDF 质量报告（Phase 2.6）：随版本落库，文档详情可标记"解析质量较低" */
+      let parseQuality:
+        | import('../fundamentals/pdf-quality-gate.js').PdfQualityReport
+        | undefined;
       try {
         // parseDocument 接受文件路径而非 buffer，需先写到临时文件
         const tempDir = path.join(runtimePaths.uploads, 'temp');
@@ -1534,12 +1588,15 @@ export class DocumentService implements OnApplicationBootstrap {
         );
         fs.writeFileSync(tempFilePath, file.buffer);
 
+        // enforce：文档入库入口受 PDF 质量门禁约束（扫描件转投 MinerU 一次后仍不合格则拒绝）
         const parsed = await parseDocument(
           tempFilePath,
           file.mimetype || getMimeType(file.originalname),
+          { pdfQualityGate: 'enforce' },
         );
         const fullText = parsed.text;
         parsedImages = parsed.images;
+        parseQuality = parsed.pdfQuality;
 
         // 用完立即删除临时文件
         try {
@@ -1551,8 +1608,9 @@ export class DocumentService implements OnApplicationBootstrap {
         if (fullText) {
           // 编辑器 contentJson 双路径（方案三第一步）：Word 结构化 HTML 直转
           // （表格/标题/列表完整保留）；其他格式 [图片 N] 占位符还原为可访问
-          // URL（落盘 uploads）。contentText/contentHash 保持 fullText 占位符
-          // 原样——AI/RAG 上下文无 URL 噪音，内容去重键不受落盘文件名影响
+          // URL（落盘 uploads）。contentText 随后从 contentJson 再生（不用
+          // contentJson 里的访问 URL，AI/RAG 上下文无 URL 噪音，内容去重键
+          // 也不受落盘文件名影响），见下方 extractContentText 处说明
           const assetSaver = createUploadsAssetSaver(
             runtimePaths.uploads,
             config.serverBaseUrl,
@@ -1599,15 +1657,33 @@ export class DocumentService implements OnApplicationBootstrap {
             // 不截断：存储全文供向量库分块索引
             // 向量库的 addDocuments 会用 RecursiveCharacterTextSplitter 自动分块
             // 截断会导致 RAG 检索丢失后半部分内容
-            contentJson = textToTiptapJson(subst.markdown, document.id);
+            // Excel 专用转换：sheet 文本不是 markdown，走 markdown 转换器会把
+            // 行结构合并成段落导致表格结构丢失（必须直出 table 节点）
+            contentJson =
+              (parsed.sourceFormat === 'xlsx'
+                ? sheetTextToTiptapJson(subst.markdown)
+                : null) ??
+              textToTiptapJson(subst.markdown, document.id, subst.imageIndexes);
           }
 
           document.contentJson = contentJson
             ? JSON.stringify(contentJson)
             : null;
-          document.contentText = fullText;
+          // plan 5.3 根因修复：contentText 从 contentJson 再生（与块列表
+          // extractBlockNodes 同一序列化器，见 content-text.ts）。旧实现存
+          // htmlToText 拍平产物——与 contentJson 不同源，docx 表格行进不了
+          // 条目化、nodeId 对不上，引用只能锚到叙述块（2026-12-27 用户实测
+          // 错块高亮的根因）。Word html 若被转换上限截断（dropped 回调），
+          // 再生文本与编辑器内容一致——被截部分不入检索，两侧零漂移。
+          const mirroredText =
+            contentJson && typeof contentJson === 'object'
+              ? extractContentText(contentJson)
+              : '';
+          const persistedText =
+            mirroredText.trim().length > 0 ? mirroredText : fullText;
+          document.contentText = persistedText;
           // 内容级去重键：所有 contentText 写入点都必须同步重算（见 entity 注释）
-          document.contentHash = computeContentHash(fullText);
+          document.contentHash = computeContentHash(persistedText);
           document.contentUpdatedAt = new Date();
           // 记录解析阶段提取的图片数量（VLM 翻译在发布到知识库时执行）
           document.imageTotal = parsed.images.length;
@@ -1634,11 +1710,23 @@ export class DocumentService implements OnApplicationBootstrap {
           logger.info('文档内容已解析并写入 contentJson', {
             module: 'DocumentService',
             documentId: document.id,
-            charCount: fullText.length,
+            charCount: persistedText.length,
             imageCount: parsed.images.length,
           });
         }
       } catch (err) {
+        // 门禁拒绝必须中止上传（走上传失败回执），不能吞成"跳过 contentJson"——
+        // 否则扫描件会静默创建出无内容的版本记录
+        if (isPdfQualityGateError(err)) {
+          logger.warn('PDF 质量门禁拒绝入库', {
+            module: 'DocumentService',
+            documentId: document.id,
+            fileName: file.originalname,
+            verdict: err.report.verdict,
+            reasons: err.report.reasons.join('; '),
+          });
+          throw err;
+        }
         logger.warn('解析文档为编辑器内容失败，跳过 contentJson 写入', {
           module: 'DocumentService',
           documentId: document.id,
@@ -1647,7 +1735,7 @@ export class DocumentService implements OnApplicationBootstrap {
         });
       }
 
-      // 5. 创建版本记录
+      // 5. 创建版本记录（parseQuality 随版本落库：文档详情据此标记解析质量）
       const version = manager.create(DocumentVersion, {
         documentId: document.id,
         versionNumber,
@@ -1658,6 +1746,7 @@ export class DocumentService implements OnApplicationBootstrap {
         status: VersionStatus.DRAFT,
         parsingStatus: ParsingStatus.PENDING,
         uploadedBy: operator,
+        parseQuality: parseQuality ?? null,
       });
       const savedVersion = await manager.save(version);
 
@@ -1689,6 +1778,7 @@ export class DocumentService implements OnApplicationBootstrap {
         version: savedVersion,
         images: parsedImages,
         duplicateWarning,
+        parseQuality: parseQuality ?? undefined,
       };
     });
 
@@ -2962,6 +3052,11 @@ export class DocumentService implements OnApplicationBootstrap {
                   mimeType: this.getMimeTypeByExt(version.fileType),
                   documentTitle: docInfo?.title,
                 },
+                docInfo?.contentJson
+                  ? extractBlockNodes(
+                      safeParseContentJson(docInfo.contentJson, op.versionId),
+                    )
+                  : undefined,
               );
               await this.versionRepo.update(op.versionId, {
                 parsingStatus: ParsingStatus.SUCCESS,
@@ -3431,6 +3526,11 @@ export class DocumentService implements OnApplicationBootstrap {
                 mimeType: this.getMimeTypeByExt(version.fileType),
                 documentTitle: docInfo?.title,
               },
+              docInfo?.contentJson
+                ? extractBlockNodes(
+                    safeParseContentJson(docInfo.contentJson, op.versionId),
+                  )
+                : undefined,
             );
             await this.versionRepo.update(op.versionId, {
               parsingStatus: ParsingStatus.SUCCESS,

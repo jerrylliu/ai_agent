@@ -13,6 +13,11 @@ import { MessageFeedback } from '../entities/message-feedback.entity';
 import { AutoEvaluation } from '../entities/auto-evaluation.entity';
 import { GeneratedDocument } from '../entities/generated-document.entity';
 import { logger } from '../fundamentals/logger';
+import {
+  normalizeFileCardKeys,
+  parseStoredFileCardKeys,
+  serializeFileCardRefs,
+} from '../fundamentals/file-card-refs.js';
 import { buildDocumentAccessUrls } from '../fundamentals/document-access-token.js';
 import {
   publishChatHistoryEvent,
@@ -152,6 +157,12 @@ export class SessionService {
     documentFailures?: unknown[],
     diskActions?: unknown[],
     messageKey?: string,
+    /**
+     * 本轮生成的文件卡片（可选，放在最后避免打乱既有位置参数）。
+     * 传入数组（含空数组）时解析为文档 key 列表写入 chat_history.fileCards，
+     * 用于历史加载时把文档精确归属到这条 assistant 消息；不传保持 NULL 兼容旧行为。
+     */
+    fileCards?: unknown[],
   ) {
     logger.debug('保存聊天记录', {
       module: 'SessionService',
@@ -196,6 +207,7 @@ export class SessionService {
       citations,
       documentFailures,
       diskActions,
+      fileCards,
     };
 
     // 会话归属校验（IDOR 防护）：必须在写入任何消息之前完成，
@@ -246,6 +258,12 @@ export class SessionService {
       diskActions:
         diskActions && diskActions.length > 0
           ? JSON.stringify(diskActions)
+          : null,
+      // fileCards 以 { key } 引用列表持久化，仅 assistant 消息携带；
+      // undefined 保持 NULL（旧链路/飞书兼容），数组（含空数组）表示显式归属
+      fileCards:
+        role === 'assistant' && fileCards !== undefined
+          ? serializeFileCardRefs(fileCards)
           : null,
       // 幂等键：仅新客户端会传；未传时保持 NULL，不参与唯一索引去重
       messageKey: messageKey ?? null,
@@ -346,6 +364,7 @@ export class SessionService {
       citations?: unknown[];
       documentFailures?: unknown[];
       diskActions?: unknown[];
+      fileCards?: unknown[];
     },
   ): Promise<ChatHistory> {
     let enriched = false;
@@ -381,6 +400,20 @@ export class SessionService {
       existing.diskActions = JSON.stringify(payload.diskActions);
       enriched = true;
     }
+    if (payload.fileCards !== undefined) {
+      const incomingKeys = normalizeFileCardKeys(payload.fileCards);
+      const existingKeys = parseStoredFileCardKeys(existing.fileCards) ?? [];
+      // 已有非空归属时不被空请求覆盖；首次写入（含 "[]"）或补齐缺失卡片时更新
+      if (
+        existing.fileCards == null ||
+        (incomingKeys.length > 0 && existingKeys.length === 0)
+      ) {
+        existing.fileCards = JSON.stringify(
+          incomingKeys.map((key) => ({ key })),
+        );
+        enriched = true;
+      }
+    }
     if (enriched) {
       await this.chatHistoryRepository.save(existing);
       // 富化字段落库后同样广播一次：服务端自动落库触发的那次刷新发生在富化之前，
@@ -414,8 +447,8 @@ export class SessionService {
       }
     }
 
-    // 关联 generated_document：把当前会话下未过期的文档按时间顺序贴回最近的 assistant 消息
-    // 这样重启或重新加载历史后，文件卡片不会丢失
+    // 关联 generated_document：新数据按 chat_history.fileCards 显式归属，
+    // 存量数据（fileCards 为 NULL）才按时间兜底，保证重启/刷新后文件卡片不丢失且不串轮次
     const now = new Date();
     const docs = await this.generatedDocumentRepository.find({
       where: { sessionId, expiresAt: MoreThan(now) },
@@ -425,38 +458,58 @@ export class SessionService {
     // 两个分支共用同一份映射，避免新增字段只改一处导致"刷新后字段消失"
     const enriched = messages.map(toHistoryMessage);
     if (docs.length === 0) return enriched;
-    const assistantIdxList = enriched
+
+    const buildAttachment = (doc: (typeof docs)[number]) => ({
+      key: doc.key,
+      filename: doc.filename,
+      format: doc.format,
+      sizeBytes: Number(doc.sizeBytes),
+      ...buildDocumentAccessUrls(doc.key, doc.userId),
+      expiresAt: doc.expiresAt.getTime(),
+      favorited: doc.favorited,
+    });
+
+    const docByKey = new Map(docs.map((doc) => [doc.key, doc]));
+    const claimedKeys = new Set<string>();
+
+    // 1) 显式归属：assistant 消息落库时已记录本轮生成的文档 key（"[]" 表示确认无文档）
+    for (let idx = 0; idx < messages.length; idx++) {
+      const m = messages[idx];
+      if (m.role !== 'assistant') continue;
+      const keys = parseStoredFileCardKeys(m.fileCards);
+      if (keys === undefined) continue;
+      for (const key of keys) {
+        const doc = docByKey.get(key);
+        if (!doc) continue;
+        enriched[idx].attachments.push(buildAttachment(doc));
+        claimedKeys.add(key);
+      }
+    }
+
+    // 2) 存量兼容：旧行的 fileCards 为 NULL，没有归属信息。
+    // 文档落盘后紧接着保存的那条 assistant 才是本轮回复，因此取 docTime 之后最早的
+    // 旧 assistant；若之后没有，则归给 docTime 之前最近一条。
+    // 旧实现取"docTime + 60 秒内最后一条"，下一轮回复落在窗口内时会把上一轮文档吸走。
+    const legacyDocs = docs.filter((doc) => !claimedKeys.has(doc.key));
+    if (legacyDocs.length === 0) return enriched;
+    const legacyAssistants = messages
       .map((m, idx) => ({
         idx,
         role: m.role,
-        createdAt: new Date(m.createdAt as any),
+        createdAt: new Date(m.createdAt).getTime(),
+        rawFileCards: m.fileCards,
       }))
-      .filter((x) => x.role === 'assistant');
+      .filter((x) => x.role === 'assistant' && x.rawFileCards == null);
 
-    for (const doc of docs) {
-      const docTime = new Date(doc.createdAt as any).getTime();
-      // 找到 createdAt 不晚于 docTime 的最后一条 assistant；找不到则贴到第一条 assistant
+    for (const doc of legacyDocs) {
+      const docTime = new Date(doc.createdAt).getTime();
       let target = -1;
-      for (const a of assistantIdxList) {
-        if (a.createdAt.getTime() <= docTime + 60 * 1000) {
-          // 容忍 1 分钟时钟漂移：assistant 消息保存稍晚于文档生成
-          target = a.idx;
-        } else {
-          break;
-        }
+      for (const a of legacyAssistants) {
+        target = a.idx;
+        if (a.createdAt >= docTime) break;
       }
-      if (target === -1 && assistantIdxList.length > 0)
-        target = assistantIdxList[0].idx;
       if (target !== -1) {
-        enriched[target].attachments.push({
-          key: doc.key,
-          filename: doc.filename,
-          format: doc.format,
-          sizeBytes: Number(doc.sizeBytes),
-          ...buildDocumentAccessUrls(doc.key, doc.userId),
-          expiresAt: doc.expiresAt.getTime(),
-          favorited: doc.favorited,
-        });
+        enriched[target].attachments.push(buildAttachment(doc));
       }
     }
 

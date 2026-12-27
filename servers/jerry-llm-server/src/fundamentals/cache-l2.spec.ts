@@ -121,8 +121,8 @@ const warnMeta = (n: number): Record<string, unknown> => {
 const flush = (): Promise<void> =>
   new Promise((resolve) => setImmediate(resolve));
 
-/** 当前 L2 结构版本号，与 cache.ts 的 L2_SCHEMA_VERSION 对应 */
-const SCHEMA = 'v2';
+/** 当前 L2 结构版本号，与 cache.ts 的 L2_SCHEMA_VERSION 对应（v7：检索融合键改 chunk 身份，旧缓存残缺结果失效） */
+const SCHEMA = 'v7';
 
 function makeCache(namespace = 'test-ns'): LRUCache<string> {
   // (maxEntries, maxItemSize, defaultTTL, maxTotalSize, namespace)
@@ -177,7 +177,7 @@ describe('LRUCache L2（Redis 二级缓存）', () => {
       const cache = makeCache();
 
       await cache.setAsync('k1', 'v1');
-      expect(redisState.store.has('test-ns:v2:g7:k1')).toBe(true);
+      expect(redisState.store.has(`test-ns:${SCHEMA}:g7:k1`)).toBe(true);
       expect(cache.getStats().l2Enabled).toBe(true);
     });
 
@@ -186,7 +186,7 @@ describe('LRUCache L2（Redis 二级缓存）', () => {
       const cache = makeCache();
 
       await cache.setAsync('k1', 'v1');
-      expect(redisState.store.has('test-ns:v2:g0:k1')).toBe(true);
+      expect(redisState.store.has(`test-ns:${SCHEMA}:g0:k1`)).toBe(true);
     });
   });
 
@@ -196,7 +196,7 @@ describe('LRUCache L2（Redis 二级缓存）', () => {
     it('clear 后旧世代的数据应读不到，新写入落到新世代', async () => {
       const cache = makeCache();
       await cache.setAsync('k1', 'v1');
-      expect(redisState.store.has('test-ns:v2:g0:k1')).toBe(true);
+      expect(redisState.store.has(`test-ns:${SCHEMA}:g0:k1`)).toBe(true);
 
       cache.clear('知识库更新');
       await flush();
@@ -208,7 +208,7 @@ describe('LRUCache L2（Redis 二级缓存）', () => {
       await expect(cache.getAsync('k1')).resolves.toBeUndefined();
 
       await cache.setAsync('k1', 'v2');
-      expect(redisState.store.has('test-ns:v2:g1:k1')).toBe(true);
+      expect(redisState.store.has(`test-ns:${SCHEMA}:g1:k1`)).toBe(true);
       await expect(cache.getAsync('k1')).resolves.toBe('v2');
     });
 
@@ -225,7 +225,7 @@ describe('LRUCache L2（Redis 二级缓存）', () => {
       await cache.setAsync('k1', 'v1');
       await flush();
       expect(redisState.store.get('test-ns:gen')).toBe('4');
-      expect(redisState.store.has('test-ns:v2:g4:k1')).toBe(true);
+      expect(redisState.store.has(`test-ns:${SCHEMA}:g4:k1`)).toBe(true);
     });
 
     it('世代号写入失败不应让 clear() 抛错（clear 挂在事件总线监听器上）', async () => {
@@ -286,7 +286,7 @@ describe('LRUCache L2（Redis 二级缓存）', () => {
       redisState.getError = null;
       await cache.setAsync('k1', 'v1');
       expect(cache.getStats().l2Enabled).toBe(true);
-      expect(redisState.store.has('test-ns:v2:g0:k1')).toBe(true);
+      expect(redisState.store.has(`test-ns:${SCHEMA}:g0:k1`)).toBe(true);
     });
 
     it('isRedisReady 为 false 时不应触碰 Redis', async () => {

@@ -97,4 +97,38 @@ describe('动态工具选择 selectToolsByQuery', () => {
     const r = selectToolsByQuery('', names);
     expect(r).toEqual(['search_knowledge_base', 'calculate']);
   });
+
+  it('路由已判定需要知识检索时，requiredTools 保证检索工具不被 Top-K 裁掉（生产回归 2026-12-26）', () => {
+    // 生产日志：query 未命中 search_knowledge_base 任何关键词，导致它被 Top-K
+    // 截掉；模型只能用 summarize_document 的摘要作答，RAG 无来源、引用角标全丢。
+    const names = [
+      'summarize_document',
+      'list_knowledge_base',
+      'get_system_status',
+      'suggest_disk_cleanup',
+      'mcp_proxy',
+      'create_plan',
+      'list_documents',
+      'update_document_meta',
+      'get_weather',
+      'search_web',
+      'calculate',
+      'generate_chart',
+      'generate_document',
+      'send_notification',
+      'crawl_webpage',
+      'create_document',
+      // 放末尾：与 query 零相关时同分稳定排序会落到 Top-K 之外，用来验证"不全局强制"
+      'search_knowledge_base',
+    ];
+    const query = '研发中心的核心使命是什么？职责划分为哪几类？';
+    // 路由未要求检索时，不全局强制携带知识库工具
+    expect(selectToolsByQuery(query, names)).not.toContain('search_knowledge_base');
+    // 路由判定为检索任务后，requiredTools 保底保留
+    expect(
+      selectToolsByQuery(query, names, {
+        requiredTools: ['search_knowledge_base'],
+      }),
+    ).toContain('search_knowledge_base');
+  });
 });

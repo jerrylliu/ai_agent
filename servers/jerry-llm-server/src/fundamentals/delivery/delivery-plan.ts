@@ -24,6 +24,7 @@
  *   解析不到 → 整个计划拒发（绝不发出附件残缺的邮件）。
  */
 
+import { createHash } from 'node:crypto';
 import { z } from 'zod';
 
 // ==================== 附件引用协议 ====================
@@ -112,26 +113,58 @@ export type DeliveryAttachment = z.infer<typeof deliveryAttachmentSchema>;
 // ==================== dedupeKey 生成 ====================
 
 /**
+ * 生成交付目标身份（业务幂等维度）。
+ * 只包含"发给谁/走哪个通道"，不包含模型措辞、标题、正文等内容参数——
+ * 同一轮里模型因自愈改参数重调同一目标时，必须落到同一个幂等键上，
+ * 才能真正拦截重复外发（而不是靠数组下标碰运气）。
+ */
+export function buildDeliveryTargetKey(params: {
+  channel: string;
+  recipients?: string[];
+  webhookUrl?: string;
+}): string {
+  if (params.channel === 'webhook') {
+    return `webhook:${(params.webhookUrl ?? '').trim().toLowerCase()}`;
+  }
+  const recipients = Array.from(
+    new Set(
+      (params.recipients ?? [])
+        .map((r) => r.trim().toLowerCase())
+        .filter(Boolean),
+    ),
+  ).sort();
+  return `${params.channel}:${recipients.join(',') || 'default'}`;
+}
+
+/**
  * 生成交付计划的幂等键
  *
- * 键结构：delivery:{sessionId}:{iteration}:{index}
+ * 键结构：delivery:{sessionId}:{turnId}:{targetHash}
  * - sessionId：会话隔离
- * - iteration：FC 循环轮次 / DSML 轮次（同一轮内的重试不产生新键）
- * - index：本轮内第几个计划（允许一轮发多封给不同对象的场景）
+ * - turnId：本轮逻辑回合 ID（持久化 TurnJob.id，重复提交/重试共享；新用户请求不同）
+ * - targetHash：通道 + 接收人（或 webhook 地址）的稳定哈希，代表业务上的"发往同一目标"
  *
- * 为什么不含参数 hash：同轮模型改参数重调（补发场景）拿到的是**同一个键**，
- * 拿到的是首次发送的回执——这正是"补发在结构上不可能"的实现点。
+ * 为什么不用 FC iteration / plans.length：
+ * 1. iteration 是执行循环轮次，每次新请求都会从 0 开始，跨轮撞键会把后续用户的新发送
+ *    全部误判成幂等命中（生产案例 2026-12-26 21:07：思维导图被上一轮柱状图回执吞掉）；
+ * 2. plans.length 是登记顺序，同轮模型改参数重调同一目标时会得到不同键，防不住重复外发。
+ * 用"回合身份 + 目标身份"后：同轮同目标必去重，同轮多通道/多接收人互不干扰，
+ * 新用户请求默认允许重新发送。
  *
  * @param sessionId 会话 ID
- * @param iteration 执行轮次
- * @param index 本轮内计划序号
+ * @param turnId 本轮逻辑回合 ID
+ * @param targetKey 交付目标身份（buildDeliveryTargetKey 产出）
  */
 export function buildDedupeKey(
   sessionId: string,
-  iteration: number,
-  index: number,
+  turnId: string,
+  targetKey: string,
 ): string {
-  return `delivery:${sessionId}:${iteration}:${index}`;
+  const targetHash = createHash('sha256')
+    .update(targetKey)
+    .digest('hex')
+    .slice(0, 16);
+  return `delivery:${sessionId}:${turnId}:${targetHash}`;
 }
 
 // ==================== 登记结果 ====================

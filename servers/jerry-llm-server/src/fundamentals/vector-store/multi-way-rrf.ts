@@ -15,6 +15,7 @@
  */
 
 import { logger } from '../logger.js';
+import { chunkIdentityKey } from './chunk-identity.js';
 
 /** 可合并的最小检索结果形状（与 hybridSearchKnowledgeBase 返回一致） */
 export interface RrfMergeableResult {
@@ -52,28 +53,35 @@ export function mergeRankedListsByRRF(
     const weight = listIndex === 0 ? primaryWeight : 1.0;
     list.forEach((result, rank) => {
       const rrfScore = weight / (RRF_K + rank + 1);
-      const existing = merged.get(result.content);
+      // 合并键用 chunk 身份而非 content：Parent-Child 展开后同父块多条命中
+      // content 均为父块全文，用 content 会把同清单多条目误判为同一条而坍缩
+      const key = chunkIdentityKey(result);
+      const existing = merged.get(key);
       if (existing) {
         existing.rrfScore += rrfScore;
         existing.hits += 1;
       } else {
-        merged.set(result.content, { result, rrfScore, hits: 1 });
+        merged.set(key, { result, rrfScore, hits: 1 });
       }
     });
   });
 
-  const sorted = Array.from(merged.values())
-    .sort((a, b) => b.rrfScore - a.rrfScore)
-    .map((m) => ({ ...m.result, rrfScore: m.rrfScore }));
+  const mergedList = Array.from(merged.values()).sort(
+    (a, b) => b.rrfScore - a.rrfScore,
+  );
+  const sorted = mergedList.map((m) => ({
+    ...m.result,
+    rrfScore: m.rrfScore,
+  }));
 
   logger.debug('多路统一 RRF 合并完成', {
     module: 'MultiWayRRF',
     listCount: rankedLists.length,
     primaryWeight,
     uniqueResults: sorted.length,
-    top3: sorted.slice(0, 3).map((r) => ({
-      rrfScore: r.rrfScore.toFixed(6),
-      multiHit: merged.get(r.content)?.hits ?? 1,
+    top3: mergedList.slice(0, 3).map((m) => ({
+      rrfScore: m.rrfScore.toFixed(6),
+      multiHit: m.hits,
     })),
   });
 

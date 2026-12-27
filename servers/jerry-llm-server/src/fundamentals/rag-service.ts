@@ -7,8 +7,10 @@ import {
   addDocuments,
   hybridSearchKnowledgeBase,
   getKnowledgeBaseStats,
+  chunkIdentityKey,
 } from './vector-store';
 import { parseDocument, getMimeType } from './document-parser';
+import { isPdfQualityGateError } from './pdf-quality-gate';
 import * as path from 'path';
 import * as fs from 'fs';
 import type { Response } from 'express';
@@ -18,6 +20,7 @@ import { calculateChecksum, computeContentHash } from './file-storage.js';
 import { SemanticCache } from './semantic-cache.js';
 import { getEmbeddings } from './vector-store/store-state.js';
 import { UNTRUSTED_CONTEXT_INSTRUCTION } from './prompt-injection-guard.js';
+import type { DocSourceEntry } from './citations.js';
 import {
   collectBaselineDocIds,
   fuseGraphSupplements,
@@ -76,21 +79,24 @@ const ragSemanticCache = new SemanticCache<RagSearchResult>(
  * 并以 Markdown 图片语法附加在描述后面，LLM 可直接在回复中引用展示。
  */
 
-/** 引用来源条目：【文档 N】编号 → 文档元数据映射（供答案引用定位与前端来源卡片使用） */
-export interface DocSource {
-  /** 与上下文中的【文档 N】编号一致（从 1 起） */
-  index: number;
-  /** 文档唯一 id（引用定位主键；与分组键同源：documentId 优先，退化 source） */
-  documentId: string;
-  /** 展示标题：documentTitle 优先，退化 source 文件名，再退化【文档 N】 */
-  title: string;
-  /** 该文档首块内容预览（前 120 字符去换行），用于来源卡片 */
-  snippet: string;
+/**
+ * 引用来源条目：【文档 N】编号 → chunk 元数据映射（供答案引用定位与前端来源卡片使用）。
+ * 字段定义与 citations.DocSourceEntry 同源（引用契约单一事实来源），此处仅把
+ * content 收紧为必填——RAG/FC 路径的 chunk 原文始终可取。
+ */
+export interface DocSource extends DocSourceEntry {
+  /**
+   * 该 chunk 的定位原文（命中子块原文，未截断）。
+   * 用途：前端角标悬停全文预览 + 编辑器"引用定位到 chunk 范围"的锚点
+   * （120 字 snippet 只能匹配 chunk 开头附近的块，无法高亮完整范围）。
+   * chunk 级编号后每个条目的 content 即模型可引用的最小独立来源。
+   */
+  content: string;
 }
 
 interface ContextGroup {
   kind: 'doc' | 'image';
-  /** doc 分组的文档键（documentId → source → 内容前缀），image 分组为空 */
+  /** doc 分组的 chunk 级键（chunk_id → 文档键#内容前缀），跨轮复用编号用；image 分组为空 */
   docKey?: string;
   items: Array<{ content: string; meta: Record<string, any> }>;
 }
@@ -105,28 +111,143 @@ type ContextInput = Array<{
  * 上下文构建选项（仅 FC 多轮工具调用路径需要，RAG 注入路径不传即为原行为）。
  *
  * FC 模式下 search_knowledge_base 会被多轮调用，每轮都要产出一段带【文档 N】
- * 编号的参考资料。若各轮独立从 1 编号，同一文档在第 1 轮是【文档 2】、第 2 轮
+ * 编号的参考资料。若各轮独立从 1 编号，同一 chunk 在第 1 轮是【文档 2】、第 2 轮
  * 变成【文档 1】，模型看到的编号体系彼此冲突，最终标注必然张冠李戴。
  * 通过这两个选项把编号提升到"跨轮全局唯一"：
- * - startDocIndex：本轮首个新文档使用的编号（= 已累计的 sources 长度 + 1）
- * - knownDocIndex：docKey → 已分配编号；命中说明该文档在前几轮已出现过，
- *   直接复用旧编号且不再重复产出 source 条目（调用方据此增量 push）
+ * - startDocIndex：本轮首个新 chunk 使用的编号（= 已累计的 sources 长度 + 1）
+ * - knownDocIndex：chunkKey（chunk_id 或 文档键#内容前缀）→ 已分配编号；
+ *   命中说明同一 chunk 在前几轮已出现过，直接复用旧编号且不再重复产出 source
+ *   条目（调用方据此增量 push）。键是 chunk 级：同文档的不同 chunk 各自编号，
+ *   引用定位才能精确到块。
  */
 export interface BuildContextOptions {
   startDocIndex?: number;
   knownDocIndex?: Map<string, number>;
+  /**
+   * 图片编号跨轮复用（plan 4.5，与文档编号同机制）：
+   * - startImageIndex：本轮首个新图片使用的编号（= 已累计 imageSources + 1）
+   * - knownImageIndex：图片 chunkKey（chunk_id / 文档键#图序号）→ 已分配编号；
+   *   命中说明同一图片在前几轮已出现过，复用旧编号且不重复产出 imageSource。
+   * 没有这套机制时【图片 N】每轮各自从 1 编号，模型在第 2 轮标【图片 2】
+   * 会在解析时错绑到别的图片（张冠李戴），图片引用定位必须跨轮同源。
+   */
+  startImageIndex?: number;
+  knownImageIndex?: Map<string, number>;
 }
 
 /**
- * 按文档分组组装（生成侧提纯）：
- * 同一文档的多个块（同文档多段落命中 / 多个子块映射到同一父块）合并到同一
- * 【文档 N】标题下，保持首次出现的排序位置 —— 模型能把同文档的分散信息当作
- * 整体连贯阅读（intra-document 推理），同时消除逐块重复编号的头部噪声。
- * 图片块不参与合并，仍按出现顺序独立编号。
+ * 图片引用来源条目（plan 4.5）：【图片 N】编号 → 图片元数据映射，
+ * resolveCitations 据此把模型输出的【图片 N】解析为可定位的图片引用
+ * （编辑器按 imageIndex 节点查找，anchorSectionText 文本降级）。
+ * 与 DocSource 分离：两套编号体系互不冲突（【文档 3】与【图片 3】并存）。
+ */
+export interface ImageCitationSource {
+  /** 与上下文中的【图片 N】编号一致（1 起，跨轮全局唯一） */
+  index: number;
+  /** 来源文档唯一 id（引用定位主键，打开编辑器用） */
+  documentId: string;
+  /** 来源文档展示标题 */
+  title: string;
+  /** 图片描述全文（VLM 翻译 + caption，弹层预览用） */
+  content?: string;
+  /** 图片在文档内的序号（向量库元数据 image_source_index，0 基）——
+   * 编辑器 image 节点 imageIndex 属性查找主键 */
+  imageIndex?: number;
+  /** 图片上方最近标题/段落文本（节点查找失败的文本降级锚点，≤100 字） */
+  anchorSectionText?: string;
+}
+
+/**
+ * HTML 噪声清洗（引用锚点/上下文统一口径）：
+ * 历史脏数据/AI 生成可能把原始 HTML 表格源码（<table><tr><td>...）当纯文本写进
+ * contentText 并被索引成 chunk——引用预览原样显示就是一坨标签（用户实测缺陷），
+ * 且带标签的锚点与编辑器干净文本必然失配。剥整段标签（而非只删 <>，否则
+ * table/td 等标签名残留成字母噪声）+ 折叠多余空行，显示与锚点两侧同时干净。
+ * 子块（引用片段）与父块（上下文背景）必须同口径清洗：模型摘录对比时无格式噪声。
+ */
+function cleanChunkText(raw: string): string {
+  return raw
+    .replace(/<[^>]*>/g, '')
+    .replace(/[ \t]*\n[ \t]*/g, '\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+}
+
+/**
+ * 组装单个【文档 N】的正文（plan 3.1b 锚点同源双区结构）：
+ * <引用片段> = 子块原文（与 sources[].content 逐字同源，模型摘录唯一合法来源）；
+ * <上下文背景> = 父块其余内容（保住 Parent-Child 语义完整性）。
+ * 父块与子块一致（非 Parent-Child 数据 / _childContent 缺失）时省略背景区，
+ * 避免同一段文本重复出现占 token。主路径与跨轮复用路径共用本函数，
+ * 保证两路径产出的锚点结构逐轮一致（模型摘录行为不漂移）。
+ */
+function buildDocBody(childContent: string, parentContent: string): string {
+  return parentContent && parentContent !== childContent
+    ? `<引用片段>\n${childContent}\n</引用片段>\n\n<上下文背景>\n${parentContent}\n</上下文背景>`
+    : `<引用片段>\n${childContent}\n</引用片段>`;
+}
+
+/**
+ * 逐条型条目的同组邻条上下文（context 背景区渲染）。
+ *
+ * 逐条型文档（清单）命中条目后不再展开整篇父块，改由检索侧附带同组邻条
+ * （metadata._groupNeighbors，不可引用）；此处格式化为 <上下文背景> 文本，
+ * 与条目原文的 <引用片段> 分区呈现——模型能借邻条理解语境，但只能引用
+ * 命中条目本身。
+ */
+function formatGroupNeighborContext(raw: unknown): string {
+  if (!Array.isArray(raw) || raw.length === 0) return '';
+  const lines: string[] = [];
+  for (const item of raw) {
+    const entry = item as { entryNo?: unknown; text?: unknown };
+    const text =
+      typeof entry?.text === 'string' ? cleanChunkText(entry.text) : '';
+    if (!text) continue;
+    const no =
+      typeof entry.entryNo === 'number' && Number.isInteger(entry.entryNo)
+        ? `第 ${entry.entryNo} 条：`
+        : '';
+    lines.push(`- ${no}${text}`);
+  }
+  if (lines.length === 0) return '';
+  return `同组相邻条目（仅作上下文背景，不可引用）：\n${lines.join('\n')}`;
+}
+
+/**
+ * 上下文块头部：`【文档 N】[EN]`（+ 逐条型条目的清单序号标注）。
+ *
+ * - 【文档 N】：兼容编号（前端角标历史契约、旧协议）；
+ * - [EN]：引用协议 v2 的 refId 令牌（模型正文用 [EN] 标注来源，解析端
+ *   citations.normalizeRefIdTokens 归一化回【文档 N】，两端编号严格同源）；
+ * - 清单条目补充「（清单第 K 条）」：条目化切分会剥掉原文的序号前缀
+ *   （"4. **包管理**：..." → "包管理：..."），不标注的话模型无法把用户
+ *   问的"第 K 条"与上下文里的条目对应起来。
+ */
+function formatDocContextHeader(index: number, entryNo?: number): string {
+  const entryLabel =
+    entryNo !== undefined && Number.isInteger(entryNo)
+      ? `（清单第 ${entryNo} 条）`
+      : '';
+  return `【文档 ${index}】[E${index}]${entryLabel}`;
+}
+
+/**
+ * 上下文组装（chunk 级编号 + 引用片段标记，plan 3.1b 锚点同源性）：
+ *
+ * Parent-Child 架构下 it.content 已被替换为父块全文（LLM 上下文质量用），
+ * 但引用校验锚点 citation.content 是子块原文（_childContent）——二者不同源
+ * 会让"模型逐字摘录 + 服务端反查"全部失效（模型从父块摘的正确 quote 在
+ * 子块里 indexOf 不到 → 误判 unlocatable）。
+ *
+ * 修正：每个【文档 N】的正文改为「<引用片段>（子块原文，校验锚点，摘录唯一来源）
+ * + <上下文背景>（父块其余内容，保住 Parent-Child 的语义完整性）」双区结构。
+ * 提示词（CITATION_MAP_INSTRUCTION）明确 quote 只能摘录自 <引用片段> 内文本。
+ *
+ * 历史行为（2026-12-23 chunk 级编号改造）保持不变：每个命中 chunk 独立编号、
+ * 跨轮复用、sources 与编号同源。
  */
 function groupResultsByDoc(results: ContextInput): ContextGroup[] {
   const groups: ContextGroup[] = [];
-  const docGroupIndex = new Map<string, number>();
 
   for (const r of results) {
     const meta = (r.metadata || {}) as Record<string, any>;
@@ -138,21 +259,17 @@ function groupResultsByDoc(results: ContextInput): ContextGroup[] {
       /!\[[^\]]*\]\((?!https?:\/\/)([^)]+)\)/g,
       '[图片]',
     );
-    // 文档键优先 documentId，缺失时退化为 source / 内容前缀（保证不同块不误并同文档）
-    const docKey = String(
-      meta.documentId || meta.source || r.content.slice(0, 50),
-    );
-    const existing = docGroupIndex.get(docKey);
-    if (existing === undefined) {
-      docGroupIndex.set(docKey, groups.length);
-      groups.push({
-        kind: 'doc',
-        docKey,
-        items: [{ content: cleanedContent, meta }],
-      });
-    } else {
-      groups[existing].items.push({ content: cleanedContent, meta });
-    }
+    // chunk 级键：跨轮复用的最小单元。统一走 chunkIdentityKey（与检索侧融合/合并
+    // 同一口径）：chunk_id → chunk_hash → 文档键 + 子块原文前缀（_childContent）。
+    // 不能用 content 作键：Parent-Child 展开后 content 已被替换为父块全文
+    // （vector-search.ts），同父块的清单多条目会得到相同键 → 误判"复用" →
+    // 多条目坍缩为 1 条来源（2026-12-25 清单对抗样本实测 P0）。
+    const docKey = chunkIdentityKey(r);
+    groups.push({
+      kind: 'doc',
+      docKey,
+      items: [{ content: cleanedContent, meta }],
+    });
   }
   return groups;
 }
@@ -163,6 +280,7 @@ function groupResultsByDoc(results: ContextInput): ContextGroup[] {
  * sources 与 context 中的编号严格同源（同一分组循环产出），下游
  * resolveCitations（citations.ts）据此把模型输出的（【文档 X】）解析为
  * 可定位的引用条目；无效编号（模型幻觉）自然解析不到，会被剔除。
+ * imageSources 同理：【图片 N】编号 → 图片元数据（plan 4.5，两套编号体系独立）。
  */
 export function buildContextWithSources(
   results: ContextInput,
@@ -170,21 +288,64 @@ export function buildContextWithSources(
 ): {
   context: string;
   sources: DocSource[];
+  imageSources: ImageCitationSource[];
 } {
   const groups = groupResultsByDoc(results);
   const sources: DocSource[] = [];
+  const imageSources: ImageCitationSource[] = [];
   // 跨轮编号复用表：调用方（FC 循环）在多轮之间持有同一个 Map，
   // 本轮新分配的编号会写回，供后续轮次命中复用
   const knownDocIndex = options?.knownDocIndex;
+  const knownImageIndex = options?.knownImageIndex;
 
   // startDocIndex 为本轮首个新文档的编号，未传即从 1 开始（RAG 注入路径原行为）
   let docIdx = options?.startDocIndex ? options.startDocIndex - 1 : 0;
-  let imgIdx = 0;
+  let imgIdx = options?.startImageIndex ? options.startImageIndex - 1 : 0;
   const context = groups
     .map((g) => {
       if (g.kind === 'image') {
-        imgIdx++;
         const meta = g.items[0].meta;
+        // 图片编号跨轮复用（与文档编号同机制，plan 4.5）：命中复用表直接用
+        // 旧编号且不重复产出 imageSource，保证模型看到的【图片 N】编号体系
+        // 跨轮全局唯一，解析端不会错绑
+        const imageKey = String(
+          meta.chunk_id ||
+            `${meta.documentId || meta.source || ''}#img-${meta.image_source_index ?? imgIdx}`,
+        );
+        const reusedImgIdx = knownImageIndex?.get(imageKey);
+        if (reusedImgIdx === undefined) {
+          imgIdx++;
+          // 图片引用来源：与【图片 N】编号严格同步（同一分支产出，不会错位）
+          const documentId = String(
+            meta.documentId || meta.source || `rag-img-${imgIdx}`,
+          );
+          const rawTitle = String(meta.documentTitle || meta.title || '');
+          const title =
+            rawTitle ||
+            (meta.source
+              ? String(meta.source).split(/[\\/]/).pop() || ''
+              : '') ||
+            `图片 ${imgIdx}`;
+          // 图片描述与上下文同源清洗（caption/描述可能含 HTML 噪声）
+          const description = cleanChunkText(String(g.items[0].content || ''));
+          const rawImageIndex = Number(meta.image_source_index);
+          const anchorSectionText = String(
+            meta.anchor_section_text || '',
+          ).trim();
+          imageSources.push({
+            index: imgIdx,
+            documentId,
+            title,
+            content: description,
+            imageIndex:
+              Number.isInteger(rawImageIndex) && rawImageIndex >= 0
+                ? rawImageIndex
+                : undefined,
+            anchorSectionText: anchorSectionText || undefined,
+          });
+          if (knownImageIndex) knownImageIndex.set(imageKey, imgIdx);
+        }
+        const num = reusedImgIdx ?? imgIdx;
         // 拼接为可访问的完整 URL：http://localhost:3000/images/{docId}/img_{index}.png
         // 注意：image_path 存储时用 path.join，Windows 下为反斜杠（如 68\img_0.png），
         // 必须统一转为正斜杠，否则浏览器 URL 中 %5C 无法匹配静态文件路由
@@ -193,18 +354,34 @@ export function buildContextWithSources(
         const imageUrl = normalizedPath
           ? `${config.serverBaseUrl}/images/${normalizedPath}`
           : '';
-        const imageMarkdown = imageUrl
-          ? `\n![图片 ${imgIdx}](${imageUrl})`
-          : '';
-        return `【图片 ${imgIdx}】\n${g.items[0].content}${imageMarkdown}`;
+        const imageMarkdown = imageUrl ? `\n![图片 ${num}](${imageUrl})` : '';
+        return `【图片 ${num}】\n${g.items[0].content}${imageMarkdown}`;
       }
-      const body = g.items.map((it) => it.content).join('\n\n');
-      // 跨轮复用：该文档在前几轮已分配过编号，直接用旧编号，
-      // 且不重复产出 source（避免对照表出现同一文档的两条编号）
+      // 跨轮复用：该 chunk 在前几轮已分配过编号，直接用旧编号，
+      // 且不重复产出 source（避免对照表出现同一 chunk 的两条编号）。
+      // 复用路径同样带 <引用片段> 标记（编号复用 ≠ 锚点结构降级）：
+      // 摘录锚点必须逐轮一致，否则前轮可见 <引用片段>、本轮裸文，模型摘录行为漂移
       const reusedIdx =
         g.docKey !== undefined ? knownDocIndex?.get(g.docKey) : undefined;
       if (reusedIdx !== undefined) {
-        return `【文档 ${reusedIdx}】\n${body}`;
+        const reuseChild = cleanChunkText(
+          String(g.items[0].meta._childContent || g.items[0].content),
+        );
+        // 逐条型条目：背景区用同组邻条（不可引用）；叙述型：沿用父块上下文
+        const reuseNeighbors = formatGroupNeighborContext(
+          g.items[0].meta._groupNeighbors,
+        );
+        const reuseParent =
+          reuseNeighbors ||
+          g.items.map((it) => cleanChunkText(it.content)).join('\n\n');
+        const rawReusedEntryNo = Number(g.items[0].meta.entry_no);
+        const reusedEntryNo =
+          g.items[0].meta.entry_no !== undefined &&
+          g.items[0].meta.entry_no !== null &&
+          Number.isInteger(rawReusedEntryNo)
+            ? rawReusedEntryNo
+            : undefined;
+        return `${formatDocContextHeader(reusedIdx, reusedEntryNo)}\n${buildDocBody(reuseChild, reuseParent)}`;
       }
       docIdx++;
       // 引用来源映射：与【文档 N】编号严格同步（同一循环产出，不会错位）
@@ -223,15 +400,89 @@ export function buildContextWithSources(
         rawTitle ||
         (meta.source ? String(meta.source).split(/[\\/]/).pop() || '' : '') ||
         `文档 ${docIdx}`;
-      const snippet = g.items[0].content
-        .replace(/\s+/g, ' ')
+      // snippet 保留换行（仅折叠行内空白）：表格类 chunk（xlsx/csv 的 CSV 行）
+      // 按行展示才能读——此前 \s+ 全折叠成空格，多行 CSV 被压成一坨逗号文本。
+      // 前端角标弹层/参考来源卡片用 whitespace-pre-line 渲染换行；
+      // 锚点匹配不受影响（编辑器侧 normalizeAnchorText 会去除全部空白）
+      // 引用锚点/预览用"命中的子块"原文（_childContent），而非父块全文：
+      // Parent-Child 架构下 content 已被替换为父块全文（LLM 上下文质量用），
+      // 父块动辄横跨表格 + 链接清单等多个区域——用父块做锚点会让编辑器高亮
+      // 范围远超用户实际引用的内容（2026-12-23 用户实测：引用表格、高亮却
+      // 落在链接清单上）。子块原文才是"检索真正命中的那一段"。
+      const chunkContent = cleanChunkText(
+        String(meta._childContent || g.items[0].content),
+      );
+      // 上下文背景区（plan 3.1b）：
+      // - 逐条型条目：同组邻条（不可引用上下文），不再重复整篇父块
+      // - 叙述型子块：父块全文（与子块同口径剥 HTML 标签 + 折叠空行）
+      const neighborContext = formatGroupNeighborContext(
+        meta._groupNeighbors,
+      );
+      const parentContent =
+        neighborContext ||
+        g.items.map((it) => cleanChunkText(it.content)).join('\n\n');
+      const snippet = chunkContent
+        .replace(/[^\S\n]+/g, ' ')
+        .replace(/\n{2,}/g, '\n')
         .trim()
         .slice(0, 120);
-      sources.push({ index: docIdx, documentId, title, snippet });
+      // chunk 坐标元数据（引用契约）：chunk_index 为文档内序号，versionId 绑定
+      // 版本（文档发布新版本后旧锚点可据此判失效）；老数据缺字段时保持 undefined
+      const rawChunkIndex = Number(meta.chunk_index);
+      const chunkIndex =
+        Number.isInteger(rawChunkIndex) && rawChunkIndex >= 0
+          ? rawChunkIndex
+          : undefined;
+      const versionId =
+        meta.versionId !== undefined && meta.versionId !== null
+          ? String(meta.versionId)
+          : undefined;
+      // 清单条目序号（Phase 2a）：条目化子块的 entry_index 透传给引用定位，
+      // 前端可按条目高亮（编辑器中条目 = 行）。老数据/非条目块无此字段
+      const rawEntryIndex = Number(meta.entry_index);
+      const entryIndex =
+        Number.isInteger(rawEntryIndex) && rawEntryIndex >= 0
+          ? rawEntryIndex
+          : undefined;
+      // 条目来源类型（plan 4.4）：表格行子块透传给引用定位，坐标侧据此强制
+      // 整行 span（INV-4）。清单条目/普通子块无此字段
+      const entryKind =
+        meta.entry_kind === 'table-row' ? 'table-row' : undefined;
+      // 编辑器块 nodeId（plan 5.3）：入库分块与 contentJson 块列表唯一命中
+      // 时写入 node_id——主路径 quote 反查成功时写入 span.nodeId，前端定位
+      // 按块坐标找块（编辑漂移不影响找块精度）
+      const nodeId =
+        typeof meta.node_id === 'string' && meta.node_id
+          ? meta.node_id
+          : undefined;
+      // 条目显式序号（引用协议 v2 / 条目坐标）：清单条目在上文头部标注
+      // "第 K 条"，模型可直接据此对应用户问题中的"第 K 条"
+      const rawEntryNo = Number(meta.entry_no);
+      const entryNo =
+        meta.entry_no !== undefined &&
+        meta.entry_no !== null &&
+        Number.isInteger(rawEntryNo)
+          ? rawEntryNo
+          : undefined;
+      // chunk 原文随引用推送：前端弹层全文预览 + 编辑器 chunk 级范围定位
+      sources.push({
+        index: docIdx,
+        refId: `E${docIdx}`,
+        documentId,
+        title,
+        snippet,
+        content: chunkContent,
+        chunkIndex,
+        versionId,
+        entryIndex,
+        entryNo,
+        entryKind,
+        nodeId,
+      });
       if (g.docKey !== undefined) {
         knownDocIndex?.set(g.docKey, docIdx);
       }
-      return `【文档 ${docIdx}】\n${body}`;
+      return `${formatDocContextHeader(docIdx, entryNo)}\n${buildDocBody(chunkContent, parentContent)}`;
     })
     .join('\n\n');
 
@@ -248,7 +499,7 @@ export function buildContextWithSources(
   if (context.trim().length > 0) {
     finalContext = context + instructions;
   }
-  return { context: finalContext, sources };
+  return { context: finalContext, sources, imageSources };
 }
 
 /**
@@ -259,25 +510,42 @@ export function buildContextFromResults(results: ContextInput): string {
   return buildContextWithSources(results).context;
 }
 
+/** 同父块（同归一化 content）在结果中的最大保留条数（plan 4.7 同源配额）。
+ * 条目化分块后同清单多条目嵌入趋同，不去重会霸满 topK；但配 1 条会坍缩
+ * 条目独立性（多条目命中只剩 rank 最高的子块可引用）。3 是"可见信息面"
+ * 与"条目独立性"的平衡值。 */
+export const PARENT_QUOTA = 3;
+
 /**
- * 按归一化内容去重（生成侧提纯，保持原有排序，先出现的优先保留）。
+ * 同父块配额去重（plan 4.7，v3.5 修正：修改原"去重为 1"行为）。
  *
  * Parent-Child 架构下子块命中时 content 已替换为父块全文（vector-search.ts），
- * 同一父块的多个子块同时进候选池时会出现整段重复文本——在 topK 截断前去重，
- * 让出的名额可由唯一块补位（多 gold 题型的可见信息面直接变大）。
+ * 同一父块的多个子块同时进候选池时会出现整段重复文本。原实现把同父块
+ * 压缩为 1 条——条目化分块（Phase 2a）后这会让同清单的多个命中条目坍缩，
+ * 只有 rank 最高的子块的 _childContent 存活，条目独立性丢失。
+ *
+ * 新行为：同归一化 content（= 同父块）最多保留 PARENT_QUOTA 条独立记录，
+ * 每条保留各自的元数据（含 _childContent 对应条目），超出配额才丢弃——
+ * 让出的名额仍可由其他唯一块补位，条目独立引用与 topK 利用率两者兼得。
+ *
  * 归一化规则：连续空白折叠为单个空格 + 去首尾空白，可捕获仅格式差异的重复。
+ *
+ * @param quota 同父块最大保留条数（默认 PARENT_QUOTA；调用方可按请求的 top_k 放宽，
+ *              例如用户要求列举清单中 5 条时，需允许同父块 5 个条目各自进结果）
  */
 export function dedupeByNormalizedContent<T extends { content: string }>(
   results: T[],
+  quota: number = PARENT_QUOTA,
 ): T[] {
-  const seen = new Set<string>();
+  const seen = new Map<string, number>();
   const output: T[] = [];
   for (const r of results) {
     const key = r.content.replace(/\s+/g, ' ').trim();
-    if (seen.has(key)) {
+    const count = seen.get(key) ?? 0;
+    if (count >= quota) {
       continue;
     }
-    seen.add(key);
+    seen.set(key, count + 1);
     output.push(r);
   }
   return output;
@@ -379,9 +647,31 @@ export async function handleDocumentUpload(file: any): Promise<{
       });
     }
 
-    // 解析文档内容
+    // 解析文档内容（enforce：聊天直传也是入库入口，扫描件在门禁处明确拒绝）
     logger.info('开始解析文档', { module: 'RagService' });
-    const parsed = await parseDocument(tempFilePath, mimeType);
+    let parsed;
+    try {
+      parsed = await parseDocument(tempFilePath, mimeType, {
+        pdfQualityGate: 'enforce',
+      });
+    } catch (err: unknown) {
+      // 门禁拒绝 → 走本路径既有的 {success:false} 失败契约（不上抛 500）
+      if (isPdfQualityGateError(err)) {
+        if (tempFilePath !== filePath) {
+          fs.unlinkSync(tempFilePath);
+        }
+        logger.warn('聊天直传 PDF 被质量门禁拒绝', {
+          module: 'RagService',
+          fileName: originalName,
+          reasons: err.report.reasons.join('; '),
+        });
+        return {
+          success: false,
+          message: err.message,
+        };
+      }
+      throw err;
+    }
     const textContent = parsed.text;
 
     if (!textContent || textContent.trim().length === 0) {

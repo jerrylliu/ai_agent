@@ -18,17 +18,15 @@ import {
   getModelCapabilities,
   buildModelConfig,
 } from './model-provider.js';
+import { estimateTokens } from './token-estimate.js';
 
-/**
- * 估算字符串占用的 token 数（粗略，用于历史裁剪和预算计算）。
- * 经验值：中文每 1.5 字 ≈ 1 token；英文/数字/符号每 4 字符 ≈ 1 token。
- * 真实计费请用厂商提供的 tokenizer，本函数仅用于上下文窗口预算（误差可接受）。
+export { estimateTokens };
+
+/*
+ * 注：estimateTokens 的实现见 token-estimate.ts（纯函数零依赖，供 citations
+ * 指标采集复用），本文件顶部再导出，既有调用方不受影响。
  */
-export function estimateTokens(text: string): number {
-  const chineseChars = (text.match(/[\u4e00-\u9fa5]/g) || []).length;
-  const otherChars = text.length - chineseChars;
-  return Math.ceil(chineseChars / 1.5 + otherChars / 4);
-}
+
 /**
  * 根据模型上下文窗口大小计算历史消息的 token 总预算
  * FC 模式下需要扣除工具 Schema 占用的 token

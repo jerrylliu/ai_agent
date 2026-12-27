@@ -28,6 +28,7 @@ import {
 } from '../entities/document-version.entity.js';
 import { logger } from '../fundamentals/logger.js';
 import { config } from '../fundamentals/config.js';
+import { buildImageAnchorSectionText } from '../fundamentals/image-placeholder.js';
 import {
   translateImage,
   loadImageBuffer,
@@ -404,6 +405,8 @@ export class ImageRetrySchedulerService {
         section: record.section,
         imageSourceIndex: record.sourceIndex,
         sourceType: record.sourceType,
+        // 与首次入库同口径（共用 image-placeholder 的锚点计算，plan 4.5）
+        anchorSectionText: buildImageAnchorSectionText(record),
       },
     };
 

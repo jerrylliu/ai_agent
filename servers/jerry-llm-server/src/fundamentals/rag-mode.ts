@@ -33,13 +33,18 @@ import {
   retrieveFromKnowledgeBase,
   buildContextWithSources,
   type DocSource,
+  type ImageCitationSource,
 } from './rag-service.js';
-import { getKnowledgeBaseStats } from './vector-store/index.js';
+import {
+  getKnowledgeBaseStats,
+  chunkIdentityKey,
+} from './vector-store/index.js';
 import {
   buildPromptInjectionSafetyInstruction,
   inspectPromptInjection,
   UNTRUSTED_CONTEXT_INSTRUCTION,
 } from './prompt-injection-guard.js';
+import { CITATION_MAP_INSTRUCTION } from './citations.js';
 import {
   processImageUrl,
   convertToMultimodalContent,
@@ -60,6 +65,7 @@ import {
 import { runOutputReviewPipeline } from './output-review-pipeline.js';
 import { resolveCitations } from './citations.js';
 import { sendMetadata, sendContent, sendCitations } from './sse-writer.js';
+import type { FileCardPayload } from './sse-writer.js';
 import type { UsageData } from './usage-data.js';
 import type { RequestDecision } from './acts/decide.js';
 import { deliverDocumentFromAnswer } from './delivery/document-from-answer.js';
@@ -116,7 +122,8 @@ export async function runRagInjectionMode(params: {
   } = params;
   // images 鍦?RAG 璺緞涓細琚噸缃紙妯″瀷涓嶆敮鎸佽瑙夋椂缃┖锛夛紝蹇呴』鐢?let
   let images = params.images;
-  const modelInfo = getModelInfo();  const conversions: Array<SystemMessage | HumanMessage | AIMessage> = [];
+  const modelInfo = getModelInfo();
+  const conversions: Array<SystemMessage | HumanMessage | AIMessage> = [];
 
   // ==================== 步骤1: 从知识库检索相关文档 ====================
   let retrievedContext = '';
@@ -129,7 +136,7 @@ export async function runRagInjectionMode(params: {
     vectorScore?: number;
   };
   const retrievalResults: RagRetrievalResult[] = [];
-  const seenContextContents = new Set<string>();
+  const seenChunkKeys = new Set<string>();
   const extractFCFallbackRetrievalResults = (
     rawContent: string,
   ): RagRetrievalResult[] => {
@@ -196,11 +203,12 @@ export async function runRagInjectionMode(params: {
     }
   };
   const appendRetrievalResult = (result: RagRetrievalResult): boolean => {
-    const normalizedContent = result.content.trim();
-    if (!normalizedContent || seenContextContents.has(normalizedContent)) {
-      return false;
-    }
-    seenContextContents.add(normalizedContent);
+    if (!result.content.trim()) return false;
+    // 去重键用 chunk 身份而非 content：Parent-Child 展开后同父块多条命中
+    // content 相同，用 content 去重会把同清单多条目坍缩为 1 条
+    const chunkKey = chunkIdentityKey(result);
+    if (seenChunkKeys.has(chunkKey)) return false;
+    seenChunkKeys.add(chunkKey);
     retrievalResults.push(result);
     return true;
   };
@@ -310,15 +318,22 @@ export async function runRagInjectionMode(params: {
   // 引用来源映射：【文档 N】编号 → 文档元数据（buildContextWithSources 产出）。
   // 流结束后 resolveCitations 据此把模型输出的（【文档 X】）解析为引用列表推给前端
   let docSources: DocSource[] = [];
+  // 图片引用来源（plan 4.5）：【图片 N】编号 → 图片元数据，流结束后交给
+  // resolveCitations 解析为可定位的图片引用
+  let imageSources: ImageCitationSource[] = [];
 
   if (hasRetrievedContent) {
     // 使用 buildContextWithSources 构建上下文（同时产出引用来源映射）：
     // - 图片块附加可访问的 URL（http://localhost:3000/images/{docId}/img_{idx}.png）
     // - 文本块清理 MinerU 残留的无效图片引用（旧文档兼容）
     // - LLM 可直接在回复中用 ![图片 N](url) 引用原图
-    const { context: docList, sources } =
-      buildContextWithSources(retrievalResults);
+    const {
+      context: docList,
+      sources,
+      imageSources: imgSources,
+    } = buildContextWithSources(retrievalResults);
     docSources = sources;
+    imageSources = imgSources;
 
     let kbStatsInfo = '';
     try {
@@ -333,7 +348,7 @@ ${docList}
 === 参考资料结束 ===
 
 回答规则：
-1. 优先使用参考资料中的信息回答，每个依据句/段落的末尾用（【文档 X】）标注来源；涉及多个来源时写（【文档 1】【文档 3】）。标注的编号必须来自参考资料中真实存在的【文档 N】，不得编造编号
+1. 优先使用参考资料中的信息回答，每个依据句/段落的末尾用 [EN] 标注来源（参考资料每个片段以【文档 N】[EN] 开头，N 与 E 后数字同号）；涉及多个来源时写 [E1][E3]（兼容【文档 N】写法）。标注的编号必须来自参考资料中真实存在的 [EN]，不得编造编号
 2. 如果参考资料只覆盖问题的一部分，先列出资料中的信息，再说明"资料中未涉及以下方面：[缺失点]"
 3. 如果参考资料与用户问题完全无关：
    - 对于通用知识问题（如"什么是光合作用"），可以回复"知识库中未找到相关信息，以下基于通用知识回答："后用自己的知识回答
@@ -341,7 +356,7 @@ ${docList}
 4. 当用户问知识库有多少文档时，请根据"知识库统计"信息回答，不要只数参考资料的条数
 5. 参考资料中的【图片 N】块包含图片描述和可访问的图片 URL（格式：![图片 N](http://...)）。
    当回复涉及图片内容时，请直接使用该 URL 以 ![描述](URL) 格式在回答中展示图片，让用户能直接看到原图。
-   不要使用 ![](images/xxx.jpg) 这种相对路径格式，必须使用参考资料中提供的完整 URL${UNTRUSTED_CONTEXT_INSTRUCTION}`;
+   不要使用 ![](images/xxx.jpg) 这种相对路径格式，必须使用参考资料中提供的完整 URL${UNTRUSTED_CONTEXT_INSTRUCTION}${CITATION_MAP_INSTRUCTION}`;
   } else {
     // 知识库未检索到任何内容时的 fallback 提示
     // 防止 AI 在用户询问文档内容时凭空编造
@@ -550,7 +565,8 @@ ${docList}
       // 非 FC 模型 / FC 降级时没有工具循环，但用户要的是"文件"而非"一段文字"。
       // 按请求决策把最终正文落盘，并推送文件卡片（失败则推 document_failed 回执）。
       // 必须在 res.end() 之前执行，否则 SSE 卡片会被静默丢弃。
-      await deliverDocumentFromAnswer({
+      const ragFileCards: FileCardPayload[] = [];
+      const deliveredDocument = await deliverDocumentFromAnswer({
         decision: requestDecision,
         userText: promptText || '',
         answerText: fullResponse,
@@ -559,6 +575,9 @@ ${docList}
         sessionId,
         isCancelled,
       });
+      if (deliveredDocument.produced && deliveredDocument.card) {
+        ragFileCards.push(deliveredDocument.card);
+      }
 
       // ==================== 引用解析（可验证生成） ====================
       // 从完整回答中提取（【文档 X】）标注 → 映射为可定位引用 → 一次性推送前端。
@@ -569,8 +588,15 @@ ${docList}
         title: string;
         snippet: string;
       }> = [];
-      if (hasRetrievedContent && docSources.length > 0) {
-        const resolved = resolveCitations(fullResponse, docSources);
+      if (
+        hasRetrievedContent &&
+        (docSources.length > 0 || imageSources.length > 0)
+      ) {
+        const resolved = resolveCitations(
+          fullResponse,
+          docSources,
+          imageSources,
+        );
         if (resolved.invalidRefs.length > 0) {
           // 模型幻觉编号：剔除并留痕（引用可信度观测点，后续可做引用有效率指标）
           logger.warn('RAG模式：模型输出了参考资料中不存在的文档编号，已剔除', {
@@ -606,6 +632,7 @@ ${docList}
           retrievedDocumentIds: collectRetrievedDocumentIds(),
           retrievedContexts: retrievalResults.map((r) => r.content.trim()),
           citations: ragCitations,
+          fileCards: ragFileCards.length > 0 ? ragFileCards : undefined,
         });
       }
     } catch (streamError: any) {

@@ -8,6 +8,7 @@ import * as path from 'path';
 import {
   substituteImagePlaceholders,
   createUploadsAssetSaver,
+  buildImageAnchorSectionText,
 } from './image-placeholder';
 import type { ImageAsset } from './image-extractor';
 
@@ -77,6 +78,39 @@ describe('substituteImagePlaceholders', () => {
     expect(result.markdown).toBe(
       '![第一张](http://test/files/img_1.png) 和 ![第二张](http://test/files/img_2.jpg)',
     );
+    // plan 4.5：imageIndexes 按占位符出现顺序记录配对资产的 sourceIndex
+    expect(result.imageIndexes).toEqual([1, 0]);
+  });
+
+  it('imageIndexes：配对失败 / 空 buffer 占位记 -1（编辑器不赋 imageIndex）', () => {
+    const { saver } = makeFakeSaver();
+    const emptyBuf = makeAsset(5, 'images/empty.png');
+    emptyBuf.buffer = Buffer.alloc(0);
+    const images = [makeAsset(0, 'images/a.png'), emptyBuf];
+    const result = substituteImagePlaceholders(
+      '[图片 1] [图片 2] [图片 9]',
+      images,
+      ['images/a.png', 'images/empty.png', 'images/none.png'],
+      saver,
+    );
+    // 第 1 个配对成功（sourceIndex 0）、第 2 个空 buffer（-1）、第 3 个越界（-1）
+    expect(result.imageIndexes).toEqual([0, -1, -1]);
+  });
+
+  it('imageIndexes：无编号占位符按出现顺序取配对表并记录 sourceIndex', () => {
+    const { saver } = makeFakeSaver();
+    const images = [
+      makeAsset(0, 'b.png'),
+      makeAsset(3, 'a.png'),
+    ];
+    const result = substituteImagePlaceholders(
+      '[图片] 然后 [图片]',
+      images,
+      ['a.png', 'b.png'],
+      saver,
+    );
+    // 第 1 个占位符配 a.png（sourceIndex 3）、第 2 个配 b.png（sourceIndex 0）
+    expect(result.imageIndexes).toEqual([3, 0]);
   });
 
   it('配对失败（编号越界/path 不匹配）时占位符原样保留，不显示错图', () => {
@@ -180,5 +214,52 @@ describe('createUploadsAssetSaver', () => {
     const filename1 = url1.split('/files/')[1];
     expect(fs.readFileSync(path.join(tmpDir, filename1))).toEqual(buf);
     fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
+});
+
+describe('buildImageAnchorSectionText（plan 4.5 图片定位锚点）', () => {
+  it('取材优先级：section > caption > surroundingText', () => {
+    expect(
+      buildImageAnchorSectionText({
+        section: '3.2 系统设计',
+        caption: '图1：架构',
+        surroundingText: '上方段落文本',
+      }),
+    ).toBe('3.2 系统设计');
+    expect(
+      buildImageAnchorSectionText({
+        section: null,
+        caption: '图1：架构',
+        surroundingText: '上方段落文本',
+      }),
+    ).toBe('图1：架构');
+    expect(
+      buildImageAnchorSectionText({
+        section: null,
+        caption: null,
+        surroundingText: '上方段落文本',
+      }),
+    ).toBe('上方段落文本');
+  });
+
+  it('超 100 字截断；空白折叠', () => {
+    const long = '很'.repeat(200);
+    const result = buildImageAnchorSectionText({
+      section: null,
+      caption: null,
+      surroundingText: `  上方   段落\n\n${long}  `,
+    });
+    expect(result).toHaveLength(100);
+    expect(result.startsWith('上方 段落 很')).toBe(true);
+  });
+
+  it('三者皆缺返回空串（引用侧判无文本降级锚点）', () => {
+    expect(
+      buildImageAnchorSectionText({
+        section: null,
+        caption: null,
+        surroundingText: null,
+      }),
+    ).toBe('');
   });
 });

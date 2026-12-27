@@ -52,13 +52,11 @@ import {
 import type { BaseMessage } from '@langchain/core/messages';
 import type { BaseChatModel } from '@langchain/core/language_models/chat_models';
 import type { Response } from 'express';
+import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { logger } from './logger.js';
 import { config } from './config.js';
-import {
-  isSideEffectDenied,
-  type RequestDecision,
-} from './acts/decide.js';
+import { isSideEffectDenied, type RequestDecision } from './acts/decide.js';
 import {
   sendToolStatus,
   startHeartbeat,
@@ -74,14 +72,16 @@ import {
 import type {
   DiskActionCardPayload,
   DocumentFailurePayload,
+  FileCardPayload,
 } from './sse-writer.js';
 import type { WorkflowProgressCard } from './workflow/workflow-engine.js';
 import {
   buildContextFromResults,
   buildContextWithSources,
   type DocSource,
+  type ImageCitationSource,
 } from './rag-service.js';
-import { resolveCitations } from './citations.js';
+import { resolveCitations, CITATION_MAP_INSTRUCTION } from './citations.js';
 import { appendSideEffectReceiptForSession } from './turn/session-job-store.js';
 import {
   createRateLimitedLLM,
@@ -405,6 +405,12 @@ export async function promptWithFunctionCalling(
    * 传入时覆盖关键词意图检测，并在执行层做"副作用工具默认拒绝"。
    */
   requestDecision?: RequestDecision,
+  /**
+   * 本轮逻辑回合 ID：优先使用持久化的 SessionTurnJob.id（同一用户请求的
+   * 重复提交/重试共享同一 ID），缺失时内部生成 UUID。
+   * 用途：交付幂等键作用域，绝不能使用会重置的 FC iteration。
+   */
+  turnScopeId?: string,
 ) {
   // 读取当前激活模型的元信息（厂商、是否支持多模态/FC、上下文长度等）
   const modelInfo = getModelInfo();
@@ -505,17 +511,18 @@ export async function promptWithFunctionCalling(
       // general Agent 工具多，模型容易只给文字建议而不给入口；
       // 该工具只弹一张卡片、不扫描不删除，这里明确要求调用它
       fcSystemPrompt +=
-        '\n\n注意：用户本轮想清理、扫描或检查磁盘。请调用 suggest_disk_cleanup 工具给出「磁盘分析」入口卡片，'
-        + '并说明：开启自动打开时会直接弹窗并预选盘符，管理员权限下自动开始扫描，否则等待用户点击开始；'
-        + '不要删除任何文件；不要声称已经扫描或已经清理。';
+        '\n\n注意：用户本轮想清理、扫描或检查磁盘。请调用 suggest_disk_cleanup 工具给出「磁盘分析」入口卡片，' +
+        '并说明：开启自动打开时会直接弹窗并预选盘符，管理员权限下自动开始扫描，否则等待用户点击开始；' +
+        '不要删除任何文件；不要声称已经扫描或已经清理。';
       // 多意图时补一条顺序约束：磁盘报告必须来自真实扫描，发送不能抢跑
       const otherIntents = intentDetection.matchedTools.filter(
         (tool) => tool !== 'suggest_disk_cleanup',
       );
       if (otherIntents.length > 0) {
-        fcSystemPrompt += `\n用户本轮还有其它诉求（${otherIntents.join('、')}）：请先给出磁盘入口卡片，`
-          + '并说明扫描完成后系统会自动基于真实扫描结果生成报告并发送到用户指定渠道；'
-          + '不要调用 send_notification 发送磁盘报告，不要编造扫描数据或报告内容，也不要声称已经发送。';
+        fcSystemPrompt +=
+          `\n用户本轮还有其它诉求（${otherIntents.join('、')}）：请先给出磁盘入口卡片，` +
+          '并说明扫描完成后系统会自动基于真实扫描结果生成报告并发送到用户指定渠道；' +
+          '不要调用 send_notification 发送磁盘报告，不要编造扫描数据或报告内容，也不要声称已经发送。';
       }
     }
     // 单一副作用意图（如"发到邮箱"）不再硬锁（避免误发），但要明确告知模型优先调用，
@@ -656,10 +663,28 @@ export async function promptWithFunctionCalling(
   );
   const currentModelId = getCurrentModelId();
   const caps = getModelCapabilities(currentModelId);
+  // 是否需要知识库检索由上游路由/行为识别决定，而不是全局写死核心工具：
+  // - 行为识别明确要求"解释文档 / 检索数据" → 需要知识库；
+  // - 路由命中信息检索专家且未明确只是"联网搜索"(search:web) → 需要知识库；
+  // 天气、画图、纯网页搜索、闲聊等不会把 search_knowledge_base 塞进必选集合。
+  const actList = requestDecision?.acts ?? [];
+  const actNeedsKnowledge = actList.some(
+    (act) =>
+      (act.type === 'search' && act.target?.kind === 'data') ||
+      (act.type === 'explain' && act.target?.kind === 'document'),
+  );
+  const actNeedsWebOnly =
+    !actNeedsKnowledge &&
+    actList.some((act) => act.type === 'search' && act.target?.kind === 'web');
+  const needsKnowledgeRetrieval =
+    actNeedsKnowledge || (routing.agent.role === 'search' && !actNeedsWebOnly);
   const toolSchemas = await getToolSchemasForModel(currentModelId, {
     contextLength: caps.contextLength,
     supportsFC: caps.supportsFC,
     query: promptText,
+    requiredTools: needsKnowledgeRetrieval
+      ? ['search_knowledge_base']
+      : undefined,
   });
   // Agent 工具优先级：白名单工具排到最前（专家聚焦），但不再硬过滤——
   // 硬过滤会饿死复合任务的跨域工具（生产案例 2026-10-12 15:35：
@@ -739,8 +764,8 @@ export async function promptWithFunctionCalling(
   );
   if (toolOnlyDeliverables.length > 0) {
     fcSystemPrompt +=
-      `\n\n注意：用户本轮要求生成以下多媒体产物：${toolOnlyDeliverables.join('、')}。`
-      + '请逐个调用对应工具真实生成，不要只输出"我来生成/已为你生成"之类的文字。';
+      `\n\n注意：用户本轮要求生成以下多媒体产物：${toolOnlyDeliverables.join('、')}。` +
+      '请逐个调用对应工具真实生成，不要只输出"我来生成/已为你生成"之类的文字。';
   }
 
   // ==================== 知识库强制调用：防止 LLM 跳过知识库直接编造 ====================
@@ -874,9 +899,16 @@ export async function promptWithFunctionCalling(
   // 参考资料共用同一套编号；流结束后 resolveCitations 据此把模型输出的
   // （【文档 X】）解析为引用列表推给前端
   const fcDocSources: DocSource[] = [];
-  // 文档键 → 已分配的【文档 N】编号，跨轮持有：同一文档在第 2 轮再次命中时
-  // 复用第 1 轮的编号，避免多轮检索各自从 1 编号导致模型看到的编号体系互相冲突
+  // chunk 键 → 已分配的【文档 N】编号，跨轮持有：同一 chunk 在第 2 轮再次命中时
+  // 复用第 1 轮的编号，避免多轮检索各自从 1 编号导致模型看到的编号体系互相冲突。
+  // 键是 chunk 级（chunk_id / 文档键#内容前缀）：同文档不同 chunk 各自编号，
+  // 引用定位才能精确到模型实际依据的那一段（rag-service groupResultsByDoc 注释）
   const fcDocIndexByKey = new Map<string, number>();
+  // 图片引用来源（FC 主路径 plan 4.5）：【图片 N】编号 → 图片元数据，
+  // 编号跨轮全局唯一（fcImageIndexByKey 复用机制与文档编号镜像），
+  // 流结束后与 fcDocSources 一起交给 resolveCitations 解析
+  const fcImageSources: ImageCitationSource[] = [];
+  const fcImageIndexByKey = new Map<string, number>();
   const collectedImages: Array<{ url: string; alt: string }> = []; // 收集工具生成的图片
   const collectedMindmaps: Array<{
     mermaidCode: string;
@@ -888,16 +920,7 @@ export async function promptWithFunctionCalling(
     chartType?: string;
     imageUrl?: string;
   }> = []; // 收集工具生成的图表 ECharts option
-  const collectedFileCards: Array<{
-    key: string;
-    filename: string;
-    format: string;
-    sizeBytes: number;
-    downloadUrl: string;
-    previewUrl: string;
-    expiresAt: number;
-    favorited: boolean;
-  }> = []; // 收集 generate_document 生成的文件卡片
+  const collectedFileCards: FileCardPayload[] = []; // 收集 generate_document 生成的文件卡片
   // P1：请求级文档导出意图（每次请求独立创建，绝不放到模块作用域，避免并发请求互相污染）。
   // 模型调用 generate_document 只给 title + format 时登记在这里，流式结束后用本轮回复正文落盘。
   const docIntents: GenerateDocumentIntent[] = [];
@@ -919,6 +942,10 @@ export async function promptWithFunctionCalling(
   // 根治（2026-11-19 生产案例）：① 同轮 Promise.all 并发导致邮件先于图片生成发出
   // ② 模型自愈/DSML 再次调用外发导致重复邮件。
   const deliveryPlans: DeliveryPlan[] = [];
+  // 交付幂等键作用域：优先用持久化回合作业 ID（同一用户请求的重试/重复提交
+  // 共享同一个 ID），没有作业时降级为本次请求的 UUID。
+  // 不能用 FC 循环的 iteration——它每轮请求都会从 0 重新开始，跨轮会撞键。
+  const effectiveTurnId = turnScopeId || randomUUID();
 
   // 工具资产收集：把工具执行结果中的多模态产物推入对应收集数组（流式输出前/中统一发送）。
   // invoke 循环与流式期 DSML 解析执行两条路径共用，保证资产收集口径一致。
@@ -1149,7 +1176,9 @@ export async function promptWithFunctionCalling(
   //   ① 模型已登记延迟导出意图（docIntents）→ 用最终正文落盘；
   //   ② 未登记但请求决策要求 generate_document → 按决策补登记后落盘；
   //   ③ 失败一律写 documentFailures + 推失败回执，不静默丢交付物。
-  const finalizeDocumentDelivery = async (answerText: string): Promise<void> => {
+  const finalizeDocumentDelivery = async (
+    answerText: string,
+  ): Promise<void> => {
     if (!res) return;
     if (isCancelled?.()) {
       docIntents.length = 0;
@@ -1163,10 +1192,7 @@ export async function promptWithFunctionCalling(
     if (docIntents.length > 0) {
       // 与主流式同一口径：标记区间优先，且标记区间也要过资产清洗
       const marked = extractDocumentBody(answerText);
-      let docBody = buildDocumentBody(
-        marked ?? answerText,
-        systemImageUrls,
-      );
+      let docBody = buildDocumentBody(marked ?? answerText, systemImageUrls);
       if (!docBody && marked) {
         docBody = buildDocumentBody(answerText, systemImageUrls);
       }
@@ -1508,6 +1534,8 @@ export async function promptWithFunctionCalling(
           assistantMessage: reply,
           retrievedDocumentIds: [...fcRetrievedDocIds],
           retrievedContexts: fcRetrievedContexts,
+          fileCards:
+            collectedFileCards.length > 0 ? collectedFileCards : undefined,
         });
       }
       logger.info('取消路径：已 headless 生成执行结果交代并落库', {
@@ -1912,7 +1940,7 @@ export async function promptWithFunctionCalling(
             autoOpenDisk,
             // 两阶段交付：send_notification 登记交付计划，循环收口统一发送
             deliveryPlans,
-            iteration,
+            turnId: effectiveTurnId,
             source: 'fc-loop',
           });
           const resultStr =
@@ -2068,10 +2096,13 @@ export async function promptWithFunctionCalling(
                 {
                   startDocIndex: fcDocSources.length + 1,
                   knownDocIndex: fcDocIndexByKey,
+                  startImageIndex: fcImageSources.length + 1,
+                  knownImageIndex: fcImageIndexByKey,
                 },
               );
               kbContextOverride = built.context;
               fcDocSources.push(...built.sources);
+              fcImageSources.push(...built.imageSources);
             }
           }
 
@@ -2089,9 +2120,11 @@ export async function promptWithFunctionCalling(
         }
         // 引用编号对照 + 标注规则（FC 主路径可验证生成）：
         // 工具结果是多轮动态到达的，没有统一参考资料块，因此在每轮检索的 ToolMessage 末尾
-        // 追加全量【文档 N】↔ 片段对照（fcDocSources 按文档分组、编号跨轮全局唯一，
-        // 与正文参考资料块严格同源），模型生成最终回答时按对照表标注（【文档 X】），
-        // 流结束后 resolveCitations 据此解析。
+        // 追加全量【文档 N】[EN] ↔ 片段对照（fcDocSources 按 chunk 编号、编号跨轮全局唯一，
+        // 与正文参考资料块严格同源），模型生成最终回答时按对照表用 [EN] 标注来源，
+        // 流结束后 resolveCitations 归一化为【文档 N】并解析。chunk 级编号让模型能精确标注
+        // "依据的是文档中哪一段"，前端引用定位随之精确到块；逐条型条目额外标注
+        // 「清单第 K 条」（entryNo），让模型能把用户问的"第 K 条"与条目对应起来。
         // 对照表片段截断为 120 字（完整内容已在工具结果原文里，此处仅供编号定位）。
         // 加 res 判定：headless 非流式路径（bench 评测）不注入，保证评测基线行为不因本功能漂移
         if (
@@ -2101,9 +2134,13 @@ export async function promptWithFunctionCalling(
           res
         ) {
           const citationGuide = fcDocSources
-            .map((s) => `【文档 ${s.index}】${s.title}：${s.snippet}`)
+            .map((s) => {
+              const entryLabel =
+                s.entryNo !== undefined ? `｜清单第 ${s.entryNo} 条` : '';
+              return `【文档 ${s.index}】[E${s.index}]${entryLabel} ${s.title}：${s.snippet}`;
+            })
             .join('\n');
-          finalContent += `\n\n=== 引用编号对照（当前已检索到的全部片段） ===\n${citationGuide}\n=== 回答规则：最终回答中每个依据句/段落末尾用（【文档 X】）标注来源，涉及多个来源写（【文档 1】【文档 3】）。编号必须来自上述对照表，不得编造 ===`;
+          finalContent += `\n\n=== 引用编号对照（当前已检索到的全部片段） ===\n${citationGuide}\n=== 回答规则：最终回答中每个依据句/段落末尾用 [EN] 标注来源（如 [E3]，多个来源写 [E3][E5]；N 必须来自上述对照表，不得编造）。清单类问题应为每条被引用的条目分别标注 ===${CITATION_MAP_INSTRUCTION}`;
         }
 
         messages.push(
@@ -2514,7 +2551,7 @@ export async function promptWithFunctionCalling(
                     // 两阶段交付：流式阶段的 send_notification 同样只登记，
                     // 与 FC 循环共用同一收集器，由循环收口统一发送
                     deliveryPlans,
-                    iteration: streamRound,
+                    turnId: effectiveTurnId,
                     source: 'dsml-stream',
                   });
                   const resultStr =
@@ -2614,7 +2651,10 @@ export async function promptWithFunctionCalling(
             fcFullResponse.trim().length >= 40
           ) {
             const format = detectRequestedDocumentFormat(promptText || '');
-            const title = extractDocumentTitle(fcFullResponse, promptText || '');
+            const title = extractDocumentTitle(
+              fcFullResponse,
+              promptText || '',
+            );
             docIntents.push({ title, format });
             logger.info('交付契约：模型未登记文档意图，系统按请求决策补登记', {
               module: 'PromptService',
@@ -2785,11 +2825,18 @@ export async function promptWithFunctionCalling(
             title: string;
             snippet: string;
           }> = [];
-          if (fcDocSources.length > 0) {
+          // plan 3.7 计费/落库分参：fcCleanText（剥协议块）落库历史消息；
+          // 计费（outputTokens）仍用 fcFullResponse 原始累积（协议块是模型
+          // 真实消耗，与供应商账单对齐）。fcDocSources 为空时无 resolve 调用，
+          // 落库走前端 sanitizeMessageContent 兜底（协议块在渲染时剥除）
+          let fcCleanText = fcFullResponse;
+          if (fcDocSources.length > 0 || fcImageSources.length > 0) {
             const resolvedCitations = resolveCitations(
               fcFullResponse,
               fcDocSources,
+              fcImageSources,
             );
+            fcCleanText = resolvedCitations.cleanText;
             if (resolvedCitations.invalidRefs.length > 0) {
               logger.warn(
                 'FC模式：模型输出了参考资料中不存在的文档编号，已剔除',
@@ -2819,7 +2866,8 @@ export async function promptWithFunctionCalling(
               imageCount: images?.length || 0,
               responseTimeMs: Date.now() - fcStartTime,
               userMessage: promptText || '',
-              assistantMessage: fcFullResponse,
+              // 落库用 cleanText（协议块不进历史消息）；outputTokens 仍按原始累积计费
+              assistantMessage: fcCleanText,
               retrievedDocumentIds: [...fcRetrievedDocIds],
               retrievedContexts: fcRetrievedContexts,
               citations: fcCitations,
@@ -2829,6 +2877,9 @@ export async function promptWithFunctionCalling(
                 workflowCards.length > 0 ? workflowCards : undefined,
               documentFailures:
                 documentFailures.length > 0 ? documentFailures : undefined,
+              // 本轮生成的文件卡片随消息归属落库，刷新历史后精确贴回本条消息
+              fileCards:
+                collectedFileCards.length > 0 ? collectedFileCards : undefined,
             });
           }
         } catch (streamError: any) {
@@ -2888,6 +2939,10 @@ export async function promptWithFunctionCalling(
                 assistantMessage: fcFullResponse,
                 retrievedDocumentIds: [...fcRetrievedDocIds],
                 retrievedContexts: fcRetrievedContexts,
+                fileCards:
+                  collectedFileCards.length > 0
+                    ? collectedFileCards
+                    : undefined,
               });
               logger.info('FC模式流式：中断后已落库已流出的部分回复', {
                 module: 'PromptService',
@@ -2980,10 +3035,11 @@ export async function promptWithFunctionCalling(
               // 交付契约：流式异常回退同样不能丢交付物（用户要的是文件，不是一段文字）
               await finalizeDocumentDelivery(fallbackContent);
               // fallback 一次性输出路径同样推送引用（与主流式路径口径一致）
-              if (fcDocSources.length > 0) {
+              if (fcDocSources.length > 0 || fcImageSources.length > 0) {
                 const resolvedCitations = resolveCitations(
                   fallbackContent,
                   fcDocSources,
+                  fcImageSources,
                 );
                 if (resolvedCitations.citations.length > 0) {
                   sendCitations(res, resolvedCitations.citations);
@@ -3028,6 +3084,8 @@ export async function promptWithFunctionCalling(
             workflowCards: workflowCards.length > 0 ? workflowCards : undefined,
             documentFailures:
               documentFailures.length > 0 ? documentFailures : undefined,
+            fileCards:
+              collectedFileCards.length > 0 ? collectedFileCards : undefined,
           });
         }
         return aiMessage;
@@ -3204,8 +3262,12 @@ export async function promptWithFunctionCalling(
         title: string;
         snippet: string;
       }> = [];
-      if (fcDocSources.length > 0) {
-        const resolvedCitations = resolveCitations(fullResponse, fcDocSources);
+      if (fcDocSources.length > 0 || fcImageSources.length > 0) {
+        const resolvedCitations = resolveCitations(
+          fullResponse,
+          fcDocSources,
+          fcImageSources,
+        );
         if (resolvedCitations.citations.length > 0) {
           forcedCitations = resolvedCitations.citations;
           sendCitations(res, forcedCitations);
@@ -3235,6 +3297,8 @@ export async function promptWithFunctionCalling(
           workflowCards: workflowCards.length > 0 ? workflowCards : undefined,
           documentFailures:
             documentFailures.length > 0 ? documentFailures : undefined,
+          fileCards:
+            collectedFileCards.length > 0 ? collectedFileCards : undefined,
         });
       }
     } catch (streamError: any) {
@@ -3299,6 +3363,8 @@ export async function promptWithFunctionCalling(
           assistantMessage: fcAssistantContent,
           retrievedDocumentIds: [...fcRetrievedDocIds],
           retrievedContexts: fcRetrievedContexts,
+          fileCards:
+            collectedFileCards.length > 0 ? collectedFileCards : undefined,
         });
       }
       return finalResponse;

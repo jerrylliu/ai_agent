@@ -65,8 +65,9 @@ export interface BM25Engine {
    * 从索引删除文档（同步语义）
    * 实现内部自行调度持久化（fire-and-forget + 错误日志），
    * 与历史 deleteFromBM25Index 的 void 签名保持兼容。
+   * @param skipCommit 批量删除时设为 true，由调用方统一 commit，避免逐条落盘
    */
-  delete(id: string): void;
+  delete(id: string, skipCommit?: boolean): void;
   /** 清空索引（含磁盘持久化数据），并重新初始化为空索引 */
   clear(): Promise<void>;
 }

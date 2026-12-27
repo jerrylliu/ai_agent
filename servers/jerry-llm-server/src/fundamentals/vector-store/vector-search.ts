@@ -10,6 +10,7 @@
  * - 版本状态过滤（仅返回 active 版本）
  */
 
+import type { Where } from 'chromadb';
 import { logger } from '../logger.js';
 import { initializeVectorStore } from './store-state.js';
 import { initializeBM25Index } from './bm25-index.js';
@@ -17,6 +18,7 @@ import { getBM25Engine } from './bm25-engine.js';
 import { LRUCache, searchCache } from '../cache.js';
 import { cacheFuzzyMatcher, type CacheSlots } from '../cache-fuzzy-matcher.js';
 import { cacheAliasLearner } from '../cache-alias-learner.js';
+import { chunkIdentityKey } from './chunk-identity.js';
 
 // ==================== 基础设施失败计数（评测熔断判据） ====================
 
@@ -176,19 +178,35 @@ export async function searchKnowledgeBase(
         finalCount: filtered.length,
       });
 
-      // Parent-Child 展开：如果命中 child chunk，返回 parent 内容
+      // Parent-Child 展开：命中 child chunk 时按文档形态分流
       // ==================== C1: 结构瘦身 ====================
-      // 展开后 content 已经是父块全文，metadata.parent_content 只是同一字符串的第二份拷贝。
-      // 检索结果会整体写进 L1 与 L2(Redis)，留着它等于每条 child 结果白占一倍体积；
-      // 这里原先还额外塞了 _childContent 保存子块原文，全项目零读取方（已 grep 确认），一并去掉。
-      // 子块溯源信息没有丢：metadata 里的 chunk_id / chunk_role / doc_type 都还在。
+      // - 叙述型子块：content 展开为父块全文（LLM 上下文用）；metadata.parent_content
+      //   是同字符串第二份拷贝，删掉避免缓存双倍体积；子块原文保留在 _childContent
+      //   （引用定位 citations.content 依赖它——命中子块的精确范围才是高亮锚点）
+      // - 逐条型条目（entry_index 有值）：不做父块整篇展开 —— 清单的父块=整篇，
+      //   命中任一条目都回带整篇既放大 token（N 条结果 × 整篇），又让模型"看得到
+      //   25 条、只能引返回的几条"；content 保持条目原文本身，同组邻条另作上下文。
       const finalResults = filtered.map(([doc, score]) => {
         const meta = doc.metadata || {};
-        if (meta.chunk_role === 'child' && meta.parent_content) {
+        if (meta.chunk_role === 'child') {
           const slimMeta = { ...meta };
           delete slimMeta.parent_content;
+          if (meta.entry_index !== undefined && meta.entry_index !== null) {
+            return {
+              content: doc.pageContent ?? '',
+              metadata: slimMeta,
+              score,
+            };
+          }
+          if (meta.parent_content) {
+            return {
+              content: meta.parent_content,
+              metadata: { ...slimMeta, _childContent: doc.pageContent },
+              score,
+            };
+          }
           return {
-            content: meta.parent_content,
+            content: doc.pageContent ?? '',
             metadata: slimMeta,
             score,
           };
@@ -479,7 +497,10 @@ export async function hybridSearchKnowledgeBase(
 
     // 主查询向量检索结果
     vectorResults.forEach((result, rank) => {
-      const key = result.content;
+      // 融合键必须用 chunk 身份（chunk_id/chunk_hash），不能用 content：
+      // Parent-Child 展开后同父块的多个子块 content 均为父块全文，用 content 作键
+      // 会把同一清单的多条目命中坍缩成 1 条（2026-12-25 清单对抗 P0）
+      const key = chunkIdentityKey(result);
       const existing = fusedScores.get(key);
       const rrfScore = mainVectorWeight / (K + rank + 1);
 
@@ -502,7 +523,7 @@ export async function hybridSearchKnowledgeBase(
 
     // HyDE 假想答案向量检索结果（增量信号：与主查询命中同一文档时 RRF 分数叠加）
     hydeVectorResults.forEach((result, rank) => {
-      const key = result.content;
+      const key = chunkIdentityKey(result);
       const existing = fusedScores.get(key);
       const rrfScore = hydeVectorWeight / (K + rank + 1);
 
@@ -527,7 +548,7 @@ export async function hybridSearchKnowledgeBase(
 
     // BM25 检索结果
     bm25Results.forEach((result, rank) => {
-      const key = result.content;
+      const key = chunkIdentityKey(result);
       const existing = fusedScores.get(key);
       const rrfScore = bw / (K + rank + 1);
 
@@ -707,19 +728,33 @@ async function bm25Search(
     }
 
     return results.slice(0, topK).map((r: any) => {
-      // Parent-Child 展开：如果命中 child chunk，返回 parent 内容
+      // Parent-Child 展开：与 searchKnowledgeBase 里的逻辑保持一致
       // ==================== C1: 结构瘦身 ====================
-      // 与 searchKnowledgeBase 里的展开逻辑保持一致：展开后 content 已是父块全文，
-      // metadata.parent_content 是同一字符串的第二份拷贝，而这份结果会经 RRF 融合后
-      // 整体写进缓存（L1 + L2 Redis）；_childContent 全项目零读取方（已 grep 确认）。
-      if (r.metadata?.chunk_role === 'child' && r.metadata?.parent_content) {
+      // - 逐条型条目（entry_index 有值）：content 保持条目原文，不做父块整篇展开
+      // - 叙述型子块：content 展开为父块全文，子块原文存 _childContent；
+      //   parent_content 是重复拷贝，删掉避免 RRF 融合后缓存双倍体积
+      if (r.metadata?.chunk_role === 'child') {
         const slimMeta = { ...r.metadata };
         delete slimMeta.parent_content;
-        return {
-          content: r.metadata.parent_content,
-          metadata: slimMeta,
-          score: r.score,
-        };
+        const rawContent = r.content ?? r.pageContent ?? '';
+        if (
+          r.metadata.entry_index !== undefined &&
+          r.metadata.entry_index !== null
+        ) {
+          return {
+            content: rawContent,
+            metadata: slimMeta,
+            score: r.score,
+          };
+        }
+        if (r.metadata.parent_content) {
+          return {
+            content: r.metadata.parent_content,
+            metadata: { ...slimMeta, _childContent: rawContent },
+            score: r.score,
+          };
+        }
+        return { content: rawContent, metadata: slimMeta, score: r.score };
       }
       return r;
     });
@@ -731,6 +766,254 @@ async function bm25Search(
       error: error.message,
       errorStack: error.stack?.substring(0, 300),
       infraFailureCount: searchInfraFailureCount,
+    });
+    return [];
+  }
+}
+
+// ==================== 逐条型文档：确定性条目召回与分组邻条 ====================
+
+/** 确定性序号召回结果（与检索结果结构兼容，供工具层并入候选） */
+export interface EntryLookupResult {
+  content: string;
+  metadata: Record<string, any>;
+  score: number;
+}
+
+/** 同组邻条（上下文背景用，不可引用） */
+export interface GroupNeighbor {
+  entryIndex: number;
+  entryNo?: number;
+  text: string;
+}
+
+/**
+ * 构造 Chroma `where` 条件：单条件直接传对象；多条件必须用 `$and` 包裹。
+ * Chroma 校验要求 where 恰好一个操作符，裸多键会报
+ * "Expected 'where' to have exactly one operator, but got N"。
+ */
+function buildChromaWhere(
+  conditions: Array<Record<string, string | number>>,
+): Where | undefined {
+  if (conditions.length === 0) return undefined;
+  if (conditions.length === 1) return conditions[0] as Where;
+  return { $and: conditions as Where[] };
+}
+
+/**
+ * "第 N 条"显式序号的确定性召回（逐条型文档）。
+ *
+ * 为什么不能只靠向量：清单条目高度同构（序号 + 名称 + URL + 一句话），
+ * embedding 彼此几乎一致，语义检索对"第 3、8、15、21、25 条"没有分辨力；
+ * 显式序号是元数据（entry_no），直接按元数据取是唯一可靠的召回方式。
+ *
+ * 返回顺序与请求序号顺序一致；多个文档存在同名序号时取覆盖请求序号最多的
+ * 那个文档（避免跨文档拼盘），只返回 active 版本；filter 存在（如 documentId）
+ * 时自动限定单文档。任何异常降级为 []（不阻断语义检索主链路）。
+ */
+export async function fetchEntriesByNo(
+  entryNos: number[],
+  filter?: Record<string, any>,
+): Promise<EntryLookupResult[]> {
+  if (entryNos.length === 0) return [];
+  try {
+    const store = await initializeVectorStore();
+    const collection = store.collection;
+    if (!collection) return [];
+    const uniqueNos = Array.from(new Set(entryNos));
+    const baseFilter = { ...(filter ?? {}) };
+    delete baseFilter.versionStatus; // 版本状态统一后过滤（与向量检索同口径）
+    const hitsByNo = new Map<number, EntryLookupResult[]>();
+    for (const no of uniqueNos) {
+      const conditions: Array<Record<string, string | number>> = [];
+      for (const [key, value] of Object.entries(baseFilter)) {
+        if (value === undefined || value === null) continue;
+        conditions.push({ [key]: value as string | number });
+      }
+      conditions.push({ entry_no: no });
+      const got = await collection.get({
+        where: buildChromaWhere(conditions),
+      });
+      const docs = got.documents ?? [];
+      const metas = (got.metadatas ?? []) as Array<Record<string, any> | null>;
+      const hits: EntryLookupResult[] = [];
+      for (let i = 0; i < docs.length; i++) {
+        const meta = metas[i] ?? {};
+        const vs = meta.versionStatus;
+        if (vs && vs !== 'active') continue;
+        const content = String(docs[i] ?? '');
+        if (!content.trim()) continue;
+        // 结构瘦身（与语义检索 C1 同口径）：parent_content 是整篇父块拷贝，
+        // 逐条型条目不做父块展开时必须删掉——否则显式条目录回会把整篇清单
+        // 塞进工具结果（N 条 × 整篇），既放大 token 又让模型看到可引条目之外的内容
+        const slimMeta = { ...meta };
+        delete slimMeta.parent_content;
+        hits.push({ content, metadata: slimMeta, score: 1 });
+      }
+      hitsByNo.set(no, hits);
+    }
+
+    // 多文档同名序号消歧：选覆盖请求序号最多的文档（并列取先出现）
+    const docCoverage = new Map<
+      string,
+      { nos: Set<number>; firstSeen: number }
+    >();
+    let seq = 0;
+    for (const no of uniqueNos) {
+      for (const hit of hitsByNo.get(no) ?? []) {
+        const docKey = String(
+          hit.metadata.documentId || hit.metadata.source || '',
+        );
+        let entry = docCoverage.get(docKey);
+        if (!entry) {
+          entry = { nos: new Set<number>(), firstSeen: seq++ };
+          docCoverage.set(docKey, entry);
+        }
+        entry.nos.add(no);
+      }
+    }
+    if (docCoverage.size === 0) return [];
+    let bestDoc = '';
+    let bestCoverage = -1;
+    let bestFirstSeen = Number.POSITIVE_INFINITY;
+    for (const [docKey, info] of docCoverage) {
+      if (
+        info.nos.size > bestCoverage ||
+        (info.nos.size === bestCoverage && info.firstSeen < bestFirstSeen)
+      ) {
+        bestDoc = docKey;
+        bestCoverage = info.nos.size;
+        bestFirstSeen = info.firstSeen;
+      }
+    }
+
+    const output: EntryLookupResult[] = [];
+    for (const no of entryNos) {
+      const hit = (hitsByNo.get(no) ?? []).find(
+        (h) =>
+          String(h.metadata.documentId || h.metadata.source || '') === bestDoc,
+      );
+      if (hit) output.push(hit);
+    }
+    return output;
+  } catch (err: any) {
+    logger.warn('显式条目序号召回失败（降级为语义检索）', {
+      module: 'VectorStore',
+      entryNos,
+      error: err.message,
+    });
+    return [];
+  }
+}
+
+/**
+ * 同组邻条查询（逐条型上下文背景）。
+ *
+ * 命中条目后按同 parent_id + group_index 取同组其他条目原文，作为上下文背景
+ * 注入（不可引用、不占来源名额）——替代"父块整篇重复注入"：邻条给模型足够
+ * 语境（同类别相邻工具），又不把整篇 25 条塞进每条结果。
+ * 取距离当前条目最近的 maxNeighbors 条；失败返回 []。
+ */
+export async function fetchGroupNeighbors(
+  meta: Record<string, any> | undefined,
+  maxNeighbors: number = 4,
+): Promise<GroupNeighbor[]> {
+  if (
+    !meta ||
+    meta.entry_index === undefined ||
+    meta.entry_index === null ||
+    meta.group_index === undefined ||
+    meta.group_index === null ||
+    !meta.parent_id ||
+    !meta.source
+  ) {
+    return [];
+  }
+  try {
+    const store = await initializeVectorStore();
+    const collection = store.collection;
+    if (!collection) return [];
+    const got = await collection.get({
+      where: buildChromaWhere([
+        { parent_id: String(meta.parent_id) },
+        { group_index: meta.group_index },
+        { source: String(meta.source) },
+      ]),
+    });
+    const docs = got.documents ?? [];
+    const metas = (got.metadatas ?? []) as Array<Record<string, any> | null>;
+    const currentIdx = Number(meta.entry_index);
+    const currentVersion =
+      meta.versionId !== undefined && meta.versionId !== null
+        ? String(meta.versionId)
+        : undefined;
+    // 同一条目可能被超长切分成多个 chunk（共享 entry_index）→ 按 chunk_index 合并拼回
+    const entries = new Map<
+      number,
+      {
+        entryNo?: number;
+        pieces: Array<{ chunkIndex: number; order: number; text: string }>;
+      }
+    >();
+    for (let i = 0; i < docs.length; i++) {
+      const m = metas[i] ?? {};
+      // 版本对齐：同 source 可能并存 active/archived 版本（版本管理保留归档向量）
+      const vs = m.versionStatus;
+      if (vs && vs !== 'active') continue;
+      if (
+        currentVersion !== undefined &&
+        m.versionId !== undefined &&
+        m.versionId !== null &&
+        String(m.versionId) !== currentVersion
+      ) {
+        continue;
+      }
+      if (m.entry_index === undefined || m.entry_index === null) continue;
+      const idx = Number(m.entry_index);
+      if (idx === currentIdx) continue;
+      const text = String(docs[i] ?? '').trim();
+      if (!text) continue;
+      const rawNo = Number(m.entry_no);
+      const entryNo =
+        m.entry_no !== undefined &&
+        m.entry_no !== null &&
+        Number.isInteger(rawNo)
+          ? rawNo
+          : undefined;
+      const rawChunkIndex = Number(m.chunk_index);
+      const record = entries.get(idx) ?? { entryNo, pieces: [] };
+      if (record.entryNo === undefined && entryNo !== undefined) {
+        record.entryNo = entryNo;
+      }
+      record.pieces.push({
+        chunkIndex: Number.isInteger(rawChunkIndex) ? rawChunkIndex : i,
+        order: i,
+        text,
+      });
+      entries.set(idx, record);
+    }
+    const candidates: Array<GroupNeighbor & { dist: number }> = [];
+    for (const [idx, record] of entries) {
+      record.pieces.sort(
+        (a, b) => a.chunkIndex - b.chunkIndex || a.order - b.order,
+      );
+      candidates.push({
+        entryIndex: idx,
+        entryNo: record.entryNo,
+        text: record.pieces.map((p) => p.text).join('\n'),
+        dist: Math.abs(idx - currentIdx),
+      });
+    }
+    // 取最邻近的 N 条后按条目顺序（entryIndex 升序）呈现，便于模型按顺序阅读
+    candidates.sort((a, b) => a.dist - b.dist || a.entryIndex - b.entryIndex);
+    return candidates
+      .slice(0, maxNeighbors)
+      .sort((a, b) => a.entryIndex - b.entryIndex)
+      .map(({ dist: _dist, ...rest }) => rest);
+  } catch (err: any) {
+    logger.warn('同组邻条查询失败（不影响主检索）', {
+      module: 'VectorStore',
+      error: err.message,
     });
     return [];
   }

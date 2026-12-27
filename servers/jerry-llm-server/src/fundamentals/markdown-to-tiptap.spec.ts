@@ -77,7 +77,33 @@ describe('markdownToTiptapJson', () => {
       src: 'http://localhost:3000/files/a.png',
       alt: '架构图',
       title: null,
+      // plan 4.5：无配对表时按文档序顺序编号
+      imageIndex: 0,
     });
+  });
+
+  it('imageIndexes 配对表：按文档序把 sourceIndex 赋给 image 节点（plan 4.5）', () => {
+    const md =
+      '![第一张](http://x/1.png)\n\n![第二张](http://x/2.png)\n\n![第三张](http://x/3.png)';
+    const d = doc(
+      // 占位符配对表：第 1、2 个配对成功（sourceIndex 2 / 0），第 3 个失败（-1）
+      markdownToTiptapJson(md, undefined, { imageIndexes: [2, 0, -1] }),
+    );
+    expect(types(d)).toEqual(['image', 'image', 'image']);
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    // 第 3 个配对失败（-1）→ 不赋 imageIndex（宁可不定位，不给错定位）
+    expect(d.content.map((n: any) => n.attrs.imageIndex)).toEqual([
+      2,
+      0,
+      undefined,
+    ]);
+  });
+
+  it('imageIndexes 配对表 -1（配对失败）：image 节点不赋 imageIndex', () => {
+    const md = '![唯一](http://x/1.png)';
+    const d = doc(markdownToTiptapJson(md, undefined, { imageIndexes: [-1] }));
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    expect(d.content[0].attrs.imageIndex).toBeUndefined();
   });
 
   it('内联样式：加粗/斜体/行内代码/链接 → marks；行内图片保持文先图后', () => {

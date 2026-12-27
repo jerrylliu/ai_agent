@@ -192,6 +192,10 @@ export function buildEmbeddings(
     // OpenAI 兼容端点（硅基流动 / 自定义）通过 baseURL 区分
     configuration: { baseURL: baseUrl },
     timeout: 30000,
+    // 生效位置是 Embeddings 基类的 AsyncCaller（构造参数原样传入）：
+    // SDK client 自身的 maxRetries 被 @langchain/openai 固定为 0，但每次请求都经
+    // AsyncCaller.call 重试，实测 maxRetries=2 时超时请求共发起 3 次、总耗时
+    // 覆盖指数退避；无需在外部再包一层重试（会与 AsyncCaller 叠加放大尝试次数）
     // 云端免费档常见 429 限流，重试 1 次不足以跨过瞬时限流窗口
     maxRetries: 3,
     // 必须显式设置：默认 512 会超过云端单次批量上限，整批入库直接失败

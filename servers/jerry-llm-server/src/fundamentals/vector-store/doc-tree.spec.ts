@@ -51,6 +51,7 @@ jest.mock('./bm25-index', () => ({
   initializeBM25Index: jest.fn().mockResolvedValue(undefined),
   addToBM25Index: jest.fn().mockResolvedValue(undefined),
   saveBM25Index: jest.fn().mockResolvedValue(undefined),
+  deleteFromBM25Index: jest.fn(),
 }));
 
 jest.mock('./vector-crud', () => ({

@@ -29,7 +29,8 @@ import { logger } from '../logger';
  * 复合任务里它永远进不了 Top-K——生产案例 2026-10-12 的推手之一）
  */
 export const TOOL_SEMANTIC_DESCRIPTIONS: Record<string, string> = {
-  search_knowledge_base: '搜索 知识库 文档 上传 文件 查找 资料',
+  search_knowledge_base:
+    '!!引用原文 !!标注来源 !!查知识库 !!检索 搜索 知识库 文档 上传 文件 查找 资料 原文 引用 出处 来源 手册 规范 制度 条款',
   list_knowledge_base: '列出 概览 清单 有什么 包含 哪些 文档列表 知识库内容',
   search_web:
     '!!联网搜索 !!最新新闻 !!实时信息 联网 搜索 网页 互联网 最新 新闻 实时 在线 查询',
@@ -103,26 +104,45 @@ export const TOOL_RETRIEVAL_TOP_K = 8;
 // ==================== 选择算法 ====================
 
 /**
+ * 动态选择的可选约束。
+ * requiredTools 由上游路由/意图决策传入（例如命中知识检索意图时的
+ * search_knowledge_base），不在这里全局写死——避免"问天气/画图"也被迫携带
+ * 知识库工具；同时保证已判定需要检索的任务不会因关键词稀疏被 Top-K 裁掉。
+ */
+export interface ToolSelectionOptions {
+  /** 上游已判定本次任务所需、不能被 Top-K 裁剪的工具名 */
+  requiredTools?: string[];
+}
+
+/**
  * 基于用户 query 动态选择最相关的工具
  * 使用关键词匹配评分，工具数 <= TOOL_RETRIEVAL_THRESHOLD 时直接返回全量
  *
  * @param query 用户输入的查询文本
  * @param allNames 参与评分的工具名列表（由调用方传入，通常来自注册表）
+ * @param options 上游策略传入的必选工具约束
  * @returns 选出的工具名称列表
  */
 export function selectToolsByQuery(
   query: string,
   allNames: string[],
+  options?: ToolSelectionOptions,
 ): string[] {
   // 工具数未超过阈值，不需要动态选择
   if (allNames.length <= TOOL_RETRIEVAL_THRESHOLD) {
     return allNames;
   }
 
+  const requiredSet = new Set(
+    (options?.requiredTools ?? []).filter((name) => allNames.includes(name)),
+  );
+
   if (!query || query.trim().length === 0) {
-    // 无 query 时返回核心工具
-    const coreTools = allNames.filter((name) =>
-      ['search_knowledge_base', 'calculate'].includes(name),
+    // 无 query 时返回核心工具（以及上游显式要求的工具）
+    const coreTools = allNames.filter(
+      (name) =>
+        requiredSet.has(name) ||
+        ['search_knowledge_base', 'calculate'].includes(name),
     );
     return coreTools.length > 0
       ? coreTools
@@ -196,10 +216,16 @@ export function selectToolsByQuery(
     return allNames;
   }
 
-  // 单一/无强意图：Top-K 之外保底带上强意图工具，防止明确意图被通用词挤出前 8
-  const selectedSet = new Set(
-    scored.slice(0, TOOL_RETRIEVAL_TOP_K).map((s) => s.name),
-  );
+  // 单一/无强意图：Top-K 内先保留上游策略要求的工具（如路由已判定为检索
+  // 任务的 search_knowledge_base），剩余名额再按相关性补全；强意图工具继续保底。
+  const topK = Math.max(TOOL_RETRIEVAL_TOP_K - requiredSet.size, 0);
+  const selectedSet = new Set([
+    ...requiredSet,
+    ...scored
+      .filter((s) => !requiredSet.has(s.name))
+      .slice(0, topK)
+      .map((s) => s.name),
+  ]);
   for (const s of strongIntent) selectedSet.add(s.name);
   const selected = [...selectedSet];
 

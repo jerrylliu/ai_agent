@@ -67,10 +67,13 @@ export async function addToBM25Index(
 
 /**
  * 从 BM25 索引删除文档
- * 删除后异步保存索引到磁盘
+ * 默认删除后异步保存索引到磁盘；批量删除传 skipCommit=true 由调用方统一保存
  */
-export function deleteFromBM25Index(id: string): void {
-  getBM25Engine().delete(id);
+export function deleteFromBM25Index(
+  id: string,
+  skipCommit: boolean = false,
+): void {
+  getBM25Engine().delete(id, skipCommit);
 }
 
 /**

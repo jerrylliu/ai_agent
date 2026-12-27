@@ -5,7 +5,7 @@
  *   - 有 deliveryPlans 收集器（聊天链路）→ 只登记 DeliveryPlan，不真实发送
  *   - 单计划守卫：同轮第二次调用被拒绝并给结构化建议
  *   - 无收集器（工作流兼容路径）→ 保持旧行为立即发送
- *   - 幂等键生成：sessionId/iteration 参与，同轮登记键稳定
+ *   - 幂等键生成：sessionId/turnId/交付目标参与，同轮同目标稳定、跨轮可重新发送
  */
 
 jest.mock('../logger', () => ({
@@ -75,6 +75,10 @@ jest.mock('../redis-client', () => ({
 import type { ToolContext } from './index';
 import type { DeliveryPlan } from '../delivery/delivery-plan';
 import {
+  buildDedupeKey,
+  buildDeliveryTargetKey,
+} from '../delivery/delivery-plan';
+import {
   executeSendNotification,
   validateSendNotificationConfig,
 } from './send-notification';
@@ -87,7 +91,7 @@ const makeContext = (
   overrides: Partial<ToolContext> = {},
 ): ToolContext & { deliveryPlans: DeliveryPlan[] } => ({
   sessionId: 'sess-1',
-  iteration: 3,
+  turnId: 'turn-3',
   source: 'fc-loop',
   deliveryPlans: [],
   ...overrides,
@@ -122,7 +126,16 @@ describe('executeSendNotification 登记模式', () => {
     expect(plan.channel).toBe('feishu');
     expect(plan.title).toBe('春季推送');
     expect(plan.source).toBe('fc-loop');
-    expect(plan.dedupeKey).toBe('delivery:sess-1:3:0');
+    expect(plan.dedupeKey).toBe(
+      buildDedupeKey(
+        'sess-1',
+        'turn-3',
+        buildDeliveryTargetKey({
+          channel: 'feishu',
+          recipients: ['oc_group1'],
+        }),
+      ),
+    );
     // fc:// 无关：http 附件原样进入计划，等 Executor 校验
     expect(plan.attachments?.[0].url).toBe('https://cdn/spring.png');
     // 真实发送通道未被触碰
@@ -130,26 +143,83 @@ describe('executeSendNotification 登记模式', () => {
     expect(sendCardMessage).not.toHaveBeenCalled();
   });
 
-  it('DSML 流式来源 → plan.source 标记为 dsml-stream，幂等键用 streamRound', async () => {
-    const ctx = makeContext({ source: 'dsml-stream', iteration: 1 });
+  it('DSML 流式来源 → plan.source 标记为 dsml-stream，幂等键沿用本轮 turnId', async () => {
+    const ctx = makeContext({ source: 'dsml-stream', turnId: 'turn-dsml' });
     await executeSendNotification(validParams, ctx);
 
     expect(ctx.deliveryPlans[0].source).toBe('dsml-stream');
-    expect(ctx.deliveryPlans[0].dedupeKey).toBe('delivery:sess-1:1:0');
+    expect(ctx.deliveryPlans[0].dedupeKey).toBe(
+      buildDedupeKey(
+        'sess-1',
+        'turn-dsml',
+        buildDeliveryTargetKey({
+          channel: 'email',
+          recipients: ['user@qq.com'],
+        }),
+      ),
+    );
   });
 
-  it('单计划守卫改为多计划上限：前 3 个正常登记（dedupeKey 序号递增），第 4 个被拒', async () => {
+  it('同一会话的新一轮请求（turnId 变化）首个计划幂等键不同，不会被上一轮回执吞掉', async () => {
+    const ctx1 = makeContext({ turnId: 'turn-old' });
+    const ctx2 = makeContext({ turnId: 'turn-new' });
+    await executeSendNotification(validParams, ctx1);
+    await executeSendNotification(validParams, ctx2);
+
+    const targetKey = buildDeliveryTargetKey({
+      channel: 'email',
+      recipients: ['user@qq.com'],
+    });
+    expect(ctx1.deliveryPlans[0].dedupeKey).toBe(
+      buildDedupeKey('sess-1', 'turn-old', targetKey),
+    );
+    expect(ctx2.deliveryPlans[0].dedupeKey).toBe(
+      buildDedupeKey('sess-1', 'turn-new', targetKey),
+    );
+    expect(ctx1.deliveryPlans[0].dedupeKey).not.toBe(
+      ctx2.deliveryPlans[0].dedupeKey,
+    );
+  });
+
+  it('同轮模型改参数重调同一交付目标 → 生成相同 dedupeKey（防自愈式重复外发）', async () => {
+    const ctx = makeContext();
+    await executeSendNotification(
+      { ...validParams, title: '初稿', content: '第一版正文' },
+      ctx,
+    );
+    await executeSendNotification(
+      { ...validParams, title: '改稿', content: '模型重试的第二版正文' },
+      ctx,
+    );
+
+    expect(ctx.deliveryPlans).toHaveLength(2);
+    expect(ctx.deliveryPlans[0].dedupeKey).toBe(
+      ctx.deliveryPlans[1].dedupeKey,
+    );
+  });
+
+  it('多计划上限：不同交付目标前 3 个正常登记（键不同），第 4 个被拒', async () => {
     const ctx = makeContext();
     for (let i = 0; i < 3; i++) {
       const r = await executeSendNotification(
-        { ...validParams, title: `第${i + 1}封` },
+        {
+          ...validParams,
+          title: `第${i + 1}封`,
+          recipients: [`user${i + 1}@qq.com`],
+        },
         ctx,
       );
       expect(r.success).toBe(true);
-      expect(ctx.deliveryPlans[i].dedupeKey).toBe(`delivery:sess-1:3:${i}`);
     }
+    expect(ctx.deliveryPlans).toHaveLength(3);
+    expect(
+      new Set(ctx.deliveryPlans.map((p) => p.dedupeKey)).size,
+    ).toBe(3);
     // 第 4 次调用：达上限被拒
-    const fourth = await executeSendNotification(validParams, ctx);
+    const fourth = await executeSendNotification(
+      { ...validParams, recipients: ['user4@qq.com'] },
+      ctx,
+    );
     expect(fourth.success).toBe(false);
     expect(fourth.errors?.[0]).toContain('已达上限');
     expect(ctx.deliveryPlans).toHaveLength(3);

@@ -662,19 +662,33 @@ describe('vector-crud', () => {
     mockStore = {
       similaritySearchWithScore: jest.fn(),
       addDocuments: jest.fn(),
+      addVectors: jest.fn(),
       delete: jest.fn(),
-      collection: {},
+      collection: {
+        get: jest
+          .fn()
+          .mockResolvedValue({ ids: [], documents: [], metadatas: [] }),
+        delete: jest.fn(),
+      },
     };
 
     const stateMod = require('./store-state');
     stateMod.initializeVectorStore = jest.fn().mockResolvedValue(mockStore);
     stateMod.getBM25Index = jest.fn().mockReturnValue(null);
     stateMod.getBM25DocumentStore = jest.fn().mockReturnValue(new Map());
+    stateMod.getEmbeddings = jest.fn().mockReturnValue({
+      embedQuery: jest.fn().mockResolvedValue([0.1, 0.2]),
+      embedDocuments: jest
+        .fn()
+        .mockImplementation(async (texts: string[]) =>
+          texts.map(() => [0.1, 0.2]),
+        ),
+    });
   });
 
   describe('addDocuments', () => {
-    it('应切分文档并添加到 ChromaDB', async () => {
-      mockStore.addDocuments.mockResolvedValue(undefined);
+    it('应切分文档并通过两阶段写入（先嵌入后 addVectors）', async () => {
+      mockStore.addVectors.mockResolvedValue(['id']);
 
       // Mock BM25 初始化
       const bm25Mod = require('./bm25-index');
@@ -688,36 +702,41 @@ describe('vector-crud', () => {
       );
 
       expect(count).toBeGreaterThan(0);
-      expect(mockStore.addDocuments).toHaveBeenCalled();
+      expect(mockStore.addVectors).toHaveBeenCalledTimes(1);
+      const [vectors, docs] = mockStore.addVectors.mock.calls[0];
+      expect(vectors).toHaveLength(count);
+      expect(docs).toHaveLength(count);
     });
 
-    it('批量添加失败时应降级为逐条添加', async () => {
-      // 第一次批量调用失败，后续逐条成功
-      mockStore.addDocuments
-        .mockRejectedValueOnce(new Error('批量添加失败'))
-        .mockResolvedValue(undefined);
-
-      const bm25Mod = require('./bm25-index');
-      bm25Mod.initializeBM25Index = jest.fn().mockResolvedValue(undefined);
-      bm25Mod.addToBM25Index = jest.fn().mockResolvedValue(undefined);
-      bm25Mod.saveBM25Index = jest.fn().mockResolvedValue(undefined);
-
-      const count = await addDocuments(['短文本'], [{ source: 'test.txt' }]);
-
-      expect(count).toBeGreaterThan(0);
-      // 批量失败后应逐条调用 addDocuments
-      expect(mockStore.addDocuments.mock.calls.length).toBeGreaterThan(1);
-    });
-
-    it('所有文本块添加失败应抛出错误', async () => {
-      mockStore.addDocuments.mockRejectedValue(new Error('ChromaDB 不可用'));
+    it('嵌入失败时应中止入库，不写向量库', async () => {
+      const stateMod = require('./store-state');
+      stateMod.getEmbeddings = jest.fn().mockReturnValue({
+        embedQuery: jest.fn(),
+        embedDocuments: jest
+          .fn()
+          .mockRejectedValue(new Error('Request timed out.')),
+      });
 
       const bm25Mod = require('./bm25-index');
       bm25Mod.initializeBM25Index = jest.fn().mockResolvedValue(undefined);
 
       await expect(
+        addDocuments(['短文本'], [{ source: 'test.txt' }]),
+      ).rejects.toThrow(/嵌入服务超时或不可用/);
+      expect(mockStore.addVectors).not.toHaveBeenCalled();
+    });
+
+    it('向量库写入失败应抛出错误且不写 BM25', async () => {
+      mockStore.addVectors.mockRejectedValue(new Error('ChromaDB 不可用'));
+
+      const bm25Mod = require('./bm25-index');
+      bm25Mod.initializeBM25Index = jest.fn().mockResolvedValue(undefined);
+      bm25Mod.addToBM25Index = jest.fn().mockResolvedValue(undefined);
+
+      await expect(
         addDocuments(['测试文本'], [{ source: 'test.txt' }]),
-      ).rejects.toThrow('个文本块写入失败');
+      ).rejects.toThrow(/向量库写入失败：\d+ 个文本块未入库/);
+      expect(bm25Mod.addToBM25Index).not.toHaveBeenCalled();
     });
   });
 

@@ -38,6 +38,7 @@ import { sendContentReset, sendContent, sendReviewResult } from './sse-writer.js
 import { StreamingDsmlSuppressor } from './dsml-tool-call.js';
 import { stripMarkdownImages } from './feishu/feishu-markdown-image.js';
 import { filterThinkTags } from './stream-text-utils.js';
+import { splitCitationMapBlock } from './citation-map.js';
 
 /**
  * ============================================================================
@@ -103,8 +104,32 @@ export async function runOutputReviewPipeline(params: {
     return { finalText: answer };
   }
 
-  // 第一次审核：审核对象是抑制后的最终文本
-  const review = await reviewFinalAnswer({ question, answer, contexts });
+  // citation-map 协议块是给引用解析器的结构化元数据，不是用户可见正文：
+  // - 审核只针对可见正文，避免审核模型把合法协议块误判为"协议文本泄漏"；
+  // - 若确实因其它硬伤触发重写，重写正文已不含工具/历史协议块，需要把原协议块
+  //   保留下来交回引用解析器（否则所有引用退化为句级对齐兜底，角标大面积不可定位）。
+  const citationSplit = splitCitationMapBlock(answer);
+  const preservedCitationBlock = citationSplit.block;
+  const attachCitationBlock = (text: string): string => {
+    if (!preservedCitationBlock) return text;
+    const rewrittenSplit = splitCitationMapBlock(text);
+    // 重写模型自行产出了完整协议块：以其为准（与重写后的正文/角标顺序匹配）
+    if (rewrittenSplit.block) return text;
+    const visible = rewrittenSplit.truncated
+      ? rewrittenSplit.cleanText
+      : text;
+    const trimmed = visible.replace(/\s+$/, '');
+    return trimmed
+      ? `${trimmed}\n\n${preservedCitationBlock}`
+      : preservedCitationBlock;
+  };
+
+  // 第一次审核：审核对象是抑制后的最终文本（剥离 citation-map 协议块后的可见正文）
+  const review = await reviewFinalAnswer({
+    question,
+    answer: citationSplit.cleanText,
+    contexts,
+  });
   if (review.pass) {
     // 通过（含 fail-open reviewed=false）→ 通知前端草稿转正
     sendReviewResult(res, { status: 'passed' });
@@ -290,7 +315,9 @@ export async function runOutputReviewPipeline(params: {
     // 断开前已有部分重写文本流出（资产块必已随首段文本重发）→ 保存"资产+部分修正"；
     // 一个字都没流出（content_reset 后前端为空）→ 保存原答案供历史回看完整内容
     if (rewriteCancelled) {
-      return { finalText: revised.trim() ? composedRevised() : answer };
+      return {
+        finalText: revised.trim() ? attachCitationBlock(composedRevised()) : answer,
+      };
     }
 
     // 重写输出为空（模型抽风）：绝不给用户空白页，恢复原答案全文
@@ -336,7 +363,7 @@ export async function runOutputReviewPipeline(params: {
       return { finalText: answer };
     }
     sendReviewResult(res, { status: 'revised', reviewPassed: second.pass });
-    return { finalText: composed };
+    return { finalText: attachCitationBlock(composed) };
   } catch (e) {
     // 重写流异常（含客户端断开触发的 abort）：恢复原答案全文，保证用户始终有完整内容
     logger.error('输出自检：重写流程异常，恢复原答案', {
@@ -361,6 +388,8 @@ export async function runOutputReviewPipeline(params: {
     }
     // 部分修正文本优于带硬伤的原答案（重写本就是为了修硬伤），二者取其一时优先修正稿
     // （composedRevised：部分修正文本流出时资产块必已重发，最终文本需含资产块）
-    return { finalText: revised.trim() ? composedRevised() : answer };
+    return {
+      finalText: revised.trim() ? attachCitationBlock(composedRevised()) : answer,
+    };
   }
 }

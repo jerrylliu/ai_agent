@@ -11,12 +11,14 @@ import {
 import {
   sendAgentNode,
   sendContent,
+  sendDocumentFailed,
   sendFileCard,
   sendOrchestrationPlan,
   sendTaskPlan,
   startHeartbeat,
   stopHeartbeat,
 } from '../sse-writer.js';
+import type { FileCardPayload } from '../sse-writer.js';
 import {
   buildModelConfig,
   createRateLimitedLLM,
@@ -25,8 +27,18 @@ import {
 import { executeSearchWeb } from '../tools/search-web.js';
 import { executeSearchKnowledgeBase } from '../tools/search-knowledge-base.js';
 import { executeGenerateDocument } from '../tools/generate-document.js';
+import {
+  buildDocumentBody,
+  detectRequestedDocumentFormat,
+  extractDocumentTitle,
+} from '../doc-body.js';
+import { saveSessionAssets } from '../session-assets.js';
 import { saveOrchestrationSnapshot } from '../orchestrator/plan-store.js';
-import type { AgentNodeEvent, OrchestrationPlanEvent } from '../sse-writer.js';
+import type {
+  AgentNodeEvent,
+  DocumentFailurePayload,
+  OrchestrationPlanEvent,
+} from '../sse-writer.js';
 import type { UsageData } from '../usage-data.js';
 import { topoOrder, validateTaskPlan } from './schema.js';
 import type { TaskNode, TaskNodeResult, TaskPlan } from './schema.js';
@@ -77,6 +89,10 @@ interface NodeContext {
   kbDocumentIds: Set<string>;
   /** nodeId → 展示名，用于在提示词里描述失败的步骤 */
   titles: Map<string, string>;
+  /** 文档生成失败回执：随用量一起落库，刷新会话后仍可回看 */
+  documentFailures: DocumentFailurePayload[];
+  /** 本轮生成的文件卡片：随用量落库并归属到本条 assistant 消息 */
+  fileCards: FileCardPayload[];
 }
 
 type NodeHandler = (
@@ -304,29 +320,64 @@ async function runDocumentNode(
     .map((dep) => ctx.results.get(dep)?.text)
     .filter((text): text is string => Boolean(text && text.trim()))
     .join('\n\n');
-  if (!content) {
-    return { ok: false, detail: '上游没有可写入文档的正文' };
+  // 格式：优先用编译器按用户原话识别的结果，缺失时再按原话兜底识别，绝不写死 docx
+  const format = node.format ?? detectRequestedDocumentFormat(ctx.question);
+  // 正文清洗：与 FC 交付路径同口径（剥离对话寒暄/系统资产块/正文标记行）
+  const body = content ? buildDocumentBody(content, new Set()) : '';
+  // 标题：优先取正文的一/二级标题（与 FC 交付路径同口径），避免把
+  // "生成一个…pdf文档" 这类指令原话当成文件名
+  const title = extractDocumentTitle(body || content || '', ctx.question);
+  const failDocument = (reason: string): TaskNodeResult => {
+    const filename = `${title}.${format}`;
+    sendDocumentFailed(ctx.res, { filename, format, reason });
+    ctx.documentFailures.push({ filename, format, reason });
+    return { ok: false, detail: reason };
+  };
+  if (!body) {
+    return failDocument('上游没有可写入文档的正文');
   }
-  const format = node.format ?? 'docx';
-  const title =
-    node.instruction.split('：')[1]?.slice(0, 40) || ctx.question.slice(0, 30);
   const result = await executeGenerateDocument(
-    { title, content, format },
+    { title, content: body, format },
     { userId: ctx.userId, sessionId: ctx.sessionId, res: ctx.res },
   );
   if (!result.success || result.deferred) {
-    return { ok: false, detail: result.message ?? '文档生成失败' };
+    return failDocument(result.message ?? '文档生成失败');
   }
+  const fileCard: FileCardPayload = {
+    key: result.key ?? '',
+    filename: result.filename ?? 'document',
+    format: result.format ?? format,
+    sizeBytes: result.sizeBytes ?? 0,
+    downloadUrl: result.downloadUrl ?? '',
+    previewUrl: result.previewUrl ?? '',
+    expiresAt: result.expiresAt ?? Date.now(),
+    favorited: false,
+  };
+  ctx.fileCards.push(fileCard);
   if (ctx.res && !ctx.res.writableEnded) {
-    sendFileCard(ctx.res, {
-      key: result.key ?? '',
-      filename: result.filename ?? 'document',
-      format: result.format ?? format,
-      sizeBytes: result.sizeBytes ?? 0,
-      downloadUrl: result.downloadUrl ?? '',
-      previewUrl: result.previewUrl ?? '',
-      expiresAt: result.expiresAt ?? Date.now(),
-      favorited: false,
+    sendFileCard(ctx.res, fileCard);
+  }
+  // 与 FC 路径一致：登记到会话资产缓存 + 资产注册表（含 registerArtifacts），
+  // 否则下一轮"把刚才的文档发我邮箱"在上下文里找不到这份文件
+  if (result.key) {
+    void saveSessionAssets(
+      ctx.sessionId,
+      [],
+      [],
+      [],
+      [
+        {
+          key: result.key,
+          filename: result.filename ?? `${title}.${format}`,
+          format: result.format ?? format,
+        },
+      ],
+    ).catch((err: unknown) => {
+      logger.warn('任务图：保存会话文档资产失败（已忽略）', {
+        module: 'TaskGraphEngine',
+        runId: ctx.runId,
+        error: err instanceof Error ? err.message : String(err),
+      });
     });
   }
   const detail = `已生成文件：${result.filename}`;
@@ -475,6 +526,8 @@ export async function runTaskGraph(
       usage: { inputTokens: 0, outputTokens: 0 },
       kbDocumentIds: new Set(),
       titles: new Map(plan.nodes.map((node) => [node.nodeId, node.title])),
+      documentFailures: [],
+      fileCards: [],
     };
     const deadline = startedAt + plan.budget.deadlineMs;
 
@@ -593,6 +646,9 @@ export async function runTaskGraph(
       assistantMessage: finalText,
       retrievedDocumentIds: Array.from(ctx.kbDocumentIds),
       retrievedContexts: [],
+      documentFailures:
+        ctx.documentFailures.length > 0 ? ctx.documentFailures : undefined,
+      fileCards: ctx.fileCards.length > 0 ? ctx.fileCards : undefined,
     });
 
     if (res && !res.writableEnded) res.end();

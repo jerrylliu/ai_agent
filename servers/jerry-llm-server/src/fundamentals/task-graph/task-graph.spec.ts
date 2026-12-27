@@ -123,6 +123,56 @@ describe('task-graph/compiler', () => {
     expect(validateTaskPlan(plan)).toBeNull();
   });
 
+  it('文档格式按用户原话识别：明确要求 PDF 时工具节点 format=pdf', () => {
+    const plan = compileTaskPlan({
+      ...base,
+      question: '生成一个有关近期热点科技新闻的pdf文档',
+      deliverableTools: ['generate_document'],
+    });
+    expect(plan.mode).toBe('multi');
+    const tool = plan.nodes.find((node) => node.kind === 'tool');
+    expect(tool?.capability).toBe('tool.generate_document');
+    expect(tool?.format).toBe('pdf');
+    // 兜底检索词不能把整句指令（含"生成""pdf 文档"）丢给搜索引擎
+    const retrieve = plan.nodes.find((node) => node.kind === 'retrieve');
+    expect(retrieve?.instruction).toContain('近期热点科技新闻');
+    expect(retrieve?.instruction).not.toContain('生成一个');
+    expect(retrieve?.instruction).not.toContain('pdf');
+  });
+
+  it('无连接词的"查…并生成文档"：检索目标不带"并生成"尾巴', () => {
+    const plan = compileTaskPlan({
+      ...base,
+      question: '查一下 RAG 的最新进展并生成文档',
+      deliverableTools: ['generate_document'],
+    });
+    const retrieve = plan.nodes.find((node) => node.kind === 'retrieve');
+    expect(retrieve?.instruction).toContain('RAG 的最新进展');
+    expect(retrieve?.instruction).not.toContain('并生成');
+  });
+
+  it('要求 Excel 时在写正文的分析节点注入 Sheet 结构协议', () => {
+    const plan = compileTaskPlan({
+      ...base,
+      question: '查一下 2026 年科技新闻并生成 excel 表格',
+      deliverableTools: ['generate_document'],
+    });
+    const tool = plan.nodes.find((node) => node.kind === 'tool');
+    expect(tool?.format).toBe('xlsx');
+    const reason = plan.nodes.find((node) => node.kind === 'reason');
+    expect(reason?.instruction).toContain('Sheet:');
+  });
+
+  it('未明确要求格式时文档节点默认 docx', () => {
+    const plan = compileTaskPlan({
+      ...base,
+      question: '查一下 RAG 的最新进展并生成文档',
+      deliverableTools: ['generate_document'],
+    });
+    const tool = plan.nodes.find((node) => node.kind === 'tool');
+    expect(tool?.format).toBe('docx');
+  });
+
   it('没有引号但带顺序连接词的多步请求也能拆出多个检索节点', () => {
     const plan = compileTaskPlan({
       ...base,

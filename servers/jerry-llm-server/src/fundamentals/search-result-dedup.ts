@@ -51,9 +51,14 @@ function simpleHash(s: string): string {
 /**
  * 计算单条检索结果的指纹
  *
- * 指纹 = `${documentId}:${contentHash}`
+ * 指纹 = `${documentId}:${chunk身份}`
  * - documentId 区分不同文档
- * - contentHash（content 前 200 字符的 hash）区分同一文档的不同 chunk
+ * - chunk 身份优先 chunk_id / chunk_hash（入库稳定标识）；缺失时退化为
+ *   子块原文（_childContent）前 200 字符的 hash，再退化到 content 前缀
+ *
+ * 不能直接用 content 前缀：Parent-Child 展开后同父块多个子块的 content 均为
+ * 父块全文，指纹会完全相同 → 后续轮次被误判"高度重叠 100%" → 误发
+ * "请勿重复检索"警告，阻断模型补检索其余条目（2026-12-25 清单对抗 P0 同源缺陷）。
  *
  * @param result 检索结果项
  * @returns 指纹字符串
@@ -61,13 +66,20 @@ function simpleHash(s: string): string {
 function fingerprintResult(result: {
   documentId?: string;
   content?: string;
+  metadata?: unknown;
 }): string {
   const docId = result.documentId || 'unknown';
-  const contentPrefix = (result.content || '').substring(
-    0,
-    FINGERPRINT_CONTENT_PREFIX,
-  );
-  return `${docId}:${simpleHash(contentPrefix)}`;
+  const meta = (result.metadata || {}) as Record<string, unknown>;
+  const stableId = meta.chunk_id ?? meta.chunk_hash;
+  if (typeof stableId === 'string' && stableId) {
+    return `${docId}:${stableId}`;
+  }
+  const childContent =
+    typeof meta._childContent === 'string' && meta._childContent
+      ? meta._childContent
+      : '';
+  const body = childContent || result.content || '';
+  return `${docId}:${simpleHash(body.substring(0, FINGERPRINT_CONTENT_PREFIX))}`;
 }
 
 // ==================== 类型 ====================
@@ -119,7 +131,11 @@ export class SearchResultDedupTracker {
   check(
     sessionId: string,
     query: string,
-    results: Array<{ documentId?: string; content?: string }>,
+    results: Array<{
+      documentId?: string;
+      content?: string;
+      metadata?: unknown;
+    }>,
   ): SearchResultOverlapResult {
     // 空结果无法判断重叠，直接返回不重叠
     if (!results || results.length === 0) {
@@ -208,7 +224,11 @@ export class SearchResultDedupTracker {
   record(
     sessionId: string,
     query: string,
-    results: Array<{ documentId?: string; content?: string }>,
+    results: Array<{
+      documentId?: string;
+      content?: string;
+      metadata?: unknown;
+    }>,
   ): void {
     if (!results || results.length === 0) return;
 

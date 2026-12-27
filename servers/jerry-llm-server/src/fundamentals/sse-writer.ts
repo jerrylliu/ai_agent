@@ -305,10 +305,7 @@ export function sendOrchestrationPlan(
 export const TaskPlanEventSchema = TaskPlanSchema;
 export type TaskPlanEvent = TaskPlan;
 
-export function sendTaskPlan(
-  res: Response | undefined,
-  plan: TaskPlan,
-): void {
+export function sendTaskPlan(res: Response | undefined, plan: TaskPlan): void {
   if (!res || res.writableEnded) return;
   const parsed = TaskPlanEventSchema.safeParse(plan);
   if (!parsed.success) {
@@ -376,6 +373,8 @@ export function sendCitations(
     documentId: string;
     title: string;
     snippet: string;
+    /** 来源 chunk 全文（可选：RAG/FC 新消息携带，历史数据无） */
+    content?: string;
   }>,
 ) {
   if (!res || res.writableEnded) return;
@@ -473,11 +472,15 @@ export function sendDiskActionCard(
   const parsed = DiskActionCardPayloadSchema.safeParse(data);
   const payload = parsed.success
     ? (parsed.data as DiskActionCardPayload)
-    : ({ reason: data.reason || '建议打开磁盘分析窗口' } as DiskActionCardPayload);
+    : ({
+        reason: data.reason || '建议打开磁盘分析窗口',
+      } as DiskActionCardPayload);
   if (!parsed.success) {
     logger.warn('disk_action_card payload 结构异常，已降级发送', {
       module: 'SSEWriter',
-      issues: parsed.error.issues.map((i) => `${i.path.join('.')}: ${i.message}`),
+      issues: parsed.error.issues.map(
+        (i) => `${i.path.join('.')}: ${i.message}`,
+      ),
     });
   }
   res.write(`event: disk_action_card\ndata: ${JSON.stringify(payload)}\n\n`);
@@ -531,22 +534,24 @@ export function sendConfirmationResolved(
 }
 
 /**
+ * 文件卡片载荷（file_card SSE 事件 + 助手消息归属落库共用）
+ */
+export interface FileCardPayload {
+  key: string;
+  filename: string;
+  format: string;
+  sizeBytes: number;
+  downloadUrl: string;
+  previewUrl: string;
+  expiresAt: number;
+  favorited: boolean;
+}
+
+/**
  * 发送 file_card 事件（generate_document 生成的文件卡片）
  * 前端在 AI 消息下方渲染下载/预览卡片，与 chart/mindmap 同级
  */
-export function sendFileCard(
-  res: Response | undefined,
-  data: {
-    key: string;
-    filename: string;
-    format: string;
-    sizeBytes: number;
-    downloadUrl: string;
-    previewUrl: string;
-    expiresAt: number;
-    favorited: boolean;
-  },
-) {
+export function sendFileCard(res: Response | undefined, data: FileCardPayload) {
   if (!res || res.writableEnded) return;
   res.write(`event: file_card\ndata: ${JSON.stringify(data)}\n\n`);
 }

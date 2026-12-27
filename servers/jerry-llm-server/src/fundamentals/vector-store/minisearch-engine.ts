@@ -159,24 +159,29 @@ export class MiniSearchBM25Engine implements BM25Engine {
   /**
    * 从 BM25 索引删除文档（同步语义）
    * 删除后异步保存索引到磁盘（fire-and-forget + 错误日志，与历史行为一致）
+   * @param skipCommit 批量操作时设为 true，由调用方统一 commit，避免逐条落盘
    */
-  delete(id: string): void {
+  delete(id: string, skipCommit: boolean = false): void {
     const bm25Index = getBM25Index();
     if (!bm25Index) return;
 
     try {
-      // MiniSearch.remove 需要传入完整文档对象（与添加时一致）
+      // MiniSearch.remove 需要传入与 add 时一致的完整文档对象（含 content）：
+      // 只传 id 字符串会抛 "document does not have ID field"，
+      // 若被调用方 catch 吞掉就会造成 documentStore 已删但倒排索引残留。
       const doc = getBM25DocumentStore().get(id);
       if (doc) {
         bm25Index.remove({ id, content: doc.content, metadata: doc.metadata });
       }
       getBM25DocumentStore().delete(id);
-      this.commit().catch((err) =>
-        logger.error('保存 BM25 索引失败', {
-          module: 'VectorStore',
-          error: String(err),
-        }),
-      );
+      if (!skipCommit) {
+        this.commit().catch((err) =>
+          logger.error('保存 BM25 索引失败', {
+            module: 'VectorStore',
+            error: String(err),
+          }),
+        );
+      }
     } catch (error) {
       logger.warn('删除 BM25 文档失败（可能不存在）', {
         module: 'VectorStore',
@@ -224,13 +229,46 @@ export class MiniSearchBM25Engine implements BM25Engine {
       const data = JSON.parse(fileContent);
       if (data?.index && data.index.serializationVersion) {
         // 使用 MiniSearch 官方 loadJSON 反序列化
-        setBM25Index(
-          MiniSearch.loadJSON(JSON.stringify(data.index), MINISEARCH_OPTIONS),
+        const loadedIndex = MiniSearch.loadJSON(
+          JSON.stringify(data.index),
+          MINISEARCH_OPTIONS,
         );
-        setBM25DocumentStore(new Map(Object.entries(data.documentStore || {})));
+        const documentStore = new Map<string, { content: string; metadata: any }>(
+          Object.entries(data.documentStore || {}) as Array<
+            [string, { content: string; metadata: any }]
+          >,
+        );
+        setBM25Index(loadedIndex);
+        setBM25DocumentStore(documentStore);
+
+        // 一致性修复（历史脏数据）：旧删除路径曾以 id 字符串调用
+        // MiniSearch.remove(id) 抛错被 catch 吞掉 → documentStore 已删但倒排索引
+        // 残留，检索时会命中已删除条目（metadata 为空、内容为旧切分原文）。
+        // 以 documentStore 为唯一真相源，加载时裁剪倒排索引中的残留条目。
+        const serializedDocumentIds = data.index.documentIds as
+          | Record<string, string>
+          | undefined;
+        const staleIds = Object.values(serializedDocumentIds || {}).filter(
+          (docId) => !documentStore.has(String(docId)),
+        );
+        if (staleIds.length > 0) {
+          for (const docId of staleIds) {
+            try {
+              loadedIndex.discard(String(docId));
+            } catch {
+              // 已不在索引，忽略
+            }
+          }
+          logger.warn('BM25 索引与文档存储不一致，已裁剪残留条目', {
+            module: 'VectorStore',
+            staleCount: staleIds.length,
+            documentCount: loadedIndex.documentCount,
+          });
+          await this.commit();
+        }
         logger.info('已加载 BM25 索引', {
           module: 'VectorStore',
-          documentCount: getBM25Index().documentCount,
+          documentCount: loadedIndex.documentCount,
         });
       } else {
         logger.warn('BM25 索引数据格式不正确，将创建新索引', {

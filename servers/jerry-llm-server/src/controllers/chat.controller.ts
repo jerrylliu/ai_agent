@@ -74,6 +74,7 @@ import {
   uploadImage,
 } from '../fundamentals/feishu-notify.service.js';
 import { splitMarkdownImages } from '../fundamentals/feishu/feishu-markdown-image.js';
+import { normalizeFileCardKeys } from '../fundamentals/file-card-refs.js';
 
 // ==================== 深度研究计划确认 DTO（方案第⑤项，zod 同源推导） ====================
 
@@ -363,6 +364,7 @@ export class ChatController {
           diskActions?: unknown[],
           workflowCards?: unknown[],
           documentFailures?: unknown[],
+          fileCards?: unknown[],
         ) => {
           if (!body.sessionId) return;
           const sessionId = body.sessionId;
@@ -388,6 +390,8 @@ export class ChatController {
               diskActions,
               // 幂等键：本次请求的 clientMessageId，重试/多副本下复用同一值
               clientMessageId,
+              // 文件卡片归属：本轮生成的文档 key 列表，历史加载据此精确贴回本条消息
+              fileCards,
             )
             .then((saved) => {
               logger.info('服务端已自动落库助手回复', {
@@ -410,6 +414,8 @@ export class ChatController {
             'assistant',
             reply,
             uid,
+            // 只把本轮生成的文档同步到飞书，不能用时间窗口捞到上一轮文档
+            fileCards,
           ).catch((error) => {
             logger.warn('自动落库后飞书同步失败', {
               module: 'ChatController',
@@ -612,6 +618,11 @@ export class ChatController {
     role: string,
     content: string,
     userId: string,
+    /**
+     * 本轮 assistant 生成的文件卡片（服务端落库链路必传，含显式空数组）。
+     * 传入时只同步这些 key 对应的文档；仅在旧链路未传时回退到最近 10 分钟查询。
+     */
+    fileCards?: unknown[],
   ): Promise<void> {
     if (!content.trim() || (role !== 'user' && role !== 'assistant')) return;
 
@@ -725,24 +736,41 @@ export class ChatController {
       }
     }
 
-    // 同步图表/思维导图/文档为飞书原生消息（文档从 generated_document 表按会话查询）
+    // 同步图表/思维导图/文档为飞书原生消息。
+    // 文档归属：
+    // - 新链路（fileCards 已传入）：只同步本轮 assistant 产出的文档，避免后续轮次
+    //   在 10 分钟窗口内把上一轮文档再次同步到飞书；
+    // - 旧链路（fileCards 未传，兼容旧客户端 /Chat/history）：才回退到最近 10 分钟查询。
     let documents: AssetDocument[] = [];
     try {
-      const since = Date.now() - 10 * 60 * 1000; // 只取最近 10 分钟内本会话生成的文档
-      const docEntities =
-        await this.generatedDocumentService.listRecentBySession(
-          sessionId,
-          since,
+      if (fileCards !== undefined) {
+        const documentKeys = normalizeFileCardKeys(fileCards);
+        const loaded = await Promise.all(
+          documentKeys.map(async (key) => {
+            const read = await this.generatedDocumentService.read(key, null);
+            return read
+              ? { key, filename: read.entity.filename, buffer: read.buffer }
+              : null;
+          }),
         );
-      const loaded = await Promise.all(
-        docEntities.map(async (d) => {
-          const read = await this.generatedDocumentService.read(d.key, null);
-          return read
-            ? { key: d.key, filename: d.filename, buffer: read.buffer }
-            : null;
-        }),
-      );
-      documents = loaded.filter((d): d is AssetDocument => d !== null);
+        documents = loaded.filter((d): d is AssetDocument => d !== null);
+      } else {
+        const since = Date.now() - 10 * 60 * 1000; // 只取最近 10 分钟内本会话生成的文档
+        const docEntities =
+          await this.generatedDocumentService.listRecentBySession(
+            sessionId,
+            since,
+          );
+        const loaded = await Promise.all(
+          docEntities.map(async (d) => {
+            const read = await this.generatedDocumentService.read(d.key, null);
+            return read
+              ? { key: d.key, filename: d.filename, buffer: read.buffer }
+              : null;
+          }),
+        );
+        documents = loaded.filter((d): d is AssetDocument => d !== null);
+      }
     } catch (e: any) {
       logger.warn('Web 文档同步飞书：查询会话文档失败，跳过文档同步', {
         module: 'ChatController',

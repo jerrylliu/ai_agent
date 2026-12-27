@@ -119,7 +119,17 @@ export type { MarkdownSection, SectionBudgetOptions } from './doc-tree.js';
 export {
   searchKnowledgeBase,
   hybridSearchKnowledgeBase,
+  fetchEntriesByNo,
+  fetchGroupNeighbors,
 } from './vector-search.js';
+
+export type {
+  EntryLookupResult,
+  GroupNeighbor,
+} from './vector-search.js';
+
+// 检索结果 chunk 身份键（跨融合/去重/编号复用统一口径）
+export { chunkIdentityKey, type ChunkIdentityInput } from './chunk-identity.js';
 
 // ==================== 检索增强 ====================
 export { rewriteQuery, type RewrittenQuery } from './query-rewriter.js';

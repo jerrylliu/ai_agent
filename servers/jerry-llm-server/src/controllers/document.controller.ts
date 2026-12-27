@@ -707,6 +707,30 @@ export class DocumentController {
   }
 
   /**
+   * POST /documents/scan/approve-all
+   * 批量复核通过（全部确认）：串行放行复核队列中全部待复核版本
+   *
+   * 单条失败不中断其余条目，返回成功与失败明细（失败项保留在复核队列）。
+   * 必须声明在 scan/:versionId/... 参数路由之前，避免被参数路由吞掉。
+   */
+  @Post('scan/approve-all')
+  @Throttle(WRITE_THROTTLE)
+  async approveAllScanReviews(@Body('operator') operator?: string) {
+    try {
+      const result = await this.documentScanService.approveAllPending(
+        operator || 'anonymous',
+      );
+      return { success: true, ...result };
+    } catch (error: any) {
+      logger.error('批量复核通过失败', {
+        module: 'DocumentController',
+        error: error.message,
+      });
+      throw new HttpException(error.message, error.status || 500);
+    }
+  }
+
+  /**
    * POST /documents/scan/:versionId/approve
    * 复核通过：校验内容未被篡改后发布该版本到知识库
    */
@@ -766,8 +790,8 @@ export class DocumentController {
    *
    * 用户在编辑器中编辑文档后，手动触发将编辑后的内容入向量库。
    * - 扫描通过：向量化入库（DRAFT → 激活；ACTIVE → 删旧向量重新入库）
-   * - 待人工复核：不入库，返回 scanGate.verdict = needs_review
-   * - 命中拦截：不入库，返回 scanGate.verdict = blocked
+   * - 待人工复核 / 命中拦截级：不入库，进入安全复核队列，返回 scanGate.verdict = needs_review
+   *   （拦截级不再自动拒绝，由人工在复核队列确认通过或拒绝）
    * - 扫描门禁关闭（DOC_SCAN_ENABLED=false）：scanGate = null，行为与旧版一致
    */
   @Post(':id/versions/:versionId/publish')

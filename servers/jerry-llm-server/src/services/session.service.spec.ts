@@ -490,6 +490,74 @@ describe('SessionService', () => {
       );
     });
 
+    it('助手消息携带 fileCards 时应只持久化 key 引用（空数组也显式落库）', async () => {
+      const service = createService();
+      chatRepo.findOne.mockResolvedValue(null);
+      chatRepo.create.mockReturnValue({ id: 10 });
+      chatRepo.save.mockResolvedValue({ id: 10 });
+      sessionRepo.findOne.mockResolvedValue({
+        sessionId: 's1',
+        userId: 'u1',
+      });
+
+      await service.saveChatHistory(
+        's1',
+        'assistant',
+        '已生成文档',
+        'u1',
+        undefined,
+        'web',
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        [
+          {
+            key: 'doc-key-1',
+            filename: '新闻.pdf',
+            downloadUrl: 'https://example.com/signed',
+          },
+        ],
+      );
+      expect(chatRepo.create).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          fileCards: JSON.stringify([{ key: 'doc-key-1' }]),
+        }),
+      );
+
+      await service.saveChatHistory(
+        's1',
+        'assistant',
+        '无文档回复',
+        'u1',
+        undefined,
+        'web',
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        [],
+      );
+      expect(chatRepo.create).toHaveBeenLastCalledWith(
+        expect.objectContaining({ fileCards: '[]' }),
+      );
+
+      // 未传 fileCards（旧链路 / 飞书兼容）保持 NULL，不能伪造显式空归属
+      await service.saveChatHistory(
+        's1',
+        'assistant',
+        '旧链路回复',
+        'u1',
+        undefined,
+        'feishu',
+      );
+      expect(chatRepo.create).toHaveBeenLastCalledWith(
+        expect.objectContaining({ fileCards: null }),
+      );
+    });
+
     it('重复保存且无可富化字段（已有记录字段齐全）时应直接返回不触发 save', async () => {
       const service = createService();
       const existing = {
@@ -865,6 +933,137 @@ describe('SessionService', () => {
       expect(result[2].citations).toEqual([
         { ref: 1, documentId: 'd', title: 't', snippet: 's' },
       ]);
+    });
+
+    it('新链路：文档应按 fileCards 显式归属，下一轮 assistant 在 60 秒内完成也不得串位', async () => {
+      const service = createService();
+      const repo = getMockRepo('chatHistory');
+      const docRepo = getMockRepo('generatedDocument');
+      const docTime = new Date('2026-12-26T13:36:39.000Z');
+      repo.find.mockResolvedValue([
+        {
+          id: 1,
+          role: 'user',
+          content: '生成新闻 pdf',
+          fileCards: null,
+          createdAt: new Date('2026-12-26T13:36:00.000Z'),
+        },
+        {
+          id: 2,
+          role: 'assistant',
+          content: '已生成新闻文档',
+          fileCards: JSON.stringify([{ key: 'news-pdf' }]),
+          createdAt: new Date('2026-12-26T13:36:42.000Z'),
+        },
+        {
+          id: 3,
+          role: 'user',
+          content: '改一下文档 114 的 1.1 节标题',
+          fileCards: null,
+          createdAt: new Date('2026-12-26T13:37:20.000Z'),
+        },
+        {
+          id: 4,
+          role: 'assistant',
+          content: '已修改完成',
+          // 新链路显式声明本轮无文档，不能被上一轮文档吸附
+          fileCards: '[]',
+          createdAt: new Date('2026-12-26T13:37:31.000Z'),
+        },
+      ]);
+      docRepo.find.mockResolvedValue([
+        {
+          key: 'news-pdf',
+          filename: '近期新闻汇总.pdf',
+          format: 'pdf',
+          sizeBytes: 457987,
+          userId: 'u1',
+          expiresAt: new Date('2027-01-02T13:36:39.000Z'),
+          favorited: false,
+          createdAt: docTime,
+        },
+      ]);
+
+      const result = await service.getSessionHistory('s1');
+
+      expect(result[1].attachments).toHaveLength(1);
+      expect(result[1].attachments[0]).toMatchObject({
+        key: 'news-pdf',
+        filename: '近期新闻汇总.pdf',
+      });
+      expect(result[3].attachments).toEqual([]);
+    });
+
+    it('存量兼容：fileCards 为 NULL 时应贴回文档后最早的 assistant，不得吸走下一轮', async () => {
+      const service = createService();
+      const repo = getMockRepo('chatHistory');
+      const docRepo = getMockRepo('generatedDocument');
+      const docTime = new Date('2026-12-26T13:36:39.000Z');
+      repo.find.mockResolvedValue([
+        {
+          id: 2,
+          role: 'assistant',
+          content: '已生成新闻文档',
+          fileCards: null,
+          createdAt: new Date('2026-12-26T13:36:42.000Z'),
+        },
+        {
+          id: 4,
+          role: 'assistant',
+          content: '已修改完成',
+          fileCards: null,
+          // 距文档落盘仅 52 秒：旧实现的 60 秒窗口会把它误判为文档归属消息
+          createdAt: new Date('2026-12-26T13:37:31.000Z'),
+        },
+      ]);
+      docRepo.find.mockResolvedValue([
+        {
+          key: 'news-pdf',
+          filename: '近期新闻汇总.pdf',
+          format: 'pdf',
+          sizeBytes: 457987,
+          userId: 'u1',
+          expiresAt: new Date('2027-01-02T13:36:39.000Z'),
+          favorited: false,
+          createdAt: docTime,
+        },
+      ]);
+
+      const result = await service.getSessionHistory('s1');
+
+      expect(result[0].attachments.map((a) => a.key)).toEqual(['news-pdf']);
+      expect(result[1].attachments).toEqual([]);
+    });
+
+    it('存量文档不应贴到已显式声明无文档的新 assistant 消息上', async () => {
+      const service = createService();
+      const repo = getMockRepo('chatHistory');
+      const docRepo = getMockRepo('generatedDocument');
+      repo.find.mockResolvedValue([
+        {
+          id: 4,
+          role: 'assistant',
+          content: '新链路无文档回复',
+          fileCards: '[]',
+          createdAt: new Date('2026-12-26T13:36:42.000Z'),
+        },
+      ]);
+      docRepo.find.mockResolvedValue([
+        {
+          key: 'orphan-doc',
+          filename: '孤儿文档.pdf',
+          format: 'pdf',
+          sizeBytes: 1024,
+          userId: 'u1',
+          expiresAt: new Date('2027-01-02T13:36:39.000Z'),
+          favorited: false,
+          createdAt: new Date('2026-12-26T13:36:39.000Z'),
+        },
+      ]);
+
+      const result = await service.getSessionHistory('s1');
+
+      expect(result[0].attachments).toEqual([]);
     });
 
     it('传入 userId 且会话归属匹配时正常返回', async () => {

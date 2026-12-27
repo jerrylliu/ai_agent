@@ -24,6 +24,7 @@
 
 import * as cheerio from 'cheerio';
 import type { ImageAsset } from './image-extractor';
+import { assignNodeIds } from './block-nodes';
 
 /** cheerio AST 节点最小结构（domhandler 结构化替身，见文件头类型说明） */
 interface AstNode {
@@ -37,7 +38,7 @@ interface AstNode {
 type CheerioInput = Parameters<cheerio.CheerioAPI>[0];
 
 /** Tiptap JSONContent（宽松索引，与 markdown-to-tiptap 同约定） */
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
+
 type TiptapNode = Record<string, any>;
 
 /** 注入式落盘：buffer → 可访问 URL（复用 image-placeholder 的 saver 形状） */
@@ -138,7 +139,13 @@ function buildImageNode(
   const ext = inferExtension(asset.originalPath);
   const url = ctx.saveAsset(asset.buffer, ext, idx + 1);
   const alt = (asset.caption ?? '').replace(/[[\]]/g, '').trim();
-  return { type: 'image', attrs: { src: url, alt, title: null } };
+  // imageIndex = data-asset-index（0 基，与 images 数组下标/ImageAsset.sourceIndex
+  // /图片描述块 image_source_index 元数据同源，plan 4.5）：编辑器图片节点据此
+  // 被引用定位按属性精确查找
+  return {
+    type: 'image',
+    attrs: { src: url, alt, title: null, imageIndex: idx },
+  };
 }
 
 function inferExtension(originalPath: string | undefined): string {
@@ -414,5 +421,8 @@ export function htmlToTiptapJson(
   }
 
   if (out.length === 0) return null;
-  return { type: 'doc', content: out };
+  // plan 5.3：块级 nodeId 注入（三类导入路径统一走 assignNodeIds）
+  const doc = { type: 'doc', content: out };
+  assignNodeIds(doc);
+  return doc;
 }

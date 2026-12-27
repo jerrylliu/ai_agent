@@ -12,6 +12,7 @@ import {
   __resetSessionJobRepositoryForTest,
   appendSideEffectReceiptForSession,
   buildIdempotencyKey,
+  createTurnJob,
   initSessionJobRepository,
 } from './session-job-store.js';
 
@@ -101,6 +102,66 @@ describe('buildIdempotencyKey', () => {
     expect(buildIdempotencyKey('s1', 'a', 0)).not.toBe(
       buildIdempotencyKey('s1', 'a', 1),
     );
+  });
+});
+
+describe('createTurnJob 短窗口幂等', () => {
+  beforeEach(() => {
+    __resetSessionJobRepositoryForTest();
+  });
+
+  it('活跃作业在窗口内被重复提交复用的是同一个 job（双击防重）', async () => {
+    const repo = new FakeJobRepo();
+    repo.jobs.push(
+      makeJob({
+        id: 'job-active',
+        sessionId: 's1',
+        userId: 'u1',
+        status: 'running',
+        idempotencyKey: 'same-key',
+      }),
+    );
+    initSessionJobRepository(repo as unknown as Repository<SessionTurnJob>);
+
+    const job = await createTurnJob({
+      userId: 'u1',
+      sessionId: 's1',
+      kind: 'new_task',
+      status: 'running',
+      snapshot: { text: 'hello', images: [], documentBlockCount: 0 },
+      idempotencyKey: 'same-key',
+      ttlHours: 1,
+    });
+
+    expect(job?.id).toBe('job-active');
+    expect(repo.jobs).toHaveLength(1);
+  });
+
+  it('已完成作业不复用：再次发送同一句话应开启新回合（避免旧回执污染新发送）', async () => {
+    const repo = new FakeJobRepo();
+    repo.jobs.push(
+      makeJob({
+        id: 'job-done',
+        sessionId: 's1',
+        userId: 'u1',
+        status: 'completed',
+        idempotencyKey: 'same-key',
+      }),
+    );
+    initSessionJobRepository(repo as unknown as Repository<SessionTurnJob>);
+
+    const job = await createTurnJob({
+      userId: 'u1',
+      sessionId: 's1',
+      kind: 'new_task',
+      status: 'running',
+      snapshot: { text: 'hello', images: [], documentBlockCount: 0 },
+      idempotencyKey: 'same-key',
+      ttlHours: 1,
+    });
+
+    expect(job?.id).not.toBe('job-done');
+    expect(repo.jobs).toHaveLength(2);
   });
 });
 

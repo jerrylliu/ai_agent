@@ -58,6 +58,13 @@ export interface ParsedDocument {
   images: ImageAsset[];
 
   /**
+   * PDF 解析质量报告（可选，仅 PDF 路径填充）：
+   * 门禁拒绝（verdict='reject'）时 parseDocument 直接抛 PdfQualityGateError，
+   * 能走到返回值说明至少是 low 及以上；上游据此做"低质量标记"与日志。
+   */
+  pdfQuality?: import('../pdf-quality-gate.js').PdfQualityReport;
+
+  /**
    * 来源格式标识（可选）。目前仅 Excel 解析器填充 'xlsx'：
    * 前端编辑器据此把 sheet 结构化文本二次转换为网格表格；
    * 其他解析器不填（undefined），前端按普通文档渲染，零回归。

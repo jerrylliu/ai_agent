@@ -18,6 +18,7 @@ import { createRateLimitedLLM, buildModelConfig } from '../model-provider.js';
 import { HumanMessage } from '@langchain/core/messages';
 import { hybridSearchKnowledgeBase } from './vector-search.js';
 import { mergeRankedListsByRRF } from './multi-way-rrf.js';
+import { chunkIdentityKey } from './chunk-identity.js';
 import type { RewrittenQuery } from './query-rewriter.js';
 import { z } from 'zod';
 import { parseLlmJson } from '../llm-json-parser.js';
@@ -266,7 +267,7 @@ export async function multiHopSearch(
   // 最终合并：各跳列表统一 RRF（第 1 跳主路加权 1.5 保主查询信号，后续跳 1.0）
   const finalMerged = mergeRankedListsByRRF(hopLists, 1.5);
   const finalResults = finalMerged
-    .map((r) => ({ ...r, hop: hopIndexOf(r.content, hopLists) ?? 1 }))
+    .map((r) => ({ ...r, hop: hopIndexOf(r, hopLists) ?? 1 }))
     .slice(0, topK);
 
   logger.info('多跳检索完成', {
@@ -285,13 +286,17 @@ export async function multiHopSearch(
 
 /**
  * 定位统一 RRF 合并结果在各跳列表中的原始归属（用于 hop 标记，找不到返回 undefined）
+ *
+ * 归属判定用 chunk 身份键而非 content：Parent-Child 展开后同父块的多个子块
+ * content 相同，用 content 比对会把后续跳命中的条目误归到第 1 跳。
  */
 function hopIndexOf(
-  content: string,
+  result: SearchResult,
   hopLists: SearchResult[][],
 ): number | undefined {
+  const key = chunkIdentityKey(result);
   for (let i = 0; i < hopLists.length; i++) {
-    if (hopLists[i].some((r) => r.content === content)) return i + 1;
+    if (hopLists[i].some((r) => chunkIdentityKey(r) === key)) return i + 1;
   }
   return undefined;
 }

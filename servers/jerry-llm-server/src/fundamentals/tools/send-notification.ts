@@ -45,7 +45,11 @@ import {
 } from '../artifacts/artifact-registry.js';
 import { buildToolJsonSchema, safeParseToolParams } from './_helpers';
 import type { ToolContext } from './index';
-import { type DeliveryPlan, buildDedupeKey } from '../delivery/delivery-plan';
+import {
+  type DeliveryPlan,
+  buildDedupeKey,
+  buildDeliveryTargetKey,
+} from '../delivery/delivery-plan';
 import { persistPendingPlan } from '../delivery/delivery-plan-store';
 
 // ==================== 交付计划限制 ====================
@@ -1545,7 +1549,7 @@ export async function executeSendNotification(
     const plans = context.deliveryPlans;
     // 多计划限制：一轮最多 MAX_PLANS_PER_ITERATION 个。上限防滥用（垃圾邮件源），
     // 但允许"给 A 发邮件 + 给 B 发邮件"这类真实多收件方场景（生产评审改进 3）。
-    // 模型自愈式"补发"（同内容重复调用）仍被幂等键拦截——见 buildDedupeKey 注释
+    // 模型自愈式"补发"（同轮同通道同接收人改参数重调）会被基于目标的幂等键拦截——见 buildDedupeKey 注释
     if (plans.length >= MAX_PLANS_PER_ITERATION) {
       logger.warn('send_notification：本轮交付计划数已达上限，拒绝登记', {
         module: 'Tool:SendNotification',
@@ -1582,8 +1586,12 @@ export async function executeSendNotification(
       ),
       dedupeKey: buildDedupeKey(
         context.sessionId || 'unknown-session',
-        context.iteration ?? 0,
-        plans.length,
+        context.turnId || 'unknown-turn',
+        buildDeliveryTargetKey({
+          channel: params.channel,
+          recipients: params.recipients,
+          webhookUrl: params.webhookUrl,
+        }),
       ),
       createdAt: Date.now(),
       source: context.source === 'dsml-stream' ? 'dsml-stream' : 'fc-loop',

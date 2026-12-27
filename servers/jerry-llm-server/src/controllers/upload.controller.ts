@@ -23,6 +23,7 @@ import { getUploadExtractLimits } from '../fundamentals/runtime-config';
 import { getModelCapabilities } from '../fundamentals/model-provider';
 import { logger } from '../fundamentals/logger';
 import { markdownToTiptapJson } from '../fundamentals/markdown-to-tiptap';
+import { sheetTextToTiptapJson } from '../fundamentals/sheet-to-tiptap';
 import {
   substituteImagePlaceholders,
   createUploadsAssetSaver,
@@ -115,7 +116,10 @@ export class UploadController {
     fs.writeFileSync(tempFilePath, file.buffer);
 
     try {
-      const parsed = await parseDocument(tempFilePath, mimeType);
+      // enforce：入库入口受 PDF 质量门禁约束（扫描件转投 MinerU 一次后仍不合格则拒绝）
+      const parsed = await parseDocument(tempFilePath, mimeType, {
+        pdfQualityGate: 'enforce',
+      });
       const text = parsed.text;
 
       // 截断上限从运行时配置读取（设置界面可调，0 = 不人为限制），段数上限按比例放宽
@@ -144,6 +148,14 @@ export class UploadController {
           fileName,
           imagesCount: parsed.images.length,
         });
+      } else if (parsed.sourceFormat === 'xlsx') {
+        // Excel 专用：sheet 结构化文本直转 heading + table 节点（走 markdown
+        // 转换器会把连续行合并成一个段落，sheet/表格结构全部丢失）
+        doc = sheetTextToTiptapJson(
+          maxChars > 0 && text.length > maxChars
+            ? text.slice(0, maxChars)
+            : text,
+        );
       } else {
         const subst = substituteImagePlaceholders(
           text,
@@ -163,7 +175,11 @@ export class UploadController {
           maxChars > 0 && subst.markdown.length > maxChars
             ? subst.markdown.slice(0, maxChars)
             : subst.markdown;
-        doc = markdownToTiptapJson(editorMd);
+        doc = markdownToTiptapJson(editorMd, undefined, {
+          // plan 4.5：占位符 → sourceIndex 配对表（截断只影响尾部，前缀
+          // 配对不受影响；图片节点数 < 表长时后处理按序消耗，越界安全）
+          imageIndexes: subst.imageIndexes,
+        });
       }
 
       // 结构化转换（表格/图片/标题/列表/代码块），与 document.service 共享实现
@@ -171,10 +187,7 @@ export class UploadController {
       // AI 实际读到的是 safeText 全文（受 maxChars 控制）——结构化转换后
       // 节点数 ≠ 段落数，按顶层节点数近似执行同上限
       const docContent =
-        doc && typeof doc === 'object'
-          ? // eslint-disable-next-line @typescript-eslint/no-explicit-any
-            ((doc as any).content as any[])
-          : [];
+        doc && typeof doc === 'object' ? ((doc as any).content as any[]) : [];
       const limitedContent =
         maxParagraphs > 0 ? docContent.slice(0, maxParagraphs) : docContent;
       const contentJson = {
@@ -218,6 +231,9 @@ export class UploadController {
         // 非Excel 文档该字段为 undefined，JSON 序列化时自动省略，旧前端不受影响
         sourceFormat: parsed.sourceFormat,
         sheetNames: parsed.sheetNames,
+        // PDF 质量报告（Phase 2.6）：verdict='low' 时前端可标记"解析质量较低"；
+        // 非 PDF 或门禁关闭时为 undefined
+        pdfQuality: parsed.pdfQuality,
       };
     } catch (err: any) {
       logger.error('文档内容提取失败', {

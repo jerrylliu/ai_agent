@@ -2,6 +2,8 @@ import { Module, OnModuleInit } from '@nestjs/common';
 import { ScheduleModule } from '@nestjs/schedule';
 import { AppController } from './app.controller.js';
 import { AppService } from './app.service.js';
+import { QuantumCommandController } from './quantum/quantum-command.controller.js';
+import { QuantumCommandService } from './quantum/quantum-command.service.js';
 import { ChatController } from './controllers/chat.controller.js';
 import { MemoryController } from './controllers/memory.controller.js';
 import { KnowledgeController } from './controllers/knowledge.controller.js';
@@ -216,6 +218,8 @@ import { initFeishuChatSessionRepository } from './fundamentals/feishu/feishu-ch
     DiskInsightController,
     // 磁盘报告交付任务（扫描摘要上报 → 报告/PDF/发送，状态轮询）
     DiskDeliveryController,
+    // 量子线路 AI 指令（自然语言 → 结构化画布操作 + 解读）
+    QuantumCommandController,
   ],
   providers: [
     AppService,
@@ -254,6 +258,8 @@ import { initFeishuChatSessionRepository } from './fundamentals/feishu/feishu-ch
     KgGraphService,
     SpeechService,
     HealthService,
+    // 量子线路 AI 指令（LLM 结构化输出解析，独立轻量端点不进 Supervisor）
+    QuantumCommandService,
   ],
 })
 export class AppModule implements OnModuleInit {

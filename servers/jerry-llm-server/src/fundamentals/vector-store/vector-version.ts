@@ -31,6 +31,7 @@ import {
   addToBM25Index,
   saveBM25Index,
   clearBM25Index,
+  deleteFromBM25Index,
 } from './bm25-index.js';
 import { addDocuments, getAllDocuments } from './vector-crud.js';
 import { addDocTreeNodes } from './doc-tree.js';
@@ -374,14 +375,14 @@ export async function removeDocumentVersion(versionId: number): Promise<void> {
       if (idsToRemove.length > 0) {
         for (const id of idsToRemove) {
           try {
-            bm25Index.remove(id);
+            // 走引擎删除（同步清理倒排索引 + documentStore，批量不逐条落盘）
+            deleteFromBM25Index(id, true);
           } catch {
             logger.warn('BM25 删除文档失败（可能已不存在）', {
               module: 'VectorStore',
               id,
             });
           }
-          bm25DocumentStore.delete(id);
         }
         saveBM25Index().catch((err) =>
           logger.error('保存 BM25 索引失败', {
@@ -550,6 +551,11 @@ export async function reindexVersion(
     mimeType?: string;
     documentTitle?: string;
   },
+  /**
+   * 编辑器块列表（plan 5.3）：与 publishToVectorStore 同口径传入，重建索引时
+   * 同样写入 node_id 坐标（否则重切后引用定位的稳定坐标丢失，只能走兜底）
+   */
+  blockNodes?: Array<{ nodeId: string; text: string }>,
 ): Promise<number> {
   // 空文本守卫：必须置于 removeDocumentVersion 之前。
   // 否则会先把该版本的旧向量删干净、再因切不出块而写入失败，
@@ -602,6 +608,7 @@ export async function reindexVersion(
   });
   const chunkCount = await addDocuments([textContent], [metadata], {
     chunkingStrategy: 'parent-child',
+    blockNodes,
   });
 
   // ==================== Doc Tree：文档级摘要 + H2/H3 章节摘要节点 ====================
@@ -704,8 +711,8 @@ export async function cleanOrphanVectors(
           const docVersionId = doc.metadata?.versionId;
           if (docVersionId && orphanVersionIds.has(docVersionId)) {
             try {
-              bm25Index.remove(id);
-              bm25DocumentStore.delete(id);
+              // 走引擎删除（同步清理倒排索引 + documentStore，批量不逐条落盘）
+              deleteFromBM25Index(id, true);
               bm25CleanedCount++;
             } catch {
               // 忽略删除失败

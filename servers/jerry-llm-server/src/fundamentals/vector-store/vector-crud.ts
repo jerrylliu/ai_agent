@@ -21,12 +21,14 @@ import {
   getBM25Index,
   getBM25DocumentStore,
   getEmbeddingSemaphore,
+  getEmbeddings,
 } from './store-state.js';
 import {
   initializeBM25Index,
   addToBM25Index,
   saveBM25Index,
   rebuildBM25Index,
+  deleteFromBM25Index,
 } from './bm25-index.js';
 import {
   getSplitterByFileType,
@@ -36,6 +38,8 @@ import {
   DEFAULT_CHUNK_OVERLAP,
   parentChildSplit,
   type ParentChildChunk,
+  type TableEntryKind,
+  matchChildChunkToBlocks,
   DEFAULT_PARENT_CHUNK_SIZE,
   DEFAULT_PARENT_CHUNK_OVERLAP,
   DEFAULT_CHILD_CHUNK_SIZE,
@@ -154,8 +158,8 @@ export async function deduplicateTextChunks(
 
       for (const id of idsToRemove) {
         try {
-          bm25Index.remove(id);
-          bm25DocumentStore.delete(id);
+          // 走引擎删除（同步清理倒排索引 + documentStore，批量不逐条落盘）
+          deleteFromBM25Index(id, true);
           bm25DeletedCount++;
         } catch {
           /* 旧条目可能已不存在 */
@@ -184,6 +188,63 @@ export async function deduplicateTextChunks(
 }
 
 /**
+ * 入库嵌入阶段：按 BATCH_SIZE 分批生成向量，返回与 documents 一一对应的向量数组
+ *
+ * 只做嵌入计算、不写任何存储：任意一批失败立即抛错，此时向量库 / BM25 均未写入，
+ * 不存在需要回滚的中间态。嵌入请求自身的重试由嵌入模型实例负责
+ * （OpenAIEmbeddings → AsyncCaller 按 maxRetries 重试）。
+ */
+async function embedDocumentsForIngestion(
+  documents: Document[],
+  callerPrefix: string,
+): Promise<number[][]> {
+  const embeddings = getEmbeddings();
+  const semaphore = getEmbeddingSemaphore();
+  const vectors: number[][] = [];
+
+  for (let i = 0; i < documents.length; i += BATCH_SIZE) {
+    const batch = documents.slice(i, i + BATCH_SIZE);
+    const callerId = await semaphore.acquire(`${callerPrefix}_batch${i}`);
+    try {
+      const batchVectors = await embeddings.embedDocuments(
+        batch.map((doc) => doc.pageContent),
+      );
+      if (batchVectors.length !== batch.length) {
+        throw new Error(
+          `嵌入结果数量不匹配：期望 ${batch.length} 条，实际 ${batchVectors.length} 条`,
+        );
+      }
+      vectors.push(...batchVectors);
+      logger.debug('批量嵌入成功', {
+        module: 'VectorStore',
+        callerId,
+        batchStart: i,
+        batchSize: batch.length,
+        totalEmbedded: vectors.length,
+      });
+    } catch (error: unknown) {
+      const message = error instanceof Error ? error.message : String(error);
+      const stack = error instanceof Error ? error.stack : undefined;
+      logger.error('批量嵌入失败，中止入库（尚未写入向量库）', {
+        module: 'VectorStore',
+        callerId,
+        batchStart: i,
+        batchSize: batch.length,
+        chunkPreview: batch[0]?.pageContent.substring(0, 80),
+        error: message,
+        errorStack: stack?.substring(0, 300),
+      });
+      throw new Error(
+        `嵌入服务超时或不可用：第 ${i + 1}-${i + batch.length} 个文本块嵌入失败，已中止入库（向量库未写入），请稍后重试发布（原因：${message}）`,
+      );
+    } finally {
+      semaphore.release(callerId);
+    }
+  }
+  return vectors;
+}
+
+/**
  * 添加文档到知识库
  *
  * 支持两种切分策略：
@@ -209,6 +270,15 @@ export async function addDocuments(
       childChunkSize?: number;
       childChunkOverlap?: number;
     };
+    /**
+     * 编辑器块列表（plan 5.3 nodeId 持久化）：调用方从文档 contentJson
+     * （extractBlockNodes）提取后传入，切分子块据此匹配所属块并写入
+     * node_id 元数据（引用定位的"找块"首选坐标）。table-row 块带 kind
+     * 标记且行文本与 contentText 行文本同一序列化器产出（content-text.ts），
+     * 分块侧据此做表格行确定性分段。未提供 / 块无 nodeId
+     * （存量文档）时子块不带 node_id，引用定位走内容搜索兜底。
+     */
+    blockNodes?: Array<{ nodeId: string; text: string; kind?: 'table-row' }>;
   },
 ): Promise<number> {
   const store = await initializeVectorStore();
@@ -225,13 +295,40 @@ export async function addDocuments(
     chunkRole?: 'parent' | 'child';
     /** 子块所属章节路径（Doc Tree 让位链前提；无标题文档为空） */
     sectionPath?: string;
+    /** 清单条目序号（Phase 2a 结构感知分块；条目化子块有值） */
+    entryIndex?: number;
+    /** 条目来源类型（plan 4.4）：'table-row' = xlsx sheet CSV 数据行 */
+    entryKind?: TableEntryKind;
+    /** 条目显式序号（逐条型文档）："第 N 条"确定性召回依据 */
+    entryNo?: number;
+    /** 上下文分组序号（逐条型文档）：上下文组装按组取邻条 */
+    groupIndex?: number;
+    /** 是否可检索/作为引用证据（false 的非证据块不入向量库） */
+    searchable?: boolean;
+    /** 元素类型（逐条型分支产出） */
+    blockType?: 'list-item' | 'table-row' | 'heading' | 'quote' | 'paragraph';
+    /** 编辑器块 nodeId（plan 5.3）：子块与块列表唯一命中时写入 node_id 元数据 */
+    nodeId?: string;
   }> = [];
+  // 非证据块（标题/导语等 searchable=false）跳过计数：只入日志，不写向量库
+  let skippedNonSearchable = 0;
 
   // 父块文本 → 章节切分结果缓存：同一父块下的多个子块共用一次切分，避免重复扫描
   const sectionCache = new Map<string, MarkdownSection[]>();
+  // 块列表（plan 5.3）：按文档序对齐 texts[i] 与调用方提供的块列表
+  const blockNodesPerDoc = options?.blockNodes;
 
   for (let i = 0; i < texts.length; i++) {
-    const text = texts[i];
+    // HTML 噪声清洗（入库统一漏斗）：历史脏数据/AI 生成可能把原始 HTML 表格源码
+    // （<table><tr><td>...）当纯文本写进 contentText，直接索引会让 chunk 全是
+    // 标签——检索预览一坨标签、引用锚点与编辑器干净文本必然失配（2026-12-23
+    // 用户实测）。剥整段标签（而非只删 <>，否则 table/td 等标签名残留成字母噪声），
+    // 并折叠标签剥离后产生的连续空行。所有入库路径（文档/知识源/聊天上传）统一受益。
+    const text = texts[i]
+      .replace(/<[^>]*>/g, '')
+      .replace(/[ \t]*\n[ \t]*/g, '\n')
+      .replace(/\n{3,}/g, '\n\n')
+      .trim();
     const meta = metadata[i] || {};
 
     const fileType = meta.fileType || '';
@@ -243,6 +340,18 @@ export async function addDocuments(
     });
 
     if (chunkingStrategy === 'parent-child') {
+      // 表格行确定性分段的门控（plan 5.3 根因修复）：
+      // - 非 xlsx 文档：把块列表中的 table-row 块传给 parentChildSplit，
+      //   按行字节匹配切出表格段（docx 表格行的条目化与 nodeId 通道）；
+      // - xlsx 不传：sheet 文本的 Sheet: 协议检测（detectTableRowsStructure）
+      //   是已验证的存量路径，行为零变化，且不依赖块文本转义细节。
+      const isXlsxSource =
+        fileType === 'xlsx' ||
+        mimeType.includes('spreadsheet') ||
+        mimeType.includes('excel');
+      const tableRowBlocks = isXlsxSource
+        ? undefined
+        : blockNodesPerDoc?.filter((b) => b.kind === 'table-row');
       // Parent-Child 切分
       const pcOptions = options?.parentChild;
       const pcResult = await parentChildSplit(text, {
@@ -257,6 +366,10 @@ export async function addDocuments(
         // 传入文档类型和扩展名，让父块切分器按 Markdown 标题 / 代码结构切分
         documentType: adaptiveProfile.documentType,
         fileType,
+        tableRowBlocks:
+          tableRowBlocks && tableRowBlocks.length > 0
+            ? tableRowBlocks
+            : undefined,
       });
 
       logger.info('Parent-Child 切分文档', {
@@ -271,6 +384,12 @@ export async function addDocuments(
         parentCount: pcResult.length,
         totalChildren: pcResult.reduce(
           (sum, pc) => sum + pc.children.length,
+          0,
+        ),
+        // 结构感知分块观测（plan 4.2）：条目化子块计数进 Loki
+        entryIndexedChildren: pcResult.reduce(
+          (sum, pc) =>
+            sum + pc.children.filter((c) => c.entryIndex !== undefined).length,
           0,
         ),
         parentSizes: pcResult.map((pc) => pc.parent.text.length),
@@ -292,6 +411,12 @@ export async function addDocuments(
 
         // 只添加子块（用于精准检索，携带 parentId 和 parent_content 关联到父块）
         for (const child of pc.children) {
+          // 非证据块（标题/导语等 searchable=false）不入检索池：它们只作上下文
+          // 与章节路径，不参与检索、不作引用来源（避免标题块被检索成"参考来源"）
+          if (child.searchable === false) {
+            skippedNonSearchable++;
+            continue;
+          }
           // 轻量扫描父块标题，定位子块所属章节（无标题文档留空，零行为差异）
           let sectionPath = '';
           let sections = sectionCache.get(pc.parent.text);
@@ -312,6 +437,16 @@ export async function addDocuments(
             parentId,
             chunkRole: 'child',
             sectionPath: sectionPath || undefined,
+            entryIndex: child.entryIndex,
+            entryKind: child.entryKind,
+            entryNo: child.entryNo,
+            groupIndex: child.groupIndex,
+            searchable: child.searchable,
+            blockType: child.blockType,
+            // plan 5.3：子块 → 编辑器块对齐，命中唯一块写入 node_id
+            nodeId: blockNodesPerDoc
+              ? matchChildChunkToBlocks(child.text, blockNodesPerDoc)
+              : undefined,
           });
         }
       }
@@ -348,6 +483,9 @@ export async function addDocuments(
           text: chunks[j],
           metaIndex: i,
           chunkIndexInDoc: j,
+          nodeId: blockNodesPerDoc
+            ? matchChildChunkToBlocks(chunks[j], blockNodesPerDoc)
+            : undefined,
         });
       }
     }
@@ -357,6 +495,7 @@ export async function addDocuments(
     module: 'VectorStore',
     totalChunks: allChunks.length,
     chunkingStrategy,
+    skippedNonSearchable,
     parentChildStats:
       chunkingStrategy === 'parent-child'
         ? {
@@ -381,99 +520,118 @@ export async function addDocuments(
     );
   }
 
-  // 1.5 内容级幂等去重：删除与本次待入库块内容相同的旧块
-  // （legacy 路径重复上传的历史遗留 + 任何重试场景的兜底；作用域含 versionId，
-  //   不会触碰其他版本的归档向量，回滚功能不受影响，详见函数注释）
+  // 子块元数据统一构造（ChromaDB 与 BM25 双端共用同一份）：引用坐标字段
+  // （entry_index / entry_kind / entry_no / group_index / block_type / node_id）
+  // 必须双端同源——两处各自手写曾导致 BM25 侧缺 node_id / entry_kind，BM25
+  // 单独命中的块在引用坐标上丢失"整行 span + 块定位"，退回不可靠的内容搜索
+  const buildChunkMetadata = (
+    chunk: (typeof allChunks)[number],
+  ): Record<string, any> => {
+    const chunkMeta: Record<string, any> = {
+      ...metadata[chunk.metaIndex],
+      chunk_index: chunk.chunkIndexInDoc,
+      source: metadata[chunk.metaIndex]?.source || 'unknown',
+      doc_type: metadata[chunk.metaIndex]?.docType || 'general',
+      // 内容级去重键（见 computeChunkHash 注释）
+      chunk_hash: computeChunkHash(chunk.text),
+      // chunk 级稳定 id（rag-service 跨轮编号复用表的 docKey 首选键）：
+      // 用内容 hash 而非随机 id——同一子块重传/重建索引后 id 不变，跨轮
+      // 编号复用语义（"同一 chunk 两轮一致 → 键一致"）才能成立。与
+      // chunk_hash 同值但字段语义不同：hash 供幂等去重，id 供检索侧引用
+      chunk_id: computeChunkHash(chunk.text),
+    };
+
+    // Parent-Child 模式：添加关联元数据
+    if (chunk.chunkRole) {
+      chunkMeta.chunk_role = chunk.chunkRole;
+      chunkMeta.parent_id = chunk.parentId || '';
+      if (chunk.chunkRole === 'child' && chunk.parentContent) {
+        chunkMeta.parent_content = chunk.parentContent;
+      }
+      // 清单条目序号（Phase 2a）：条目化子块写入，检索侧透传到 citation
+      // （rag-service 读 entry_index 产出 entryIndex 字段）。普通子块不写
+      if (chunk.entryIndex !== undefined) {
+        chunkMeta.entry_index = chunk.entryIndex;
+      }
+      // 条目来源类型（plan 4.4）：表格行子块标记，坐标侧据此强制整行
+      // span（INV-4）。清单条目子块不写（undefined → 元数据缺省）
+      if (chunk.entryKind !== undefined) {
+        chunkMeta.entry_kind = chunk.entryKind;
+      }
+      // 条目显式序号（逐条型文档）："第 N 条"确定性召回 + 引用展示依据
+      if (chunk.entryNo !== undefined) {
+        chunkMeta.entry_no = chunk.entryNo;
+      }
+      // 上下文分组序号（逐条型文档）：上下文组装按同组取邻条
+      if (chunk.groupIndex !== undefined) {
+        chunkMeta.group_index = chunk.groupIndex;
+      }
+      // 元素类型（list-item / table-row 等）：引用粒度与前端高亮依据
+      if (chunk.blockType !== undefined) {
+        chunkMeta.block_type = chunk.blockType;
+      }
+    }
+    // 章节归属（Doc Tree 让位链）：仅子块有值，无标题文档不写字段
+    if (chunk.sectionPath) {
+      chunkMeta.section_path = chunk.sectionPath;
+    }
+    // 编辑器块 nodeId（plan 5.3）：引用定位"找块"首选坐标；未命中不写
+    // （引用侧走 chunkIndex/内容搜索兜底，存量兼容）
+    if (chunk.nodeId) {
+      chunkMeta.node_id = chunk.nodeId;
+    }
+    return chunkMeta;
+  };
+
+  // 2. 构造待入库文档（元数据与 BM25 侧共用 buildChunkMetadata，双端同源）
+  const documents = allChunks.map(
+    (chunk) =>
+      new Document({
+        pageContent: chunk.text,
+        metadata: buildChunkMetadata(chunk),
+      }),
+  );
+
+  // 3. 两阶段入库 — 阶段一：先完成全部嵌入（纯计算，不写任何存储）
+  // 不能用 store.addDocuments 边嵌入边写入：它内部是「embedDocuments → addVectors」，
+  // 任意一批嵌入失败（云端超时 / 限流）都会留下部分已写入的块；而发布流程会按
+  // 入库成功继续推进（BM25 写全量块、版本置为已发布），造成 ChromaDB 缺块 /
+  // 双端漂移且无法感知。拆成两阶段后，嵌入失败时向量库尚未写入任何数据，直接
+  // 抛错中止即可，无需事后回滚。
+  const vectors = await embedDocumentsForIngestion(documents, 'addDoc');
+
+  // 4. 内容级幂等去重：删除与本次待入库块内容相同的旧块
+  // （legacy 路径重复上传的历史遗留 + 重试场景兜底；作用域含 versionId，
+  //   不会触碰其他版本的归档向量，回滚功能不受影响，详见函数注释）。
+  // 放在嵌入成功之后执行：嵌入失败不会误删旧块
   await deduplicateTextChunks(store, allChunks, metadata);
 
-  // 2. 批量写入 ChromaDB（通过信号量控制并发，避免 Ollama 嵌入请求堆积）
-  let addedCount = 0;
-  const semaphore = getEmbeddingSemaphore();
-
-  for (let i = 0; i < allChunks.length; i += BATCH_SIZE) {
-    const batch = allChunks.slice(i, i + BATCH_SIZE).map((chunk) => {
-      const baseMeta: Record<string, any> = {
-        ...metadata[chunk.metaIndex],
-        chunk_index: chunk.chunkIndexInDoc,
-        source: metadata[chunk.metaIndex]?.source || 'unknown',
-        doc_type: metadata[chunk.metaIndex]?.docType || 'general',
-        // 内容级去重键（见 computeChunkHash 注释）
-        chunk_hash: computeChunkHash(chunk.text),
-      };
-
-      // Parent-Child 模式：添加关联元数据
-      if (chunk.chunkRole) {
-        baseMeta.chunk_role = chunk.chunkRole;
-        baseMeta.parent_id = chunk.parentId || '';
-        if (chunk.chunkRole === 'child' && chunk.parentContent) {
-          baseMeta.parent_content = chunk.parentContent;
-        }
-      }
-      // 章节归属（Doc Tree 让位链）：仅子块有值，无标题文档不写字段
-      if (chunk.sectionPath) {
-        baseMeta.section_path = chunk.sectionPath;
-      }
-
-      return new Document({
-        pageContent: chunk.text,
-        metadata: baseMeta,
-      });
+  // 5. 两阶段入库 — 阶段二：统一写入向量库
+  // 向量已就绪，单次 addVectors 提交整篇文档（一次 collection.upsert 请求），
+  // 不再触发任何嵌入请求；写入失败直接抛错，不写 BM25 / 不更新缓存事件
+  try {
+    await store.addVectors(vectors, documents);
+  } catch (error: unknown) {
+    const message = error instanceof Error ? error.message : String(error);
+    const stack = error instanceof Error ? error.stack : undefined;
+    logger.error('向量库写入失败，入库中止', {
+      module: 'VectorStore',
+      chunkCount: documents.length,
+      error: message,
+      errorStack: stack?.substring(0, 300),
     });
-
-    const callerId = await semaphore.acquire(`addDoc_batch${i}`);
-    try {
-      await store.addDocuments(batch);
-      addedCount += batch.length;
-      logger.debug('批量添加成功', {
-        module: 'VectorStore',
-        callerId,
-        batchStart: i,
-        batchSize: batch.length,
-        totalAdded: addedCount,
-      });
-    } catch (error: any) {
-      logger.error('批量添加文档失败，尝试逐条添加', {
-        module: 'VectorStore',
-        callerId,
-        batchStart: i,
-        batchSize: batch.length,
-        error: error.message,
-        errorStack: error.stack?.substring(0, 300),
-      });
-
-      // 降级为逐条添加
-      for (let j = 0; j < batch.length; j++) {
-        try {
-          await store.addDocuments([batch[j]]);
-          addedCount++;
-        } catch (singleError: any) {
-          logger.error('文档添加失败', {
-            module: 'VectorStore',
-            callerId,
-            index: i + j + 1,
-            chunkPreview: batch[j].pageContent.substring(0, 80),
-            error: singleError.message,
-          });
-        }
-      }
-    } finally {
-      semaphore.release(callerId);
-    }
+    throw new Error(
+      `向量库写入失败：${documents.length} 个文本块未入库，已中止发布，请检查 ChromaDB 是否可用后重试（原因：${message}）`,
+    );
   }
 
+  const addedCount = documents.length;
   logger.info('成功添加文本块到知识库', { module: 'VectorStore', addedCount });
 
   // 通知缓存：知识库已更新
   eventBus.emit('knowledge-base-updated', '文档添加');
 
-  if (addedCount === 0) {
-    // 走到这里说明块已切出来但全部写入失败，才是真正的向量库不可用
-    throw new Error(
-      `全部 ${allChunks.length} 个文本块写入失败，ChromaDB 可能未启动或不可用`,
-    );
-  }
-
-  // 3. 同步写入 BM25 索引（失败不影响主流程）
+  // 6. 同步写入 BM25 索引（失败不影响主流程）
   try {
     await initializeBM25Index();
     let bm25AddedCount = 0;
@@ -481,28 +639,9 @@ export async function addDocuments(
 
     for (const [i, chunk] of allChunks.entries()) {
       const id = `doc_${Date.now()}_${Math.random().toString(36).substring(2, 9)}_${i}`;
-      const chunkMetadata: Record<string, any> = {
-        ...metadata[chunk.metaIndex],
-        chunk_index: chunk.chunkIndexInDoc,
-        source: metadata[chunk.metaIndex]?.source || 'unknown',
-        doc_type: metadata[chunk.metaIndex]?.docType || 'general',
-        // 内容级去重键：与 ChromaDB 侧 baseMeta 保持一致，双端用同一把幂等键
-        chunk_hash: computeChunkHash(chunk.text),
-      };
-
-      // Parent-Child 模式：BM25 索引也需要 chunk_role/parent_id/parent_content
-      // 否则 BM25 检索命中子块时无法展开为父块内容
-      if (chunk.chunkRole) {
-        chunkMetadata.chunk_role = chunk.chunkRole;
-        chunkMetadata.parent_id = chunk.parentId || '';
-        if (chunk.chunkRole === 'child' && chunk.parentContent) {
-          chunkMetadata.parent_content = chunk.parentContent;
-        }
-      }
-      // 章节归属：与 ChromaDB 侧同源，保证向量路与 BM25 路让位链判定一致
-      if (chunk.sectionPath) {
-        chunkMetadata.section_path = chunk.sectionPath;
-      }
+      // 与 ChromaDB 侧同一构造器：BM25 检索命中子块时也要能展开父块、
+      // 透传引用坐标（entry_index/entry_kind/node_id 等），双端不可漂移
+      const chunkMetadata = buildChunkMetadata(chunk);
 
       // 去重：删除 BM25 中同 source + chunk_index 的旧条目，避免重复入库导致索引膨胀
       // 场景：reindex 或知识源增量更新时，同一文档可能被多次入库
@@ -534,8 +673,8 @@ export async function addDocuments(
         }
         for (const removeId of idsToRemove) {
           try {
-            bm25Index.remove(removeId);
-            bm25DocumentStore.delete(removeId);
+            // 走引擎删除（同步清理倒排索引 + documentStore，批量不逐条落盘）
+            deleteFromBM25Index(removeId, true);
             bm25DedupedCount++;
           } catch {
             // 旧条目可能已不存在，忽略
@@ -627,8 +766,8 @@ export async function deleteDocuments(
 
       for (const id of idsToRemove) {
         try {
-          bm25Index.remove(id);
-          bm25DocumentStore.delete(id);
+          // 走引擎删除（同步清理倒排索引 + documentStore，批量不逐条落盘）
+          deleteFromBM25Index(id, true);
           bm25DeletedCount++;
         } catch {
           logger.warn('BM25 删除文档失败（可能已不存在）', {
@@ -738,6 +877,13 @@ export interface ImageChunkInput {
     imageSourceIndex: number;
     /** 来源类型：embedded / scanned_page */
     sourceType: 'embedded' | 'scanned_page';
+    /**
+     * 定位锚点文本（plan 4.5 图片引用定位）：图片上方最近的标题/段落文本
+     * （≤100 字，来自解析时的文档结构，section → caption → surroundingText
+     * 降级取材）。编辑器按 imageIndex 节点查找失败（节点被删）时降级按
+     * 本文本定位到周边块；再失配 → 诚实降级。
+     */
+    anchorSectionText: string;
   };
 }
 
@@ -758,15 +904,6 @@ export async function addImageChunks(
   if (chunks.length === 0) return 0;
 
   const store = await initializeVectorStore();
-  const semaphore = getEmbeddingSemaphore();
-
-  // 去重：删除同 documentId + image_hash 的旧图片描述块
-  // 场景：
-  // 1. 重新发布：removeDocumentVersion 已按 versionId 删除，但跨版本重发时可能残留
-  // 2. 异步重试成功：首次 Layer 4 兜底块已入库，重试成功后需删除旧块避免重复
-  await deduplicateImageChunks(store, chunks);
-
-  let addedCount = 0;
 
   // 构造 LangChain Document 数组
   const documents = chunks.map((chunk) => {
@@ -784,6 +921,9 @@ export async function addImageChunks(
       section: chunk.imageMetadata.section ?? '',
       image_source_index: chunk.imageMetadata.imageSourceIndex,
       image_source_type: chunk.imageMetadata.sourceType,
+      // 定位锚点文本（plan 4.5）：随引用推送，编辑器图片节点查找失败时的
+      // 文本降级锚点
+      anchor_section_text: chunk.imageMetadata.anchorSectionText ?? '',
     };
 
     return new Document({
@@ -792,50 +932,31 @@ export async function addImageChunks(
     });
   });
 
-  // 批量入库（受信号量保护，与 addDocuments 一致）
-  for (let i = 0; i < documents.length; i += BATCH_SIZE) {
-    const batch = documents.slice(i, i + BATCH_SIZE);
-    const callerId = await semaphore.acquire(`addImage_batch${i}`);
+  // 两阶段入库（同 addDocuments）：阶段一先完成全部嵌入，失败则向量库未写入任何数据
+  const vectors = await embedDocumentsForIngestion(documents, 'addImage');
 
-    try {
-      await store.addDocuments(batch);
-      addedCount += batch.length;
-      logger.debug('图片描述块批量入库成功', {
-        module: 'VectorStore',
-        callerId,
-        batchStart: i,
-        batchSize: batch.length,
-        totalAdded: addedCount,
-      });
-    } catch (error: any) {
-      logger.error('图片描述块批量入库失败，尝试逐条添加', {
-        module: 'VectorStore',
-        callerId,
-        batchStart: i,
-        batchSize: batch.length,
-        error: error.message,
-      });
+  // 去重：放在嵌入成功之后执行，避免嵌入失败时已误删旧图片描述块
+  // 场景：
+  // 1. 重新发布：removeDocumentVersion 已按 versionId 删除，但跨版本重发时可能残留
+  // 2. 异步重试成功：首次 Layer 4 兜底块已入库，重试成功后需删除旧块避免重复
+  await deduplicateImageChunks(store, chunks);
 
-      // 降级为逐条添加
-      for (let j = 0; j < batch.length; j++) {
-        try {
-          await store.addDocuments([batch[j]]);
-          addedCount++;
-        } catch (singleError: any) {
-          logger.error('图片描述块单条入库失败', {
-            module: 'VectorStore',
-            callerId,
-            index: i + j + 1,
-            imageHash: batch[j].metadata.image_hash,
-            error: singleError.message,
-          });
-        }
-      }
-    } finally {
-      semaphore.release(callerId);
-    }
+  // 阶段二：统一写入向量库（单次 addVectors，不再触发嵌入请求）
+  try {
+    await store.addVectors(vectors, documents);
+  } catch (error: unknown) {
+    const message = error instanceof Error ? error.message : String(error);
+    logger.error('图片描述块向量库写入失败，入库中止', {
+      module: 'VectorStore',
+      chunkCount: documents.length,
+      error: message,
+    });
+    throw new Error(
+      `向量库写入失败：${documents.length} 个图片描述块未入库，已中止发布，请检查 ChromaDB 是否可用后重试（原因：${message}）`,
+    );
   }
 
+  const addedCount = documents.length;
   logger.info('图片描述块入库完成', {
     module: 'VectorStore',
     addedCount,
@@ -950,8 +1071,8 @@ async function deduplicateImageChunks(
 
       for (const id of idsToRemove) {
         try {
-          bm25Index.remove(id);
-          bm25DocumentStore.delete(id);
+          // 走引擎删除（同步清理倒排索引 + documentStore，批量不逐条落盘）
+          deleteFromBM25Index(id, true);
           bm25DeletedCount++;
         } catch {
           /* 旧条目可能已不存在 */

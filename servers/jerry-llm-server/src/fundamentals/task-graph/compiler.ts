@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { config } from '../config.js';
+import { detectRequestedDocumentFormat } from '../doc-body.js';
 import { logger } from '../logger.js';
 import type { TaskNode, TaskPlan } from './schema.js';
 
@@ -29,14 +30,15 @@ export interface CompileTaskPlanInput {
 }
 
 /**
- * 任务图能真正执行的工具型交付物（key）及产物格式
+ * 任务图能真正执行的工具型交付物（key）
  *
  * 只有这里的工具会被编译成节点。图片/图表/导图有各自的专用执行器，
  * 任务图尚未接入，出现这类交付物时整单交回 FC，由 FC 的工具循环处理。
+ *
+ * 注意：文档格式不能写死 docx，必须按用户原话识别（detectRequestedDocumentFormat），
+ * 否则用户明确要求 PDF 时仍会产出 docx（线上问题：DAG 规划后生成 .docx 而非 .pdf）。
  */
-const DELIVERABLE_META: Record<string, { format: string }> = {
-  generate_document: { format: 'docx' },
-};
+const SUPPORTED_DELIVERABLE_TOOLS = new Set(['generate_document']);
 
 /** 检索节点上限：为"分析 + 工具 + 汇总"各预留一个位置，总数不超过 6 */
 const MAX_RETRIEVE_NODES = 3;
@@ -78,6 +80,12 @@ function extractTargets(question: string): string[] {
           '',
         )
         .replace(/(这个|这份|这些)?(资料|文档|内容|信息|材料)$/, '')
+        // 去掉分句末尾的产出动作（"并生成文档""然后导出报告"）：
+        // 它描述的是产出动作而非检索主题，不能带进检索词
+        .replace(
+          /[，,;；]?\s*(?:并|再|然后|最后|同时)\s*(?:生成|输出|导出|整理成?|写成|做成|汇总|总结|形成).*$/,
+          '',
+        )
         .replace(/[的了吗呢吧呀]+$/, '')
         .trim(),
     )
@@ -85,6 +93,33 @@ function extractTargets(question: string): string[] {
     .filter((clause) => !DELIVERABLE_CLAUSE.test(clause));
 
   return Array.from(new Set(clauses)).slice(0, MAX_RETRIEVE_NODES);
+}
+
+/**
+ * 兜底检索词的清洗（没有显式目标时用整句）
+ *
+ * 把「生成一个有关 X 的 pdf 文档」这类指令句收敛成主题「X」，
+ * 避免把含"生成""pdf 文档"的整句指令直接丢给搜索引擎和知识库。
+ */
+function cleanFallbackQuery(question: string): string {
+  const cleaned = question
+    .replace(/^(?:帮我|请|麻烦|给我|我想|需要|你)+/g, '')
+    .replace(
+      /^(?:先|再|接着)?\s*(?:查一下|查一查|查询|查找|查|搜索|检索|调研|对比|比较|看看|了解)(?:一下)?\s*/,
+      '',
+    )
+    .replace(
+      /^(?:生成|撰写|写|制作|做|输出|导出|整理成?|汇总|总结)(?:一个|一份|一篇|个|份)?\s*/,
+      '',
+    )
+    .replace(/^(?:有关|关于)\s*/, '')
+    .replace(
+      /(?:并|同时|然后|再|最后)?\s*(?:生成|输出|导出|整理成?|写成|做成|汇总|总结|形成)?(?:一个|一份|一篇)?\s*(?:pdf|word|docx|excel|xlsx|html|markdown|md)?\s*(?:文档|报告|文件|表格)?$/i,
+      '',
+    )
+    .replace(/[的\s]+$/g, '')
+    .trim();
+  return cleaned || question.trim();
 }
 
 function looksLikeRetrieval(question: string): boolean {
@@ -137,8 +172,17 @@ export function compileTaskPlan(input: CompileTaskPlanInput): TaskPlan {
   const requested = input.deliverableTools.filter(
     (tool, index, all) => all.indexOf(tool) === index,
   );
-  const deliverables = requested.filter((tool) => tool in DELIVERABLE_META);
-  const unsupported = requested.filter((tool) => !(tool in DELIVERABLE_META));
+  const deliverables = requested.filter((tool) =>
+    SUPPORTED_DELIVERABLE_TOOLS.has(tool),
+  );
+  const unsupported = requested.filter(
+    (tool) => !SUPPORTED_DELIVERABLE_TOOLS.has(tool),
+  );
+  // 文档格式按用户原话识别一次，分析节点与工具节点共用
+  const documentFormat =
+    deliverables.length > 0
+      ? detectRequestedDocumentFormat(question)
+      : undefined;
 
   const single = (source: TaskPlan['source']): TaskPlan => ({
     runId,
@@ -193,7 +237,7 @@ export function compileTaskPlan(input: CompileTaskPlanInput): TaskPlan {
     const queries =
       targets.length > 0
         ? targets
-        : [question.replace(/先|再|然后|最后|帮我|请/g, '').slice(0, 80)];
+        : [cleanFallbackQuery(question).slice(0, 80)];
     queries.slice(0, MAX_RETRIEVE_NODES).forEach((query) => {
       const nodeId = `s${nodes.length + 1}`;
       retrieveIds.push(nodeId);
@@ -215,14 +259,21 @@ export function compileTaskPlan(input: CompileTaskPlanInput): TaskPlan {
 
   if (compare || (deliverables.length > 0 && retrieveIds.length > 0)) {
     const nodeId = `s${nodes.length + 1}`;
+    // Excel 正文有专用结构协议（Sheet 标题 + CSV 行），普通 Markdown 会被拒绝，
+    // 必须在写正文的分析节点就把格式要求说清楚
+    const formatHint =
+      documentFormat === 'xlsx'
+        ? '\n最终交付为 Excel：正文必须按工作表结构化文本输出——每个工作表以"Sheet: 工作表名"标题行开头，随后每行一条 CSV 数据（第一行表头），多个工作表之间用空行分隔，不要写叙述性 Markdown。'
+        : '';
     nodes.push(
       buildNode(
         nodeId,
         'reason',
         compare ? '对比分析' : '整理素材',
-        compare
+        (compare
           ? `基于工作区已检索的材料，逐维度对比分析：${question.slice(0, 120)}`
-          : `基于工作区已检索的材料，整理成结构化正文：${question.slice(0, 120)}`,
+          : `基于工作区已检索的材料，整理成结构化正文：${question.slice(0, 120)}`) +
+          formatHint,
         'llm.reason',
         [...retrieveIds],
       ),
@@ -231,7 +282,6 @@ export function compileTaskPlan(input: CompileTaskPlanInput): TaskPlan {
   }
 
   for (const tool of deliverables) {
-    const meta = DELIVERABLE_META[tool];
     const nodeId = `s${nodes.length + 1}`;
     nodes.push(
       buildNode(
@@ -241,7 +291,7 @@ export function compileTaskPlan(input: CompileTaskPlanInput): TaskPlan {
         `把上游分析结果整理成文档正文：${question.slice(0, 80)}`,
         `tool.${tool}`,
         lastTextNodeId ? [lastTextNodeId] : [],
-        { format: meta.format },
+        { format: documentFormat },
       ),
     );
     lastTextNodeId = nodeId;

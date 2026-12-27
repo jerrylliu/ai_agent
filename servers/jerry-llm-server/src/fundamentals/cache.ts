@@ -187,9 +187,24 @@ const L2_TTL_JITTER_RATIO = 0.1;
  *
  * 版本记录：
  * - 1：含 `_childContent` 与 `metadata.parent_content` 冗余字段的旧结构
- * - 2：C1 瘦身后的当前结构（删除上述两处冗余）
+ * - 2：C1 瘦身后的结构（删除上述两处冗余）
+ * - 3：引用定位重构——`metadata._childContent` 恢复（子块原文是引用锚点/
+ *      snippet 的数据源，父块全文锚点会让高亮范围横跨多个区域，见
+ *      vector-search.ts Parent-Child 展开注释）
+ * - 4：Phase 2a 结构感知分块——检索结果新增 `entryIndex`（清单条目序号，
+ *      条目级引用定位用）；旧缓存无此字段会让条目引用退化为 chunk 级，
+ *      bump 后旧条目自然失效重查
+ * - 5：plan 4.4 表格行条目化——检索结果 metadata 新增 `entry_kind`
+ *      （'table-row' 表格行标记，坐标侧 INV-4 整行 span 依据）；旧缓存无此
+ *      字段会让表格行引用退化为行内片段 span（编辑器兜底仍正确，但语义
+ *      不完整），bump 后旧条目自然失效重查
+ * - 6：plan 5.3 nodeId 持久化——检索结果 metadata 新增 `node_id`
+ *      （编辑器块稳定 ID，引用定位"找块"首选坐标）；旧缓存无此字段会让
+ *      nodeId 定位级失效（内容搜索兜底仍正确），bump 后旧条目自然失效重查
+ * - 7：检索融合键改为 chunk 身份（chunk_id/chunk_hash）——旧缓存的 payload
+ *      是 content 作键坍缩后的残缺结果（同父块多子块只剩 1 条），必须失效重查
  */
-const L2_SCHEMA_VERSION = 2;
+const L2_SCHEMA_VERSION = 7;
 
 /**
  * L2 失败日志的最小输出间隔（毫秒）

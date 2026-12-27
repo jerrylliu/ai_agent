@@ -11,8 +11,10 @@
  *
  * 处置状态机（ScanStatus，与版本生命周期正交）：
  * - passed → 置 PASSED，继续发布；
- * - needs_review → 置 NEEDS_REVIEW，挂起发布等待人工复核（approveVersion / rejectVersion）；
- * - blocked → 置 REJECTED，拒绝发布。
+ * - needs_review / blocked → 统一置 NEEDS_REVIEW，挂起发布等待人工复核（approveVersion / rejectVersion）。
+ *   机器不自动拒绝：静态签名在"描述防护规则的技术文档"上误报率高，
+ *   正则无法区分"引用攻击话术"与"真的攻击"，统一由人工看证据拍板；
+ *   REJECTED 只由人工复核拒绝产生。
  *
  * TOCTOU 防护：扫描时保存被扫描文本的 SHA-256（scannedTextHash），
  * 复核通过时校验当前文本哈希一致，防止"扫描后篡改内容骗取通过"。
@@ -225,6 +227,19 @@ export interface PendingScanReviewItem {
   documentTitle: string;
 }
 
+/** 批量复核通过结果（单条失败不中断其余条目） */
+export interface BulkApproveResult {
+  /** 本次成功通过并发布的版本 id 列表（按队列顺序） */
+  approvedVersionIds: number[];
+  /** 失败条目明细（保留在复核队列中，等待人工单独处理） */
+  failed: Array<{
+    versionId: number;
+    documentTitle: string;
+    versionNumber: number;
+    error: string;
+  }>;
+}
+
 @Injectable()
 export class DocumentScanService {
   constructor(
@@ -314,14 +329,11 @@ export class DocumentScanService {
     return { verdict: this.deriveVerdict(findings), findings, chunksJudged };
   }
 
-  /** 根据发现项推导裁决：拦截级 > 可疑级（按配置映射复核/拦截）> 通过 */
+  /** 根据发现项推导裁决：拦截级 > 可疑级 > 通过（两者在发布门禁中都转人工复核） */
   private deriveVerdict(findings: ScanFinding[]): TextScanResult['verdict'] {
     if (findings.some((f) => f.severity === 'blocked')) return 'blocked';
-    if (findings.some((f) => f.severity === 'suspicious')) {
-      return config.docScan.suspiciousAction === 'block'
-        ? 'blocked'
-        : 'needs_review';
-    }
+    if (findings.some((f) => f.severity === 'suspicious'))
+      return 'needs_review';
     return 'passed';
   }
 
@@ -333,8 +345,8 @@ export class DocumentScanService {
    * - 门禁关闭：直接透传原发布逻辑（行为与未接入扫描时完全一致）；
    * - 快速路径：已扫过且文本哈希未变的版本跳过重扫直接发布（覆盖发布失败后重试）；
    * - 扫描通过：置 PASSED 后继续发布；
-   * - 待复核：置 NEEDS_REVIEW + 审计 SCAN_HOLD，不发布；
-   * - 拦截：置 REJECTED + 审计 SCAN_REJECT。
+   * - 待复核 / 命中拦截级：统一置 NEEDS_REVIEW + 审计 SCAN_HOLD，不入库，等待人工复核；
+   *   不自动拒绝（REJECTED 仅由人工 rejectVersion 触发），避免安全文档描述规则时被误杀。
    */
   async publishWithScanGate(
     versionId: number,
@@ -431,41 +443,29 @@ export class DocumentScanService {
       };
     }
 
-    if (result.verdict === 'needs_review') {
-      version.scanStatus = ScanStatus.NEEDS_REVIEW;
-      version.scanFindings = result.findings;
-      version.scannedAt = new Date();
-      version.scannedTextHash = textHash;
-      await this.versionRepo.save(version);
-      await this.writeAuditLog(
-        version.documentId,
-        versionId,
-        AuditAction.SCAN_HOLD,
-        operator,
-        `扫描发现 ${result.findings.length} 项可疑内容，挂起等待人工复核`,
-      );
-      return {
-        version,
-        scanGate: { verdict: 'needs_review', findings: result.findings },
-      };
-    }
-
-    // blocked：直接拒绝
-    version.scanStatus = ScanStatus.REJECTED;
+    // needs_review / blocked 统一挂起等待人工复核，不自动拒绝。
+    // scanGate.verdict 统一返回 needs_review：旧版客户端据此提示"已暂扣等待复核"，
+    // 不会误报"已被拒绝入库"；具体拦截级数量记录在审计日志中。
+    version.scanStatus = ScanStatus.NEEDS_REVIEW;
     version.scanFindings = result.findings;
     version.scannedAt = new Date();
     version.scannedTextHash = textHash;
     await this.versionRepo.save(version);
+    const blockedCount = result.findings.filter(
+      (f) => f.severity === 'blocked',
+    ).length;
     await this.writeAuditLog(
       version.documentId,
       versionId,
-      AuditAction.SCAN_REJECT,
+      AuditAction.SCAN_HOLD,
       operator,
-      `扫描命中拦截级内容（${result.findings.length} 项发现），拒绝发布`,
+      blockedCount > 0
+        ? `扫描命中 ${result.findings.length} 项内容（其中拦截级 ${blockedCount} 项），挂起等待人工复核`
+        : `扫描发现 ${result.findings.length} 项可疑内容，挂起等待人工复核`,
     );
     return {
       version,
-      scanGate: { verdict: 'blocked', findings: result.findings },
+      scanGate: { verdict: 'needs_review', findings: result.findings },
     };
   }
 
@@ -532,6 +532,51 @@ export class DocumentScanService {
 
     // 发布可能失败（如向量库异常）；失败后用户重试发布会走快速路径跳过重扫
     return this.documentService.publishToVectorStore(versionId, operator, text);
+  }
+
+  /**
+   * 批量复核通过（"全部确认"）
+   *
+   * 逐条串行复用 approveVersion：
+   * - 串行而非并发：publishToVectorStore 内部有 parsingStatus 锁，并发发布同一文档的
+   *   多个版本会互相冲突（误报"正在处理中"），串行保证顺序且避免锁竞争；
+   * - 单条失败不中断其余条目：失败项（如内容被篡改、向量库异常）留在复核队列，
+   *   通过 failed 明细返回给前端提示，不静默吞掉。
+   */
+  async approveAllPending(
+    operator: string = 'anonymous',
+  ): Promise<BulkApproveResult> {
+    const items = await this.listPendingReviews();
+    const approvedVersionIds: number[] = [];
+    const failed: BulkApproveResult['failed'] = [];
+    for (const item of items) {
+      const versionId = item.version.id;
+      try {
+        await this.approveVersion(versionId, operator);
+        approvedVersionIds.push(versionId);
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        failed.push({
+          versionId,
+          documentTitle: item.documentTitle,
+          versionNumber: item.version.versionNumber,
+          error: message,
+        });
+        logger.warn('批量复核通过：单条失败，保留在复核队列', {
+          module: 'DocumentScanService',
+          versionId,
+          documentId: item.version.documentId,
+          reason: message,
+        });
+      }
+    }
+    logger.info('批量复核通过完成', {
+      module: 'DocumentScanService',
+      totalCount: items.length,
+      approvedCount: approvedVersionIds.length,
+      failedCount: failed.length,
+    });
+    return { approvedVersionIds, failed };
   }
 
   /** 复核拒绝：该版本不允许发布 */
