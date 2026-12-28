@@ -33,18 +33,24 @@ const EMAIL_RE = /^[a-z0-9._%+-]+@[a-z0-9-]+(\.[a-z0-9-]+)*\.[a-z]{2,}$/i;
 const PHONE_RE = /(?:\+?86)?1[3-9]\d{9}/;
 const FEISHU_ID_RE = /\b(?:ou|oc)_[A-Za-z0-9]{16,}\b/;
 
-/** 从文本中提取第一个完整邮箱（全文匹配 EMAIL_RE 的片段） */
+/** 从文本中提取第一个完整邮箱（先按分隔符切 token 精确匹配；失败后退化为全文无锚点扫描） */
 function extractEmail(text: string): string | null {
   // 逐 token 匹配：把文本按空白/标点切分后逐段验证，避免贪婪匹配截断
   const tokens = text.split(/[\s，。；、：:,;:()（）\[\]""''！!?？]+/);
   for (const t of tokens) {
     if (EMAIL_RE.test(t.trim())) return t.trim();
   }
+  // 兜底：地址与前后文字无分隔符（"兆恒的邮箱1104299813@qq.com"）时，
+  // 无锚点扫描出候选片段，再过严格锚定校验保证干净
+  const loose = text.match(
+    /[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}/,
+  );
+  if (loose && EMAIL_RE.test(loose[0])) return loose[0];
   return null;
 }
 
-/** 自指词：命中才认定 owner=self */
-const SELF_MARKERS = ['我的', '本人的', '自己的', '我是', '我的qq', '我的邮箱'];
+/** 自指词：命中才认定 owner=self（"用户邮箱"是提取惯例的第三人称本人表述） */
+const SELF_MARKERS = ['我的', '本人的', '自己的', '我是', '我的qq', '我的邮箱', '用户邮箱'];
 
 /** 第三方归属短语："XX的邮箱/电话/飞书"，捕获 XX 作为 owner */
 const THIRD_PARTY_RE =
@@ -61,30 +67,56 @@ interface BackfillDecision {
   reason: string;
 }
 
-/** 对单条记忆做判定（纯函数，便于审查） */
-function decide(content: string): Omit<BackfillDecision, 'id' | 'userId' | 'content'> {
-  const thirdParty = content.match(THIRD_PARTY_RE);
-  const hasSelfMarker = SELF_MARKERS.some((m) => content.includes(m));
+/** 对单条记忆做判定（纯函数，便于审查；导出供离线验证样本判定结果） */
+export function decide(content: string): Omit<BackfillDecision, 'id' | 'userId' | 'content'> {
+  // 群聊 ID 守卫：oc_ 前缀 + 群聊/chat_id 语境 = 飞书群 chat_id，不是个人联系 ID，
+  // 也不属于本人 open_id——第一期 kind 体系不含群 ID，保持普通记忆
+  if (/群聊|chat_id|飞书群|功能群/.test(content)) {
+    return { kind: null, value: null, owner: null, label: null, reason: '飞书群 chat_id（不属于个人身份/联系人，保持普通记忆）' };
+  }
 
-  // 第三方归属优先："朋友兆恒的邮箱"即使含"我的"也归 contact（"我的朋友兆恒的邮箱"）
+  const thirdParty = content.match(THIRD_PARTY_RE);
+
+  // 归属名后处理：剥掉"我的朋友/我朋友/我的/朋友"等前缀，剩余部分才是真实 owner
+  let thirdPartyName: string | null = null;
+  if (thirdParty) {
+    thirdPartyName = thirdParty[1]
+      .replace(/^(?:我的朋友|我朋友|我的同事|我的|朋友|同事|同学|领导|老板)+/, '')
+      .trim();
+    // 剥完为空或属于"本人指代"（提取惯例用"用户/自己/本人/我"指代对话主角）→ 非第三方
+    if (
+      !thirdPartyName ||
+      thirdPartyName === '我' ||
+      thirdPartyName === '用户' ||
+      thirdPartyName.includes('用户') ||
+      thirdPartyName.includes('自己') ||
+      thirdPartyName.includes('本人')
+    ) {
+      thirdPartyName = null;
+    }
+  }
+
+  // 第三方联系人优先：即使句首有"我的"（"我的朋友兆恒的邮箱"），归属名是真人即归 contact
   // 注意：contact 的 value 必须是邮箱或飞书 ID（与 validateStructuredValue 口径一致），
   // 第三方电话暂不结构化（kind 校验不允许，避免回填出守护规则拒绝的脏数据）
-  if (thirdParty && !hasSelfMarker) {
-    const name = thirdParty[1];
+  if (thirdPartyName) {
     const email = extractEmail(content);
     const feishu = content.match(FEISHU_ID_RE)?.[0];
     if (email) {
-      return { kind: 'contact', value: email, owner: name, label: '邮箱', reason: `第三方邮箱（owner=${name}）` };
+      return { kind: 'contact', value: email, owner: thirdPartyName, label: '邮箱', reason: `第三方邮箱（owner=${thirdPartyName}）` };
     }
     if (feishu) {
-      return { kind: 'contact', value: feishu, owner: name, label: '飞书', reason: `第三方飞书 ID（owner=${name}）` };
+      return { kind: 'contact', value: feishu, owner: thirdPartyName, label: '飞书', reason: `第三方飞书 ID（owner=${thirdPartyName}）` };
     }
     if (content.match(PHONE_RE)) {
       return { kind: null, value: null, owner: null, label: null, reason: '第三方电话（守护规则暂不支持 contact 电话，保持普通记忆）' };
     }
   }
 
-  // 本人身份：自指词 + 合法地址
+  // 本人身份：自指词或"用户"指代（"用户的邮箱是…"是提取惯例的本人表述）+ 合法地址
+  const hasSelfMarker =
+    SELF_MARKERS.some((m) => content.includes(m)) ||
+    (thirdParty !== null && thirdPartyName === null);
   if (hasSelfMarker) {
     const email = extractEmail(content);
     const phone = content.match(PHONE_RE)?.[0];
