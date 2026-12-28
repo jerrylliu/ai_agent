@@ -35,6 +35,125 @@ function estimateTokens(text: string): number {
   return Math.ceil(text.length / 1.5);
 }
 
+// ==================== 结构化身份字段（记忆结构化方案·第一期） ====================
+
+/** 单值身份 kind：同一用户下只允许一条生效（新写覆盖旧值） */
+export const SINGLE_VALUE_MEMORY_KINDS = [
+  'my_email',
+  'my_phone',
+  'my_feishu_id',
+] as const;
+
+export type SingleValueMemoryKind = (typeof SINGLE_VALUE_MEMORY_KINDS)[number];
+
+/** 全部合法 kind（含多值 contact） */
+export const MEMORY_KINDS = [...SINGLE_VALUE_MEMORY_KINDS, 'contact'] as const;
+
+/** 飞书 ID 格式：ou_/oc_ 前缀 + ≥16 位随机串（与磁盘报告链路 FEISHU_ID_RE 口径一致） */
+const FEISHU_ID_FORMAT_RE = /^(?:ou|oc)_[A-Za-z0-9]{16,}$/;
+
+/** 手机号格式（宽松：11 位数字，容忍 +86 前缀） */
+const PHONE_FORMAT_RE = /^(?:\+?86)?1[3-9]\d{9}$/;
+
+/** 邮箱格式：严格校验（与 send-notification EMAIL_STRICT_RE 同口径） */
+const EMAIL_FORMAT_RE =
+  /^[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}$/;
+
+/**
+ * 按 kind 校验 value 格式
+ *
+ * @returns 合法返回归一化后的值；非法返回 null（调用方不落结构化字段，只留 content）
+ */
+export function validateStructuredValue(
+  kind: string,
+  value: string,
+): string | null {
+  const trimmed = value.trim();
+  if (!trimmed || trimmed.length > 255) return null;
+  switch (kind) {
+    case 'my_email':
+    case 'contact':
+      // contact 的 value 也应是邮箱或飞书 ID（联系人必须有可发送地址）
+      return EMAIL_FORMAT_RE.test(trimmed) || FEISHU_ID_FORMAT_RE.test(trimmed)
+        ? trimmed
+        : null;
+    case 'my_phone':
+      return PHONE_FORMAT_RE.test(trimmed) ? trimmed : null;
+    case 'my_feishu_id':
+      return FEISHU_ID_FORMAT_RE.test(trimmed) ? trimmed : null;
+    default:
+      return null;
+  }
+}
+
+/**
+ * 按 kind 从自由文本中确定性提取候选值（提取/合并/编辑三条更新路径共用）
+ *
+ * 存在理由：LLM 产出的结构化字段可能因"合并转述/用户改写 content"而与最终
+ * content 失联（value 说旧邮箱、content 说新邮箱）。根因修复规则：
+ * 【value 的真相 = 从最终 content 确定性重取，LLM 字段只是优先来源】。
+ * 候选值必须再过 validateStructuredValue 同一防线才返回，绝不产出守护拒绝的值
+ *
+ * @returns 校验通过的值；文本中没有该 kind 的合法值时返回 null（调用方保留旧值）
+ */
+export function extractStructuredValueFromText(
+  kind: string,
+  text: string,
+): string | null {
+  if (!text) return null;
+  const candidates: string[] = [];
+  if (kind === 'my_email' || kind === 'contact') {
+    const m = text.match(/[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}/);
+    if (m) candidates.push(m[0]);
+  }
+  if (kind === 'my_phone') {
+    const m = text.match(/(?:\+?86)?1[3-9]\d{9}/);
+    if (m) candidates.push(m[0]);
+  }
+  if (kind === 'my_feishu_id' || kind === 'contact') {
+    const m = text.match(/\b(?:ou|oc)_[A-Za-z0-9]{16,}\b/);
+    if (m) candidates.push(m[0]);
+  }
+  for (const c of candidates) {
+    const valid = validateStructuredValue(kind, c);
+    if (valid) return valid;
+  }
+  return null;
+}
+
+/**
+ * 校验并归一化一组结构化字段
+ *
+ * 守护规则（写入唯一出口，所有写路径经此）：
+ * 1. kind 不合法 → 整组视为普通记忆（返回 null）
+ * 2. owner 缺省时：单值身份默认 self，contact 必须显式给 owner
+ * 3. value 格式按 kind 校验，非法 → 返回 null（宁可降级为普通记忆，不留脏数据）
+ * 4. contact 必须有 label；单值身份忽略 label（固定 null）
+ */
+export function normalizeStructuredFields(fields: {
+  kind?: string | null;
+  value?: string | null;
+  owner?: string | null;
+  label?: string | null;
+}): { kind: string; value: string; owner: string | null; label: string | null } | null {
+  const kind = fields.kind?.trim().toLowerCase();
+  if (!kind || !(MEMORY_KINDS as readonly string[]).includes(kind)) return null;
+
+  const value = validateStructuredValue(kind, fields.value ?? '');
+  if (!value) return null;
+
+  const owner = fields.owner?.trim();
+  const label = fields.label?.trim();
+
+  if (kind === 'contact') {
+    // 多值联系人：必须知道"是谁的"（owner）和"怎么称呼"（label），缺一降级
+    if (!owner || !label) return null;
+    return { kind, value, owner, label };
+  }
+  // 单值身份：owner 固定 self（用户自己的邮箱/手机/飞书），label 不适用
+  return { kind, value, owner: 'self', label: null };
+}
+
 /**
  * 三路结果按记忆 id 去重合并（①核心 → ②检索 → ③兜底 优先级递减），
  * 超出 Token 预算时按优先级截断（预算内条数不固定——企业级通行做法）
@@ -93,6 +212,123 @@ export class MemoryService {
       take: limit,
     });
     return memories.map((m) => m.content);
+  }
+
+  // ==================== 结构化身份读取（记忆结构化方案·第一期） ====================
+
+  /**
+   * 按 kind 精确查询用户的结构化身份值（如"用户本人的邮箱"）
+   *
+   * 确定性查表：无正则猜测、无向量检索、无 LLM 参与。
+   * 排序规则 importance DESC, updatedAt DESC：重要性高的优先
+   * （用户手动标记的邮箱优先于随口一提的），同级取最新的。
+   *
+   * @param kind 结构化类型（my_email / my_phone / my_feishu_id）
+   * @param label 可选，仅 kind=contact 时使用（按联系人标签精确匹配）
+   * @param owner 可选，contact 场景按归属人过滤；单值身份由内部固定 self
+   * @returns 归一化 value；用户没有该类结构化记忆时返回 null
+   */
+  async getStructuredValue(
+    userId: string,
+    kind: string,
+    label?: string,
+    owner?: string,
+  ): Promise<string | null> {
+    // 用 Record 构造 where：contact 的 owner/label 可能为 null（TypeORM FindOptionsWhere
+    // 不接受 string|null 联合类型直接赋值），实体列本身 nullable，null 等值匹配语义正确
+    const where: Record<string, unknown> = { userId, kind };
+    if (label !== undefined) {
+      where.label = label;
+      if (owner !== undefined) where.owner = owner;
+    } else {
+      // 单值身份查询不限定 owner：写入口已保证单值 kind 的 owner 固定 self
+      where.owner = 'self';
+    }
+    const memory = await this.userMemoryRepository.findOne({
+      where,
+      order: { importance: 'DESC', updatedAt: 'DESC' },
+    });
+    return memory?.value ?? null;
+  }
+
+  /**
+   * 结构化写入唯一出口：单值身份 UPSERT（同 kind 覆盖旧值），多值 contact 新建
+   *
+   * 为什么收口在这里：单值 kind（如 my_email）在同一用户下只能有一条生效，
+   * 直接 create+save 会积累历史邮箱导致查询歧义。所有写路径（提取/手动添加/
+   * 编辑）涉及结构化字段时必须走本方法。
+   *
+   * @returns 落库后的记忆；fields 守护失败返回 null（调用方按普通记忆处理）
+   */
+  async upsertStructuredMemory(
+    userId: string,
+    fields: {
+      content: string;
+      kind?: string | null;
+      value?: string | null;
+      owner?: string | null;
+      label?: string | null;
+      importance?: number;
+      sourceSessionId?: string;
+    },
+  ): Promise<UserMemory | null> {
+    const normalized = normalizeStructuredFields(fields);
+    if (!normalized) return null;
+
+    if (normalized.kind === 'contact') {
+      // 多值联系人：同 (userId, kind, owner, label) 覆盖（改电话号码场景）
+      // Record 构造规避 FindOptionsWhere 对 nullable 列的联合类型限制
+      const where: Record<string, unknown> = {
+        userId,
+        kind: 'contact',
+        owner: normalized.owner,
+        label: normalized.label,
+      };
+      const existing = await this.userMemoryRepository.findOne({ where });
+      if (existing) {
+        const contentChanged = existing.content !== fields.content;
+        existing.content = fields.content;
+        existing.value = normalized.value;
+        // 与单值身份同一语义：手动标记的重要性不被后续提取覆盖回去
+        existing.importance = Math.max(existing.importance, fields.importance ?? 3);
+        const saved = await this.userMemoryRepository.save(existing);
+        await this.syncVectorAfterWrite(saved, contentChanged);
+        return saved;
+      }
+    } else {
+      // 单值身份：同 (userId, kind, owner='self') 只保留一条，覆盖旧值
+      const where: Record<string, unknown> = {
+        userId,
+        kind: normalized.kind,
+        owner: 'self',
+      };
+      const existing = await this.userMemoryRepository.findOne({ where });
+      if (existing) {
+        const contentChanged = existing.content !== fields.content;
+        existing.content = fields.content;
+        existing.value = normalized.value;
+        // 单值身份用 max(importance)：用户手动标记 5 的邮箱不被后续提取的 3 覆盖回去
+        existing.importance = Math.max(existing.importance, fields.importance ?? 3);
+        const saved = await this.userMemoryRepository.save(existing);
+        await this.syncVectorAfterWrite(saved, contentChanged);
+        return saved;
+      }
+    }
+
+    const memory = this.userMemoryRepository.create({
+      content: fields.content,
+      category: 'fact',
+      importance: fields.importance ?? 3,
+      userId,
+      sourceSessionId: fields.sourceSessionId,
+      kind: normalized.kind,
+      value: normalized.value,
+      owner: normalized.owner,
+      label: normalized.label,
+    });
+    const saved = await this.userMemoryRepository.save(memory);
+    await this.syncVectorAfterWrite(saved, true);
+    return saved;
   }
 
   // ==================== 注入链路：三级瀑布 ====================
@@ -506,14 +742,35 @@ export class MemoryService {
 
       for (const action of mergeActions) {
         if (action.action === 'new') {
+          const src = newMemories.find((m) => m.content === action.newMemory);
+          // 结构化身份（第二期）：guard 校验通过的字段走 UPSERT 出口（单值覆盖/多值按 key）；
+          // 单值身份 UPSERT 后仍需落一条普通 content 记忆吗？不需要——UPSERT 覆盖的
+          // 行本身携带 content（已更新为本次提取文本），向量同步在出口内完成
+          if (action.structured?.kind) {
+            const upserted = await this.upsertStructuredMemory(userId, {
+              content: action.newMemory,
+              kind: action.structured.kind,
+              value: action.structured.value,
+              owner: action.structured.owner,
+              label: action.structured.label,
+              importance: src?.importance,
+              sourceSessionId: sessionId,
+            });
+            if (upserted) {
+              addedCount++;
+              continue;
+            }
+            // UPSERT 失败（极端：guard 与 normalize 口径漂移）→ 降级为普通记忆，不留脏数据
+            logger.warn('结构化记忆 UPSERT 失败，降级为普通记忆', {
+              module: 'MemoryService',
+              kind: action.structured.kind,
+              content: action.newMemory.slice(0, 50),
+            });
+          }
           const memory = this.userMemoryRepository.create({
             content: action.newMemory,
-            category:
-              newMemories.find((m) => m.content === action.newMemory)
-                ?.category || 'fact',
-            importance:
-              newMemories.find((m) => m.content === action.newMemory)
-                ?.importance || 3,
+            category: src?.category || 'fact',
+            importance: src?.importance || 3,
             sourceSessionId: sessionId,
             userId,
           });
@@ -527,6 +784,39 @@ export class MemoryService {
         ) {
           const existing = existingMemories[action.existingMemoryIndex];
           if (existing) {
+            // 结构化 update：已存在行本身是结构化行（或新内容带结构化字段）→ 走 UPSERT
+            // 保证单值语义（覆盖 value 而非新增一行）
+            if (action.structured?.kind || existing.kind) {
+              // value 真相规则：LLM 字段优先；缺失/失联（merge 转述导致 content 键匹配
+              // 失败）时从最终文本确定性重取——否则 content 说新邮箱、value 留旧邮箱
+              const kind = action.structured?.kind ?? existing.kind;
+              const value =
+                action.structured?.value ??
+                (kind ? extractStructuredValueFromText(kind, action.newMemory) : null) ??
+                (existing.kind === kind ? existing.value : null);
+              const upserted = await this.upsertStructuredMemory(userId, {
+                content: action.newMemory,
+                kind,
+                value,
+                owner: action.structured?.owner ?? existing.owner,
+                label: action.structured?.label ?? existing.label,
+                importance: Math.max(
+                  existing.importance,
+                  newMemories.find((m) => m.content === action.newMemory)
+                    ?.importance || 3,
+                ),
+              });
+              if (upserted) {
+                updatedCount++;
+                continue;
+              }
+              // UPSERT 失败 → 降级走普通 update（下方原逻辑），不中断
+              logger.warn('结构化记忆 update UPSERT 失败，降级为普通更新', {
+                module: 'MemoryService',
+                memoryId: existing.id,
+                kind: action.structured?.kind ?? existing.kind,
+              });
+            }
             await this.userMemoryRepository.update(
               { id: existing.id },
               {
@@ -568,13 +858,36 @@ export class MemoryService {
 
   /**
    * 手动添加一条用户记忆（写穿：MySQL 落库 → 向量同步）
+   *
+   * 第二期：可选结构化字段。kind/value 通过守护时走结构化出口
+   * （单值 UPSERT / contact 按 key 覆盖）；守护失败按普通记忆落库（content 保留）
    */
   async addUserMemory(
     content: string,
     category: string,
     importance: number,
     userId: string = 'default',
+    structured?: {
+      kind?: string | null;
+      value?: string | null;
+      owner?: string | null;
+      label?: string | null;
+    },
   ): Promise<UserMemory> {
+    // 尝试结构化：成功 = 单值 UPSERT 或 contact 覆盖/新建（返回值必非 null）
+    if (structured?.kind) {
+      const upserted = await this.upsertStructuredMemory(userId, {
+        content,
+        ...structured,
+        importance,
+      });
+      if (upserted) return upserted;
+      // 守护失败（value 格式非法等）→ 降级为普通记忆，content 不丢
+      logger.warn('手动添加记忆：结构化字段校验失败，降级为普通记忆', {
+        module: 'MemoryService',
+        kind: structured.kind,
+      });
+    }
     const memory = this.userMemoryRepository.create({
       content,
       category: guardCategory(category) ?? 'fact',
@@ -614,7 +927,12 @@ export class MemoryService {
   /**
    * 更新一条用户记忆（写穿分档：内容变更 re-embed；仅属性变更只更新 metadata）
    *
+   * 第二期：可选结构化字段。传 kind 时：守护通过 → 走 upsertStructuredMemory
+   * （保持单值语义，value 变更触发 re-embed）；守护失败 → 抛错回传用户
+   * （编辑是用户显式操作，静默降级会让用户误以为邮箱已改成功——这里必须吵闹）
+   *
    * @throws 记忆不存在/不属于该用户时抛错（防止跨用户修改他人记忆）
+   * @throws 结构化字段守护失败时抛错（value 格式非法等）
    */
   async updateUserMemory(
     id: number,
@@ -622,12 +940,49 @@ export class MemoryService {
     content?: string,
     category?: string,
     importance?: number,
+    structured?: {
+      kind?: string | null;
+      value?: string | null;
+      owner?: string | null;
+      label?: string | null;
+    },
   ): Promise<UserMemory> {
     const memory = await this.userMemoryRepository.findOne({
       where: { id, userId },
     });
     if (!memory) {
       throw new Error('记忆不存在');
+    }
+
+    // 用户显式编辑结构化字段：校验失败必须抛错而不是静默降级（与提取链路
+    // "降级为普通记忆"不同的原因：提取是低置信自动行为，编辑是高置信显式操作）
+    if (structured?.kind) {
+      const finalContent = content ?? memory.content;
+      const upserted = await this.upsertStructuredMemory(userId, {
+        content: finalContent,
+        ...structured,
+        importance: importance ?? memory.importance,
+      });
+      if (upserted) {
+        // UPSERT 覆盖到别的行（同 kind 已存在另一条）→ 删除当前旧行避免双邮箱
+        if (upserted.id !== memory.id) {
+          await this.userMemoryRepository.delete({ id: memory.id });
+          try {
+            await deleteMemoryVector(memory.id);
+          } catch (e: any) {
+            logger.error('结构化合并后删除旧记忆向量失败（孤儿，待重建清理）', {
+              module: 'MemoryService',
+              memoryId: memory.id,
+              error: e.message,
+            });
+          }
+        }
+        return upserted;
+      }
+      throw new Error(
+        '结构化字段校验失败：kind 必须是 my_email/my_phone/my_feishu_id/contact，' +
+          'value 必须是符合该类型的完整值（如邮箱需含域名），contact 需要 owner 和 label',
+      );
     }
 
     const contentChanged = content !== undefined && content !== memory.content;
@@ -643,12 +998,23 @@ export class MemoryService {
       memory.category = guardCategory(category) ?? memory.category;
     }
     if (importance !== undefined) memory.importance = importance;
+    // value 真相规则（与提取链路同源）：结构化行的 content 被改写时，从新文本
+    // 确定性重取 value——用户把"邮箱是 a@qq.com"改成 b@qq.com，value 必须跟
+    // 着变；新文本没有合法值（如改成了不含地址的描述）则保留旧值不猜
+    let valueChanged = false;
+    if (memory.kind && contentChanged) {
+      const recovered = extractStructuredValueFromText(memory.kind, memory.content);
+      if (recovered && recovered !== memory.value) {
+        memory.value = recovered;
+        valueChanged = true;
+      }
+    }
     const saved = await this.userMemoryRepository.save(memory);
 
     if (contentChanged) {
-      // 内容变 = "意思"变 = 重新 embed
+      // 内容变 = "意思"变 = 重新 embed（value 跟变时 metadata 同步在写穿内完成）
       await this.syncVectorAfterWrite(saved, true);
-    } else if (attrsChanged) {
+    } else if (attrsChanged || valueChanged) {
       // 仅属性变：换标签不重算指纹（零嵌入成本，方案 §4.4）
       await this.syncVectorAfterWrite(saved, false);
     }

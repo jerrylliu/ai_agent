@@ -95,6 +95,7 @@ import { setDocQaDataSource } from './fundamentals/doc-qa/index.js';
 import { setKbOpsDataSource, setKbOpsFixerServices } from './fundamentals/kb-ops/index.js';
 import { initFavoriteOps } from './fundamentals/tools/favorite-ops.js';
 import { initGenerateDocumentTool } from './fundamentals/tools/generate-document.js';
+import { initSendNotificationStructuredResolver } from './fundamentals/tools/send-notification.js';
 import { config } from './fundamentals/config.js';
 import { logger } from './fundamentals/logger.js';
 import { startFeishuWsClient } from './fundamentals/feishu-ws-client.js';
@@ -270,6 +271,7 @@ export class AppModule implements OnModuleInit {
     private readonly knowledgeSourceService: KnowledgeSourceService,
     private readonly evaluationService: EvaluationService,
     private readonly generatedDocumentService: GeneratedDocumentService,
+    private readonly memoryService: MemoryService,
     private readonly appService: AppService,
     private readonly dataSource: DataSource,
     @InjectRepository(FeishuChatSession)
@@ -294,6 +296,11 @@ export class AppModule implements OnModuleInit {
     });
 
     initManageSession(this.sessionService);
+    // 注入结构化身份查询器：send_notification 收件人缺失/占位符时按 userId+kind
+    // 精确查 user_memory（如 my_email），根治"发到我的邮箱"反问用户（2026-12-27 线上）
+    initSendNotificationStructuredResolver((userId, kind) =>
+      this.memoryService.getStructuredValue(userId, kind),
+    );
     // 注入工具调用指标持久化回调
     setToolUsageCallback((data) => this.toolUsageService.saveToolUsage(data));
     // 注入 DocumentService 到文档操作工具

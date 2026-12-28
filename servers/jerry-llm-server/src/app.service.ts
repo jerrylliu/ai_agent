@@ -75,6 +75,7 @@ export class AppService {
     // 语义几乎为零，拼上近期轮次才能保证召回（方案 §5.2）；纯图片消息
     // message 为空 → getMemoriesForInjection 内部跳过向量层走 ①+③
     let memoryTexts: string[] = [];
+    let structuredIdentity: string | null = null;
     if (memoryEnabled !== false && injectMemory !== false) {
       const recentTurns = (history ?? [])
         .slice(-2)
@@ -91,6 +92,29 @@ export class AppService {
           retrievalQuery,
         );
       memoryTexts = texts;
+
+      // 结构化身份区块（记忆结构化方案·第一期）：按 kind 精确查表，
+      // 确定性注入——回答"我的邮箱"与 send_notification 收件人共用同一真相，
+      // 不经过三级瀑布的概率链路。查询失败静默（不阻断聊天主链路）
+      try {
+        const [email, phone, feishuId] = await Promise.all([
+          this.memoryService.getStructuredValue(userId, 'my_email'),
+          this.memoryService.getStructuredValue(userId, 'my_phone'),
+          this.memoryService.getStructuredValue(userId, 'my_feishu_id'),
+        ]);
+        const lines: string[] = [];
+        if (email) lines.push(`- 邮箱：${email}`);
+        if (phone) lines.push(`- 手机：${phone}`);
+        if (feishuId) lines.push(`- 飞书 ID：${feishuId}`);
+        if (lines.length > 0) {
+          structuredIdentity = lines.join('\n');
+        }
+      } catch (e: any) {
+        logger.warn('结构化身份查询失败，跳过身份区块注入', {
+          module: 'AppService',
+          error: e?.message || String(e),
+        });
+      }
     }
 
     await promptInvoke(
@@ -194,6 +218,7 @@ export class AppService {
           );
         }
       },
+      structuredIdentity,
     );
   }
 

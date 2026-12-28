@@ -42,7 +42,9 @@ export const manageSessionParamsSchema = z.object({
   keyword: z
     .string()
     .optional()
-    .describe('搜索关键词（search 时使用，按标题模糊匹配）'),
+    .describe(
+      '搜索关键词（search 时使用，仅按会话标题模糊匹配，不搜索对话内容）',
+    ),
   tag: z.string().optional().describe('标签名称（add_tag/remove_tag 时使用）'),
   category: z.string().optional().describe('分类名称（set_category 时使用）'),
 });

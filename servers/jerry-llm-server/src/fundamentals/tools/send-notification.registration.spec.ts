@@ -81,6 +81,8 @@ import {
 import {
   executeSendNotification,
   validateSendNotificationConfig,
+  initSendNotificationStructuredResolver,
+  isPlaceholderRecipient,
 } from './send-notification';
 import {
   uploadImage as feishuUploadImage,
@@ -310,5 +312,116 @@ describe('磁盘报告守卫', () => {
     const result = await executeSendNotification(validParams, ctx);
     expect(result.success).toBe(true);
     expect(ctx.deliveryPlans).toHaveLength(1);
+  });
+});
+
+describe('isPlaceholderRecipient 占位符检测', () => {
+  it('纯中文占位词（用户邮箱/我的邮箱）返回 true', () => {
+    expect(isPlaceholderRecipient('用户邮箱')).toBe(true);
+    expect(isPlaceholderRecipient('我的邮箱')).toBe(true);
+    expect(isPlaceholderRecipient('')).toBe(true);
+  });
+
+  it('合法邮箱地址返回 false', () => {
+    expect(isPlaceholderRecipient('user@qq.com')).toBe(false);
+  });
+
+  it('残留中文的收件人（描述性占位）返回 true', () => {
+    expect(isPlaceholderRecipient('张三 user@qq.com')).toBe(true);
+  });
+});
+
+describe('send_notification 结构化收件人解析（按 kind 查表）', () => {
+  afterEach(() => {
+    // 还原全局解析器，避免污染其他用例
+    initSendNotificationStructuredResolver(async () => null);
+  });
+
+  it('模型传占位符"用户邮箱"时，按 userId+kind 查表解析本人邮箱并登记计划', async () => {
+    initSendNotificationStructuredResolver(async (userId, kind) =>
+      userId === '1' && kind === 'my_email' ? '2656280677@qq.com' : null,
+    );
+    const ctx = makeContext({ userId: '1' });
+
+    const result = await executeSendNotification(
+      { ...validParams, recipients: ['用户邮箱'] },
+      ctx,
+    );
+
+    expect(result.success).toBe(true);
+    expect(result.planRegistered).toBe(true);
+    expect(ctx.deliveryPlans[0].recipients).toEqual(['2656280677@qq.com']);
+  });
+
+  it('email 通道收件人缺失时同样按 my_email 查表兜底', async () => {
+    initSendNotificationStructuredResolver(async (userId, kind) =>
+      userId === '1' && kind === 'my_email' ? 'fallback@qq.com' : null,
+    );
+    const ctx = makeContext({ userId: '1' });
+
+    const result = await executeSendNotification(
+      { ...validParams, recipients: undefined },
+      ctx,
+    );
+
+    expect(result.success).toBe(true);
+    expect(ctx.deliveryPlans[0].recipients).toEqual(['fallback@qq.com']);
+  });
+
+  it('feishu 通道按 my_feishu_id 查表（而非邮箱）', async () => {
+    initSendNotificationStructuredResolver(async (userId, kind) =>
+      userId === '1' && kind === 'my_feishu_id'
+        ? 'ou_' + 'a'.repeat(16)
+        : null,
+    );
+    const ctx = makeContext({ userId: '1' });
+
+    const result = await executeSendNotification(
+      { ...validParams, channel: 'feishu', recipients: ['用户'] },
+      ctx,
+    );
+
+    expect(result.success).toBe(true);
+    expect(ctx.deliveryPlans[0].recipients?.[0]).toMatch(/^ou_/);
+  });
+
+  it('用户已显式给出合法邮箱时不查表（显式地址优先）', async () => {
+    const resolver = jest.fn(async () => 'should-not-be-used@qq.com');
+    initSendNotificationStructuredResolver(resolver);
+    const ctx = makeContext({ userId: '1' });
+
+    await executeSendNotification(
+      { ...validParams, recipients: ['explicit@qq.com'] },
+      ctx,
+    );
+
+    expect(resolver).not.toHaveBeenCalled();
+    expect(ctx.deliveryPlans[0].recipients).toEqual(['explicit@qq.com']);
+  });
+
+  it('查表无结果时保持原 recipients（由上层提示用户补充）', async () => {
+    initSendNotificationStructuredResolver(async () => null);
+    const ctx = makeContext({ userId: '1' });
+
+    const result = await executeSendNotification(
+      { ...validParams, recipients: ['用户邮箱'] },
+      ctx,
+    );
+
+    expect(result.success).toBe(true);
+    expect(ctx.deliveryPlans[0].recipients).toEqual(['用户邮箱']);
+  });
+
+  it('无 userId 上下文时不触发解析', async () => {
+    const resolver = jest.fn(async () => 'x@qq.com');
+    initSendNotificationStructuredResolver(resolver);
+    const ctx = makeContext({ userId: undefined });
+
+    await executeSendNotification(
+      { ...validParams, recipients: ['用户邮箱'] },
+      ctx,
+    );
+
+    expect(resolver).not.toHaveBeenCalled();
   });
 });

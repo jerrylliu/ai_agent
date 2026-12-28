@@ -34,7 +34,15 @@ const CATEGORY_COLORS: Record<string, string> = {
   fact: 'bg-blue-100 text-blue-700 dark:bg-blue-900/40 dark:text-blue-300',
   decision: 'bg-orange-100 text-orange-700 dark:bg-orange-900/40 dark:text-orange-300',
   context: 'bg-green-100 text-green-700 dark:bg-green-900/40 dark:text-green-300',
-  skill: 'bg-pink-100 text-pink-700 dark:bg-pink-900/40 dark:text-pink-300',
+  skill: 'bg-pink-100 text-pink-900/40 dark:bg-pink-900/40 dark:text-pink-300',
+};
+
+/** 结构化身份类型的中文名（记忆结构化·第二期） */
+const KIND_LABELS: Record<string, string> = {
+  my_email: '我的邮箱',
+  my_phone: '我的手机',
+  my_feishu_id: '我的飞书',
+  contact: '联系人',
 };
 
 const MemorySummaryDialog: React.FC<MemorySummaryDialogProps> = ({ open, onClose, currentSessionId }) => {
@@ -52,6 +60,8 @@ const MemorySummaryDialog: React.FC<MemorySummaryDialogProps> = ({ open, onClose
   const [editingId, setEditingId] = useState<number | null>(null);
   const [editContent, setEditContent] = useState('');
   const [editCategory, setEditCategory] = useState('');
+  // 编辑结构化值（身份记忆显示"字段名 = 值"，可修改 value）
+  const [editValue, setEditValue] = useState('');
   const [savingEdit, setSavingEdit] = useState(false);
   // 向量同步：全部重建进行中 / 单条补传进行中的记忆 id 集合
   const [rebuilding, setRebuilding] = useState(false);
@@ -172,6 +182,7 @@ const MemorySummaryDialog: React.FC<MemorySummaryDialogProps> = ({ open, onClose
     setEditingId(memory.id);
     setEditContent(memory.content);
     setEditCategory(memory.category);
+    setEditValue(memory.value ?? '');
   };
 
   // 取消编辑
@@ -179,6 +190,7 @@ const MemorySummaryDialog: React.FC<MemorySummaryDialogProps> = ({ open, onClose
     setEditingId(null);
     setEditContent('');
     setEditCategory('');
+    setEditValue('');
   };
 
   // 保存编辑
@@ -186,11 +198,31 @@ const MemorySummaryDialog: React.FC<MemorySummaryDialogProps> = ({ open, onClose
     if (!editContent.trim()) return;
     setSavingEdit(true);
     try {
-      const result = await updateUserMemory(id, editContent, editCategory);
-      if (result.success && result.memory) {
-        setMemories(prev => prev.map(m => m.id === id ? result.memory : m));
+      const editing = memories.find(m => m.id === id);
+      // 结构化记忆（kind 非空）：把 value 一并提交；value 被清空则不传 kind（保持普通记忆不可行，
+      // 身份行必须带合法 value，所以此处禁止清空 value）
+      const isStructured = !!editing?.kind;
+      if (isStructured && !editValue.trim()) {
+        console.warn('身份记忆的值不能为空');
+        setSavingEdit(false);
+        return;
       }
-      setEditingId(null);
+      const result = await updateUserMemory(
+        id,
+        editContent,
+        editCategory,
+        undefined,
+        isStructured
+          ? { kind: editing!.kind!, value: editValue.trim(), owner: editing!.owner ?? undefined, label: editing!.label ?? undefined }
+          : undefined,
+      );
+      if (result.success && result.memory) {
+        setMemories(prev => prev.map(m => m.id === id ? result.memory! : m));
+        setEditingId(null);
+      } else {
+        // 编辑是显式操作：校验失败必须反馈给用户，不能静默
+        console.error('更新记忆失败:', result.message);
+      }
     } catch (error) {
       console.error('更新记忆失败:', error);
     } finally {
@@ -348,6 +380,21 @@ const MemorySummaryDialog: React.FC<MemorySummaryDialogProps> = ({ open, onClose
                         className="w-full px-3 py-2 text-sm rounded-md border border-primary bg-background text-foreground resize-none focus:outline-none focus:ring-2 focus:ring-ring cyberpunk-ms-input"
                         rows={2}
                       />
+                      {/* 结构化身份值编辑：身份记忆必须带合法 value（空值禁止保存） */}
+                      {memory.kind && (
+                        <div className="flex items-center space-x-2">
+                          <span className="text-xs text-muted-foreground shrink-0">
+                            {KIND_LABELS[memory.kind] ?? memory.kind}
+                            {memory.owner && memory.owner !== 'self' ? `（${memory.owner}）` : ''}
+                          </span>
+                          <input
+                            value={editValue}
+                            onChange={(e) => setEditValue(e.target.value)}
+                            placeholder="精确值（如邮箱地址）"
+                            className="flex-1 px-3 py-1.5 text-sm rounded-md border border-primary bg-background text-foreground focus:outline-none focus:ring-2 focus:ring-ring cyberpunk-ms-input"
+                          />
+                        </div>
+                      )}
                       <div className="flex items-center justify-between">
                         <select
                           value={editCategory}
@@ -360,7 +407,7 @@ const MemorySummaryDialog: React.FC<MemorySummaryDialogProps> = ({ open, onClose
                         </select>
                         <div className="flex items-center space-x-2">
                           <Button variant="ghost" size="sm" onClick={cancelEdit}>取消</Button>
-                          <Button size="sm" onClick={() => handleSaveEdit(memory.id)} disabled={savingEdit || !editContent.trim()}>
+                          <Button size="sm" onClick={() => handleSaveEdit(memory.id)} disabled={savingEdit || !editContent.trim() || (!!memory.kind && !editValue.trim())}>
                             {savingEdit ? <Loader2 className="h-4 w-4 animate-spin" /> : <Check className="h-4 w-4 mr-1" />}
                             保存
                           </Button>
@@ -378,6 +425,14 @@ const MemorySummaryDialog: React.FC<MemorySummaryDialogProps> = ({ open, onClose
                           <span className={`inline-flex items-center px-2 py-0.5 rounded text-xs font-medium cyberpunk-ms-badge ${CATEGORY_COLORS[memory.category] || 'bg-muted text-muted-foreground'}`}>
                             {CATEGORY_LABELS[memory.category] || memory.category}
                           </span>
+                          {/* 结构化身份徽标：显示类型 + 归属（如"我的邮箱""联系人·兆恒"） */}
+                          {memory.kind && (
+                            <span className="inline-flex items-center px-2 py-0.5 rounded text-xs font-medium bg-cyan-100 text-cyan-700 dark:bg-cyan-900/40 dark:text-cyan-300">
+                              {KIND_LABELS[memory.kind] ?? memory.kind}
+                              {memory.owner && memory.owner !== 'self' ? `·${memory.owner}` : ''}
+                              {memory.label && memory.kind === 'contact' ? `·${memory.label}` : ''}
+                            </span>
+                          )}
                           <span className="text-xs text-muted-foreground cyberpunk-ms-subtext">
                             重要度: {memory.importance}
                           </span>

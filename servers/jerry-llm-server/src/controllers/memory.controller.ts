@@ -44,7 +44,8 @@ export class MemoryController {
 
   /**
    * POST /memory/memories
-   * 手动添加一条用户记忆
+   * 手动添加一条用户记忆（可选结构化字段：kind/value/owner/label，
+   * 校验失败自动降级为普通记忆，content 不丢）
    */
   @Post('memories')
   async addUserMemory(
@@ -54,6 +55,10 @@ export class MemoryController {
       category?: string;
       importance?: number;
       userId?: string;
+      kind?: string;
+      value?: string;
+      owner?: string;
+      label?: string;
     },
     @Req() req: any,
   ) {
@@ -66,6 +71,14 @@ export class MemoryController {
       body.category || 'fact',
       body.importance || 3,
       effectiveUserId,
+      body.kind
+        ? {
+            kind: body.kind,
+            value: body.value,
+            owner: body.owner,
+            label: body.label,
+          }
+        : undefined,
     );
     return { success: true, memory };
   }
@@ -83,12 +96,22 @@ export class MemoryController {
 
   /**
    * PUT /memory/memories/:id
-   * 更新指定记忆的内容、分类或重要性
+   * 更新指定记忆的内容、分类、重要性或结构化字段（kind/value/owner/label）。
+   * 结构化字段校验失败返回 success:false + 具体原因（编辑是显式操作，必须吵闹）
    */
   @Put('memories/:id')
   async updateUserMemory(
     @Param('id') id: string,
-    @Body() body: { content: string; category?: string; importance?: number },
+    @Body()
+    body: {
+      content: string;
+      category?: string;
+      importance?: number;
+      kind?: string;
+      value?: string;
+      owner?: string;
+      label?: string;
+    },
     @Req() req: any,
   ) {
     if (!body.content) {
@@ -101,6 +124,14 @@ export class MemoryController {
         body.content,
         body.category,
         body.importance,
+        body.kind
+          ? {
+              kind: body.kind,
+              value: body.value,
+              owner: body.owner,
+              label: body.label,
+            }
+          : undefined,
       );
       return { success: true, memory };
     } catch (error: any) {

@@ -219,6 +219,45 @@ function normalizeRecipient(raw: string): string {
 const EMAIL_STRICT_RE =
   /^[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}$/;
 
+// ==================== 收件人结构化解析（记忆结构化方案·第一期） ====================
+//
+// 背景（2026-12-27 线上）：用户说"把图片发到我的邮箱"时，模型因为请求里没直接写出地址
+// 就反问用户。根因：聊天链路收件人完全赌模型去读记忆，服务端没有解析兜底。
+//
+// 第一版实现（正则从自由文本记忆里猜"哪个邮箱是本人"）已被否决——不可靠。
+// 根治方案：user_memory 结构化（kind/value/owner 列），收件人按 kind 精确查表。
+// 解析器由 AppModule.onModuleInit 注入 MemoryService.getStructuredValue，
+// 工具层不直接依赖 Nest 容器（沿用 initManageSession 等既有注入模式）。
+
+/** 结构化身份查询器：userId + kind → 归一化 value（查不到返回 null） */
+let structuredValueResolver:
+  | ((userId: string, kind: string) => Promise<string | null>)
+  | null = null;
+
+export function initSendNotificationStructuredResolver(
+  resolver: (userId: string, kind: string) => Promise<string | null>,
+): void {
+  structuredValueResolver = resolver;
+}
+
+/** 收件人占位符检测：模型没拿到真实地址时会传入的典型占位词（测试与未来扩展用） */
+export function isPlaceholderRecipient(raw: string): boolean {
+  const cleaned = raw.trim();
+  if (!cleaned) return true;
+  // 含 @ 才可能是真实地址；纯中文占位（"用户邮箱""我的邮箱"）一律视为占位符
+  if (!cleaned.includes('@')) return true;
+  // 含中文 = "张三 <user@qq.com>" 已被归一化拆出，剩余中文说明是描述性占位
+  if (/[\u4e00-\u9fa5]/.test(cleaned)) return true;
+  return false;
+}
+
+/** 日志脱敏：保留邮箱前 2 位与域名 */
+function maskEmail(email: string): string {
+  const at = email.indexOf('@');
+  if (at <= 0) return '***';
+  return `${email.slice(0, Math.min(2, at))}***${email.slice(at)}`;
+}
+
 // 单个附件 schema：filename 必填，url / content / cid 均可选
 const sendNotificationAttachmentSchema = z.object({
   filename: z
@@ -1497,6 +1536,45 @@ export async function executeSendNotification(
       });
     }
     params.recipients = normalized;
+  }
+
+  // ==================== 收件人结构化解析（按 kind 查表，非正则猜测） ====================
+  // email/feishu 通道没有任何合法收件人（缺失或占位符）时，按 userId+kind 精确查
+  // user_memory 结构化字段。查询不到才把错误回传给 LLM 请用户补充——
+  // 保证"发到我的邮箱"在记忆里登记过邮箱时一定能发出。
+  if (context?.userId && structuredValueResolver) {
+    const recipients = params.recipients ?? [];
+    // 合法性判定：email 通道要求至少一个严格邮箱；feishu 通道要求至少一个
+    // 非"中文占位"收件人（ou_/oc_ 前缀或纯 ASCII ID）。占位符（"用户邮箱""用户"）
+    // 是模型没拿到真实地址的信号，必须触发查表，不能当有效收件人放行
+    const hasValid =
+      params.channel === 'email'
+        ? recipients.some((r) => EMAIL_STRICT_RE.test(r))
+        : recipients.some((r) => !isPlaceholderRecipient(r));
+    if (!hasValid) {
+      // 占位符/缺失时按通道映射 kind：email→my_email；feishu→my_feishu_id
+      const kind =
+        params.channel === 'feishu' ? 'my_feishu_id' : 'my_email';
+      try {
+        const resolved = await structuredValueResolver(context.userId, kind);
+        if (resolved) {
+          logger.info('send_notification：收件人缺失/为占位符，按结构化记忆解析', {
+            module: 'Tool:SendNotification',
+            userId: context.userId,
+            kind,
+            before: recipients,
+            resolved: maskEmail(resolved),
+          });
+          params.recipients = [resolved];
+        }
+      } catch (e: any) {
+        logger.warn('send_notification：结构化收件人查询失败', {
+          module: 'Tool:SendNotification',
+          kind,
+          error: e?.message || String(e),
+        });
+      }
+    }
   }
 
   // 自动提取正文 Markdown 图片转附件（保证"图随文走"，不依赖模型主动传 attachments）

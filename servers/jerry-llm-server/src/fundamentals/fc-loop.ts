@@ -411,6 +411,12 @@ export async function promptWithFunctionCalling(
    * 用途：交付幂等键作用域，绝不能使用会重置的 FC iteration。
    */
   turnScopeId?: string,
+  /**
+   * 结构化身份区块（记忆结构化方案·第一期）：AppService 按 kind 精确查表
+   * 拼好的确定性事实（邮箱/手机/飞书 ID）。注入位置在用户记忆区块之前，
+   * 与 send_notification 收件人解析共用同一真相源。
+   */
+  structuredIdentity?: string | null,
 ) {
   // 读取当前激活模型的元信息（厂商、是否支持多模态/FC、上下文长度等）
   const modelInfo = getModelInfo();
@@ -559,9 +565,23 @@ export async function promptWithFunctionCalling(
     });
   }
 
+  // ==================== 结构化身份区块（记忆结构化方案·第一期） ====================
+  // AppService 按 userId+kind 精确查表拼好的确定性事实。放在用户记忆区块之前：
+  // ① 位置更靠前（模型注意力权重更高）；② 语义上独立于"历史对话提取的记忆"——
+  // 这是已验证的账号级事实，模型回答"我的邮箱"和填收件人都以它为准。
+  if (structuredIdentity && structuredIdentity.trim()) {
+    fcSystemPrompt += `\n\n=== 当前用户身份（已验证的账号事实） ===\n以下是系统确认的当前用户身份信息，涉及用户本人邮箱/手机/飞书 ID 的问题必须以此为准，不得声称不知道：\n${structuredIdentity}\n=== 身份信息结束 ===`;
+    logger.info('FC模式：已注入结构化身份区块', {
+      module: 'PromptService',
+      userId,
+    });
+  }
+
   if (userMemories && userMemories.length > 0) {
     const memoryText = userMemories.map((m, i) => `${i + 1}. ${m}`).join('\n');
-    fcSystemPrompt += `\n\n=== 关于用户的记忆 ===\n以下是从历史对话中了解到的关于用户的信息，请在回答时参考：\n${memoryText}\n=== 用户记忆结束 ===`;
+    // 记忆区块必须带强约束：线上出现过模型忽略已注入记忆、改用 manage_session 搜索会话标题
+    // 无果后回答"不记得邮箱"的问题，因此明确"以本区块为准、不得用工具缺失否定记忆"
+    fcSystemPrompt += `\n\n=== 关于用户的记忆 ===\n以下是已确认的关于用户的长期记忆，涉及用户个人信息（邮箱、身份、偏好、经历等）的问题必须优先以本区块为准：\n- 只要本区块有明确记录，就直接据此回答，不得声称"不记得"或"没有记录"\n- 不得因为会话搜索（manage_session 仅匹配会话标题）、知识库检索等工具未命中，就否定本区块中的事实\n- 本区块内多条信息互相冲突时，如实说明存在冲突并全部列出，不要自行猜测\n${memoryText}\n=== 用户记忆结束 ===`;
     logger.info('FC模式：已注入用户记忆', {
       module: 'PromptService',
       memoryCount: userMemories.length,

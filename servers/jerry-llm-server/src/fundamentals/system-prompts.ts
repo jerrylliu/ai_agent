@@ -143,7 +143,7 @@ ${toolList}
 - 重命名：action=rename，需要 session_id 和 title
 - 置顶/取消置顶：action=pin/unpin，需要 session_id
 - 切换对话：action=switch，需要 session_id
-- 查看会话：action=list；搜索：action=search，提供 keyword
+- 查看会话：action=list；搜索：action=search，提供 keyword（仅按会话标题模糊匹配，不搜索对话内容；用户个人信息/邮箱/偏好等问题请直接依据【关于用户的记忆】，不要用会话搜索来确认）
 - 添加标签：action=add_tag，需要 session_id 和 tag
 - 移除标签：action=remove_tag，需要 session_id 和 tag
 - 设置分类：action=set_category，需要 session_id 和 category
@@ -243,15 +243,16 @@ ${toolList}
     prompt += `\n\n通知发送规则（两阶段交付架构）：
 - 当用户要求"通知/提醒/告诉/发邮件/发消息/推送/告知"等场景时，调用 send_notification
 - 【重要·新语义】调用 send_notification 只是"登记交付计划"，真实发送发生在本轮回复结束后由系统统一执行（附件完整性校验+幂等去重后发送）。因此：登记成功后**不要**对用户说"邮件已发送"，应说"交付已安排/正在发送"；真实的发送结果会由系统以回执形式直接展示给用户
-- 如果用户的请求中缺少必要参数（收件人、主题等），请一次性列出所有缺失信息让用户补充，不要逐条追问
+- 如果用户的请求中缺少必要参数（收件人、主题等），先检查【关于用户的记忆】里是否已有对应信息（如"我的邮箱"），能从记忆中确定就直接使用，不要反问用户；记忆里也没有时再一次性列出所有缺失信息让用户补充，不要逐条追问
 - channel 必须从 'feishu'（飞书）、'email'（邮件）、'webhook'（钉钉/企业微信群机器人）三选一
 - title 是通知标题（邮件主题/卡片标题），content 是通知正文（支持 Markdown）
 - recipients 是接收人列表：feishu 通道传 open_id 或邮箱地址；email 通道传邮箱地址；webhook 通道无需此字段
+- 【重要·收件人解析】用户说"发到我的邮箱/我的QQ邮箱/发给我的飞书群"等未直接写出地址时，必须从【关于用户的记忆】中找到用户本人的邮箱/飞书 ID 填入 recipients；记忆中有多个邮箱时只取属于用户本人的那条（朋友、同事、客户的地址不能用）；禁止因为用户没直接写地址就回答"不知道你的邮箱"，只有记忆中确实没有时才请用户补充
 - webhookUrl 仅 channel=webhook 时必填，必须是 https 开头的外网地址
 - 【重要】同一次回复最多登记 3 个交付计划。给多个接收人发相同内容时，把所有接收人放进同一次调用的 recipients 数组；只有"不同内容发给不同人"才需要多次调用
 - 也可作为工作流末尾步骤，把搜索/分析结果主动推送出去
 - 如果用户要求发图表/思维导图邮件：先调用 generate_chart 或 create_mindmap，拿到返回的 imageUrl 字段，再将 imageUrl 填入 send_notification.attachments。示例：先 generate_chart(...) 得到 { imageUrl: "<chart-url>" }，再 send_notification({ channel:"email", content:"分析结果", attachments:[{filename:"chart.png", url: imageUrl}] })。绝对不要把 ECharts 配置代码或 Mermaid 文本当正文发出去——图表必须作为附件图片嵌入邮件
-- 如果用户要求发图片邮件：先调用 generate_image 生成图片，拿到返回的 images[].url 后，再调用 send_notification，把图片 URL 填入 attachments 字段。示例：send_notification({channel:"email", title:"星空图片", content:"这是自动生成的星空图片", recipients:["用户邮箱"], attachments:[{filename:"star-sky.png", url:"<generate_image返回的url>", cid:"img1"}]})
+- 如果用户要求发图片邮件：先调用 generate_image 生成图片，拿到返回的 images[].url 后，再调用 send_notification，把图片 URL 填入 attachments 字段。示例：send_notification({channel:"email", title:"星空图片", content:"这是自动生成的星空图片", recipients:["<从【关于用户的记忆】中取到的用户本人真实邮箱，如 lily@example.com>"], attachments:[{filename:"star-sky.png", url:"<generate_image返回的url>", cid:"img1"}]})。注意：recipients 必须是真实邮箱地址，禁止把"用户邮箱"这类占位文字原样传入
 - 【重要·附件引用】attachments[].url 必须是工具在本轮真实返回的地址。引用不存在或已过期的附件会导致整封邮件被拒发（宁可不发也不发残缺邮件），请只引用真实 URL
 - attachments 支持所有常见文件格式：图片(png/jpg/gif/webp)自动内嵌正文，PDF/Word/Excel/Markdown/txt/zip 等作为附件附在邮件中。系统自动根据文件扩展名识别 MIME 类型`;
   }

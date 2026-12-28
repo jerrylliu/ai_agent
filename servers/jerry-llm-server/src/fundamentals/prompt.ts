@@ -265,6 +265,12 @@ export const promptTemplate = async (
    * 若不单独回调，刷新会话后助手侧提示会消失（用户会看到"自己问了一句没人答"）。
    */
   onShortCircuitReply?: (reply: string) => void,
+  /**
+   * 结构化身份区块（记忆结构化方案·第一期）：AppService 按 kind 精确查表拼好的
+   * "邮箱/手机/飞书 ID" 确定性事实，注入 System Prompt 供模型直接引用，
+   * 不经过三级瀑布的概率链路。null = 用户没有结构化身份记忆。
+   */
+  structuredIdentity?: string | null,
 ) => {
   // 文档块渲染为模型上下文文本（旧客户端不传该字段 → 空串，行为不变）
   const documentContext = renderDocumentContext(documentBlocks);
@@ -716,6 +722,7 @@ export const promptTemplate = async (
         documentContext,
         requestDecision,
         preparedTurn.job?.id,
+        structuredIdentity,
       );
       await settleCurrentTurnJob();
       return fcResult;
@@ -747,6 +754,7 @@ export const promptTemplate = async (
         fcFallbackKBResult,
         documentContext,
         requestDecision,
+        structuredIdentity,
       });
       await settleCurrentTurnJob();
       return ragResult;
@@ -772,6 +780,7 @@ export const promptTemplate = async (
     fcFallbackKBResult: '',
     documentContext,
     requestDecision,
+    structuredIdentity,
   });
   await settleCurrentTurnJob();
   return ragResult;

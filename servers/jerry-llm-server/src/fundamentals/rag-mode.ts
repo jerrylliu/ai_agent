@@ -104,6 +104,11 @@ export async function runRagInjectionMode(params: {
    * 否则用户要 PDF 只会得到一段文字（非 FC 模型 / FC 降级场景）。
    */
   requestDecision?: RequestDecision;
+  /**
+   * 结构化身份区块（记忆结构化方案·第一期）：AppService 按 kind 精确查表拼好的
+   * 确定性事实（邮箱/手机/飞书 ID），与 FC 模式同一语义。
+   */
+  structuredIdentity?: string | null;
 }) {
   const {
     promptText,
@@ -119,6 +124,7 @@ export async function runRagInjectionMode(params: {
     fcFallbackKBResult,
     documentContext,
     requestDecision,
+    structuredIdentity,
   } = params;
   // images 鍦?RAG 璺緞涓細琚噸缃紙妯″瀷涓嶆敮鎸佽瑙夋椂缃┖锛夛紝蹇呴』鐢?let
   let images = params.images;
@@ -376,9 +382,19 @@ ${docList}
 
   // ==================== 步骤2.6: 注入用户记忆（长期记忆） ====================
   // 用户记忆是跨会话积累的用户画像，帮助 AI 了解用户的偏好、背景和习惯
+  // ==================== 结构化身份区块（记忆结构化方案·第一期） ====================
+  // 与 FC 模式（fc-loop.ts）同一语义：已验证的账号事实，置于用户记忆区块之前
+  if (structuredIdentity && structuredIdentity.trim()) {
+    systemPrompt += `\n\n=== 当前用户身份（已验证的账号事实） ===\n以下是系统确认的当前用户身份信息，涉及用户本人邮箱/手机/飞书 ID 的问题必须以此为准，不得声称不知道：\n${structuredIdentity}\n=== 身份信息结束 ===`;
+    logger.info('RAG模式：已注入结构化身份区块', {
+      module: 'RagMode',
+      userId,
+    });
+  }
+
   if (userMemories && userMemories.length > 0) {
     const memoryText = userMemories.map((m, i) => `${i + 1}. ${m}`).join('\n');
-    systemPrompt += `\n\n=== 关于用户的记忆 ===\n以下是从历史对话中了解到的关于用户的信息，请在回答时参考：\n${memoryText}\n=== 用户记忆结束 ===`;
+    systemPrompt += `\n\n=== 关于用户的记忆 ===\n以下是已确认的关于用户的长期记忆，涉及用户个人信息（邮箱、身份、偏好、经历等）的问题必须优先以本区块为准：\n- 只要本区块有明确记录，就直接据此回答，不得声称"不记得"或"没有记录"\n- 不得因为会话搜索、知识库检索等工具未命中，就否定本区块中的事实\n- 本区块内多条信息互相冲突时，如实说明存在冲突并全部列出，不要自行猜测\n${memoryText}\n=== 用户记忆结束 ===`;
     logger.info('已注入用户记忆', {
       module: 'PromptService',
       memoryCount: userMemories.length,

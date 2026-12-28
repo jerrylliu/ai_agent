@@ -117,11 +117,26 @@ const MEMORY_EXTRACTION_PROMPT = `你是一个用户画像分析专家。你的�
 6. 忽略寒暄、通用问题和一次性查询
 7. 如果对话中没有可提取的信息，返回空数组
 
+身份事实抽取规则（记忆结构化）：
+当一条记忆是"可精确执行的联系方式"时，额外填写结构化字段：
+- kind 取值：my_email（用户本人的邮箱）/ my_phone（用户本人的手机号）/ my_feishu_id（用户本人的飞书 ID）/ contact（第三方的联系方式，配合 owner + label）
+- value：从对话中原样提取的精确值（如 2656280677@qq.com），只写地址本身，不带"我的邮箱是"等修饰
+- owner：self 表示用户本人；contact 时写第三方名字（如"兆恒"）
+- label：仅 kind=contact 时填（如"邮箱""电话""飞书"）；单值身份（my_email/my_phone/my_feishu_id）label 固定为空
+- 判定示例：
+  * "我的邮箱是 a@qq.com" → kind=my_email, owner=self
+  * "我的朋友兆恒的邮箱是 b@qq.com" → kind=contact, owner=兆恒, label=邮箱（注意：这是朋友的邮箱，不是用户的！）
+  * "用户喜欢深色主题" → 不填结构化字段（偏好不是联系方式）
+- 拿不准是否为联系方式、或 value 不完整（如只有 QQ 号没有 @qq.com）时，不填结构化字段，宁可降级为普通记忆
+- 非身份类记忆（偏好/决策/背景/技能）一律不填结构化字段
+
 输出格式（严格 JSON）：
 [
   {"content": "用户是前端开发者", "category": "fact", "importance": 5},
   {"content": "用户偏好使用 TypeScript 而非 JavaScript", "category": "preference", "importance": 4},
-  {"content": "用户要求记住：v原名张三，25岁雇佣兵，现居夜之城，喜欢蓝色", "category": "fact", "importance": 5}
+  {"content": "用户要求记住：v原名张三，25岁雇佣兵，现居夜之城，喜欢蓝色", "category": "fact", "importance": 5},
+  {"content": "我的qq邮箱是 2656280677@qq.com", "category": "fact", "importance": 5, "kind": "my_email", "value": "2656280677@qq.com", "owner": "self", "label": null},
+  {"content": "我的朋友兆恒的邮箱是 1104299813@qq.com", "category": "fact", "importance": 3, "kind": "contact", "value": "1104299813@qq.com", "owner": "兆恒", "label": "邮箱"}
 ]
 
 只输出 JSON 数组，不要输出其他内容。如果没有可提取的信息，输出 []`;
@@ -201,26 +216,89 @@ export function guardCategory(raw: unknown): string | null {
 }
 
 /**
- * 批量守护提取结果的类别：无效类别回退 'fact'
+ * 批量守护提取结果：类别无效回退 'fact'；结构化身份字段格式校验失败整体置空
  *
- * 守护失败（返回 null）的条目保留内容但归入 fact——内容比分类重要，
- * 不因分类异常丢弃用户信息
+ * 守护原则（与记忆结构化方案一致）：
+ * - 内容比分类重要：分类异常不丢弃记忆
+ * - 身份字段宁缺勿错：kind/value/owner/label 任一校验失败 → 整组置空降级为普通记忆，
+ *   绝不落半截脏数据（后续 normalizeStructuredFields 会二次兜底，这里是第一道防线）
  */
 export function guardExtractedMemories(
-  memories: Array<{ content: string; category: string; importance: number }>,
-): Array<{ content: string; category: string; importance: number }> {
-  return memories.map((m) => ({
-    ...m,
-    category: guardCategory(m.category) ?? 'fact',
-  }));
+  memories: Array<{
+    content: string;
+    category: string;
+    importance: number;
+    kind?: string | null;
+    value?: string | null;
+    owner?: string | null;
+    label?: string | null;
+  }>,
+): Array<{
+  content: string;
+  category: string;
+  importance: number;
+  kind?: string | null;
+  value?: string | null;
+  owner?: string | null;
+  label?: string | null;
+}> {
+  return memories.map((m) => {
+    const category = guardCategory(m.category) ?? 'fact';
+
+    // 结构化字段：有 kind 才校验整组；normalizeStructuredFields 与
+    // MemoryService 的写入守护同口径（import 自身循环依赖，这里内联同款规则）
+    if (m.kind == null) {
+      return { ...m, category, kind: null, value: null, owner: null, label: null };
+    }
+    const kind = m.kind.trim().toLowerCase();
+    const value = m.value?.trim();
+    const owner = m.owner?.trim();
+    const label = m.label?.trim();
+
+    const isValid =
+      (kind === 'my_email' &&
+        !!value &&
+        EMAIL_GUARD_RE.test(value)) ||
+      (kind === 'my_phone' && !!value && PHONE_GUARD_RE.test(value)) ||
+      (kind === 'my_feishu_id' && !!value && FEISHU_GUARD_RE.test(value)) ||
+      (kind === 'contact' &&
+        !!value &&
+        (EMAIL_GUARD_RE.test(value) || FEISHU_GUARD_RE.test(value)) &&
+        !!owner &&
+        !!label);
+
+    if (!isValid) {
+      return { ...m, category, kind: null, value: null, owner: null, label: null };
+    }
+    // 单值身份 owner 强制 self（与 normalizeStructuredFields 一致）
+    return kind === 'contact'
+      ? { ...m, category, kind, value, owner, label }
+      : { ...m, category, kind, value, owner: 'self', label: null };
+  });
 }
+
+/** 与 memory.service validateStructuredValue 同口径的格式正则（守护理由见函数注释） */
+const EMAIL_GUARD_RE =
+  /^[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}$/;
+const PHONE_GUARD_RE = /^(?:\+?86)?1[3-9]\d{9}$/;
+const FEISHU_GUARD_RE = /^(?:ou|oc)_[A-Za-z0-9]{16,}$/;
 
 // ==================== 类型定义 ====================
 
+/**
+ * 提取出的单条记忆（含可选结构化身份字段）
+ *
+ * 结构化字段按 zod 守护 + value 格式校验后使用：
+ * 校验失败的字段组整体丢弃（保留 content 降级为普通记忆），不丢弃整条记忆
+ */
 export interface ExtractedMemory {
   content: string;
   category: string;
   importance: number;
+  kind?: string | null;
+  value?: string | null;
+  owner?: string | null;
+  label?: string | null;
 }
 
 interface MergeAction {
@@ -228,6 +306,13 @@ interface MergeAction {
   action: 'duplicate' | 'update' | 'new';
   existingMemoryIndex: number;
   reason: string;
+  /** 结构化身份字段（guardExtractedMemories 校验通过的条目才有；merge 按内容回查注入） */
+  structured?: {
+    kind: string | null;
+    value: string | null;
+    owner: string | null;
+    label: string | null;
+  };
 }
 
 // ==================== zod schema ====================
@@ -236,6 +321,13 @@ const ExtractedMemorySchema = z.object({
   content: z.string(),
   category: z.string(),
   importance: z.number(),
+  // 结构化身份字段（可选，LLM 按提取规则填写）：
+  // 这里只做形态校验（类型/长度），格式校验（邮箱/手机/飞书 ID 语法）在
+  // normalizeStructuredFields 统一执行——校验失败的字段组整体置空（降级普通记忆）
+  kind: z.string().max(32).nullish(),
+  value: z.string().max(255).nullish(),
+  owner: z.string().max(64).nullish(),
+  label: z.string().max(64).nullish(),
 });
 
 const ExtractedMemoryArraySchema = z.array(ExtractedMemorySchema);
@@ -331,7 +423,8 @@ export async function extractMemories(
  *
  * @param newMemories 新提取的记忆
  * @param existingMemories 已有的记忆（content 字段数组）
- * @returns 合并后的操作列表
+ * @returns 合并后的操作列表；结构化字段按 newMemory 内容回查注入
+ *          （merge LLM 只处理文本，结构化字段原样跟随其所属条目）
  */
 export async function mergeMemories(
   newMemories: ExtractedMemory[],
@@ -341,14 +434,39 @@ export async function mergeMemories(
     return [];
   }
 
+  const structuredByContent = new Map(
+    newMemories.map((m) => [m.content, m] as const),
+  );
+  const withStructured = (
+    newMemory: string,
+    base: Omit<MergeAction, 'structured'>,
+  ): MergeAction => {
+    const src = structuredByContent.get(newMemory);
+    return {
+      ...base,
+      ...(src?.kind
+        ? {
+            structured: {
+              kind: src.kind ?? null,
+              value: src.value ?? null,
+              owner: src.owner ?? null,
+              label: src.label ?? null,
+            },
+          }
+        : {}),
+    };
+  };
+
   if (existingMemories.length === 0) {
     // 没有已有记忆，全部作为新记忆
-    return newMemories.map((m) => ({
-      newMemory: m.content,
-      action: 'new' as const,
-      existingMemoryIndex: -1,
-      reason: '无已有记忆',
-    }));
+    return newMemories.map((m) =>
+      withStructured(m.content, {
+        newMemory: m.content,
+        action: 'new' as const,
+        existingMemoryIndex: -1,
+        reason: '无已有记忆',
+      }),
+    );
   }
 
   const llm = createExtractorLLM();
@@ -357,12 +475,14 @@ export async function mergeMemories(
     // 无可用 LLM 时，简单去重：跳过与已有记忆完全相同的
     return newMemories
       .filter((m) => !existingMemories.some((e) => e === m.content))
-      .map((m) => ({
-        newMemory: m.content,
-        action: 'new' as const,
-        existingMemoryIndex: -1,
-        reason: '简单去重',
-      }));
+      .map((m) =>
+        withStructured(m.content, {
+          newMemory: m.content,
+          action: 'new' as const,
+          existingMemoryIndex: -1,
+          reason: '简单去重',
+        }),
+      );
   }
 
   try {
@@ -387,7 +507,9 @@ export async function mergeMemories(
     const mergeParsed = parseLlmJson(content, MergeActionArraySchema, {
       module: 'MemoryExtractor:Merge',
     });
-    return mergeParsed.success ? mergeParsed.data : [];
+    if (!mergeParsed.success) return [];
+    // 结构化字段回注：merge LLM 只裁决文本关系，字段按 newMemory 内容回查
+    return mergeParsed.data.map((a) => withStructured(a.newMemory, a));
   } catch (error: any) {
     logger.error('记忆合并失败，降级为简单去重', {
       module: 'MemoryExtractor',
@@ -395,12 +517,14 @@ export async function mergeMemories(
     });
     return newMemories
       .filter((m) => !existingMemories.some((e) => e === m.content))
-      .map((m) => ({
-        newMemory: m.content,
-        action: 'new' as const,
-        existingMemoryIndex: -1,
-        reason: '降级简单去重',
-      }));
+      .map((m) =>
+        withStructured(m.content, {
+          newMemory: m.content,
+          action: 'new' as const,
+          existingMemoryIndex: -1,
+          reason: '降级简单去重',
+        }),
+      );
   }
 }
 

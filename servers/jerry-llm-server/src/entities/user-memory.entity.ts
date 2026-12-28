@@ -66,6 +66,29 @@ export class UserMemory {
   @Column({ default: false })
   vectorSynced: boolean;
 
+  // ==================== 结构化身份字段（记忆结构化方案·第一期） ====================
+  //
+  // 身份事实（邮箱/手机/飞书 ID/常用联系人）与普通偏好记忆走不同读取通道：
+  // - content：给人看 + 向量语义检索（三级瀑布通道，保持现状）
+  // - kind/value/owner/label：给机器精确查表（结构化通道），读取走
+  //   MemoryService.getStructuredValue(userId, kind)，无正则/无向量/无模型猜测
+
+  /** 身份类型：my_email | my_phone | my_feishu_id | contact；NULL = 普通自由文本记忆 */
+  @Column({ type: 'varchar', length: 32, nullable: true })
+  kind: string | null;
+
+  /** 归一化精确值（如 2656280677@qq.com），写入时按 kind 格式校验，非法不落结构化字段 */
+  @Column({ type: 'varchar', length: 255, nullable: true })
+  value: string | null;
+
+  /** self = 用户本人；其他值 = 第三方名字（如"兆恒"），防止朋友的邮箱被当成用户本人的 */
+  @Column({ type: 'varchar', length: 64, nullable: true })
+  owner: string | null;
+
+  /** 多值联系人标签（kind=contact 时使用，如"妈妈""老板"），单值身份固定 null */
+  @Column({ type: 'varchar', length: 64, nullable: true })
+  label: string | null;
+
   @CreateDateColumn()
   createdAt: Date;
 

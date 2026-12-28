@@ -1679,6 +1679,14 @@ export interface UserMemoryData {
   accessCount: number;
   /** 向量库同步状态：false = 待同步（检索层暂未收录，兜底仍可用） */
   vectorSynced: boolean;
+  /** 身份类型：my_email/my_phone/my_feishu_id/contact；null = 普通自由文本记忆 */
+  kind: string | null;
+  /** 结构化精确值（如 2656280677@qq.com），仅 kind 非空时有意义 */
+  value: string | null;
+  /** self = 用户本人；其他 = 第三方名字 */
+  owner: string | null;
+  /** 联系人标签（kind=contact 时有值，如"妈妈"） */
+  label: string | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -1717,11 +1725,12 @@ export async function addUserMemory(
   content: string,
   category: string = 'fact',
   importance: number = 3,
+  structured?: MemoryStructuredFields,
 ): Promise<{ success: boolean; memory: UserMemoryData }> {
   const response = await apiFetch(`${API_ENDPOINTS.BASE_URL}/memory/memories`, {
     method: 'POST',
     headers: getAuthHeaders(),
-    body: JSON.stringify({ content, category, importance }),
+    body: JSON.stringify({ content, category, importance, ...structured }),
   });
   return handleResponse<{ success: boolean; memory: UserMemoryData }>(response);
 }
@@ -1743,28 +1752,38 @@ export async function deleteUserMemory(
   return handleResponse<{ success: boolean; message: string }>(response);
 }
 
+/** 结构化身份字段（记忆结构化·第二期）：随添加/编辑记忆接口可选传入 */
+export interface MemoryStructuredFields {
+  kind?: string;
+  value?: string;
+  owner?: string;
+  label?: string;
+}
+
 /**
  * 更新一条用户记忆
  * @param id 记忆 ID
  * @param content 新内容
  * @param category 新分类
  * @param importance 新重要性
+ * @param structured 可选结构化字段（编辑身份记忆时传；校验失败返回 success:false + message）
  */
 export async function updateUserMemory(
   id: number,
   content: string,
   category?: string,
   importance?: number,
-): Promise<{ success: boolean; memory: UserMemoryData }> {
+  structured?: MemoryStructuredFields,
+): Promise<{ success: boolean; memory?: UserMemoryData; message?: string }> {
   const response = await apiFetch(
     `${API_ENDPOINTS.BASE_URL}/memory/memories/${id}`,
     {
       method: 'PUT',
       headers: getAuthHeaders(),
-      body: JSON.stringify({ content, category, importance }),
+      body: JSON.stringify({ content, category, importance, ...structured }),
     },
   );
-  return handleResponse<{ success: boolean; memory: UserMemoryData }>(response);
+  return handleResponse<{ success: boolean; memory?: UserMemoryData; message?: string }>(response);
 }
 
 /**
