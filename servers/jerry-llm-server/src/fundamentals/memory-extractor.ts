@@ -44,8 +44,9 @@ const LOCAL_EXTRACTOR_MODEL = 'qwen3.5-new';
 /**
  * 创建记忆提取用的 LLM 实例
  * 优先使用 DeepSeek（效果好），回退到本地 Ollama 模型
+ * 导出供维护脚本（如存量记忆结构化回填）复用同一判定模型
  */
-function createExtractorLLM(): ChatOpenAI | ChatOllama | null {
+export function createExtractorLLM(): ChatOpenAI | ChatOllama | null {
   const apiKey = getDeepseekApiKey();
 
   if (apiKey && apiKey.trim() !== '') {

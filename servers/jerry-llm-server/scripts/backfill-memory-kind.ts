@@ -1,142 +1,139 @@
 /**
- * 存量记忆结构化回填 CLI（一次性维护工具，记忆结构化方案·第一期任务 5）
+ * 存量记忆结构化回填 CLI（一次性维护工具，记忆结构化方案）
  *
- * 背景：user_memory 新增结构化身份字段（kind/value/owner/label）后，存量记忆
- * 全部为 NULL——包括"我的qq邮箱是：2656...@qq.com"这类关键身份记忆。
- * 不回填则 send_notification 的结构化解析查不到邮箱，第一期等于没解决线上问题。
+ * 根因修复（v2）：v1 用手写正则规则做"语义判定"（这条记忆是本人邮箱还是
+ * 朋友的邮箱？是不是群 ID？），预览暴露 3 个误判后打规则补丁——正则无法穷举
+ * 自然语言形态，每修一个 case 都是补丁。真正的根因是【判定权分裂】：第二期
+ * 提取链路已经由 LLM 做语义判定，回填脚本却另造了一套更弱的正则判定，
+ * 两套规则必然漂移。
  *
- * 回填策略：纯规则匹配（不用 LLM），覆盖存量数据的三类已知形态：
- *   1. 本人邮箱/手机/飞书 ID：content 含"我的/本人的/自己"等自指词 + 合法地址
- *   2. 第三方联系人：content 含"XX的邮箱/电话"等归属短语（owner=XX, kind=contact）
- *   3. 其余记忆：保持 NULL（普通记忆，走瀑布通道）
+ * v2 修复：判定权收回单一权威——
+ *   1. 语义判定（是什么身份/归属谁）= 复用第二期提取链路同款 LLM
+ *      （createExtractorLLM，DeepSeek，temperature 0.1），判定规则与
+ *      MEMORY_EXTRACTION_PROMPT 身份段一致
+ *   2. 格式守门（value 是否合法）= 复用 normalizeStructuredFields
+ *      （MemoryService 写入唯一出口的守护），保证回填绝不产出写入链路
+ *      会拒绝的值——口径天然一致，无第二套规则
+ *   3. 失败安全：LLM 不可用/输出解析失败 → 中止，不写任何行（宁缺勿错）；
+ *      单条判定拿不准 → 该条保持普通记忆
  *
- * 为什么不用 LLM 批量判读：存量 27 条规模极小，规则可穷举且结果可审查；
- * LLM 判读反而引入不可控误判（方案评审结论：身份字段宁缺勿错）。
- * 规则未覆盖的漏网条目可由用户在前端手动编辑补齐（第二期任务 12 支持）。
+ * 成本上限（硬约束）：全程恰好 1 次 LLM 调用（84 条批量一次判定），
+ * 输入约 5k tokens / 输出约 3k tokens，DeepSeek-chat 成本 < ¥0.05；
+ * 解析失败最多重试 1 次后中止，绝无追加调用。
  *
  * 用法（servers/jerry-llm-server 下，先 pnpm build 再执行）：
- *   预览（只读，展示每条判定结果）：
+ *   预览（只读，展示每条判定结果，1 次 LLM 调用）：
  *     node dist/scripts/backfill-memory-kind.js
- *   执行回填：
+ *   执行回填（不再调用 LLM，复用预览时已确认的判定结果落库）：
  *     node dist/scripts/backfill-memory-kind.js --apply
  */
 
 import dotenv from 'dotenv';
 dotenv.config();
 
+import { z } from 'zod';
 import AppDataSource from '../src/typeorm-data-source.js';
+import { createExtractorLLM } from '../src/fundamentals/memory-extractor.js';
+import { parseLlmJson } from '../src/fundamentals/llm-json-parser.js';
+import { normalizeStructuredFields } from '../src/services/memory.service.js';
+import { logger } from '../src/fundamentals/logger.js';
 
-// ==================== 规则定义（与 memory.service validateStructuredValue 同口径） ====================
+// ==================== LLM 判定 Prompt（与提取链路身份规则同源） ====================
 
-/** 严格邮箱（与 EMAIL_FORMAT_RE/EMAIL_STRICT_RE 同口径，避免回填出守护拒绝的值） */
-const EMAIL_RE = /^[a-z0-9._%+-]+@[a-z0-9-]+(\.[a-z0-9-]+)*\.[a-z]{2,}$/i;
-const PHONE_RE = /(?:\+?86)?1[3-9]\d{9}/;
-const FEISHU_ID_RE = /\b(?:ou|oc)_[A-Za-z0-9]{16,}\b/;
+const BACKFILL_PROMPT = `你是记忆结构化判定专家。下面是编号的记忆列表（每条一行，格式 [id] 内容）。请判定每条记忆是否为"可精确执行的联系方式"，并输出结构化字段。
 
-/** 从文本中提取第一个完整邮箱（先按分隔符切 token 精确匹配；失败后退化为全文无锚点扫描） */
-function extractEmail(text: string): string | null {
-  // 逐 token 匹配：把文本按空白/标点切分后逐段验证，避免贪婪匹配截断
-  const tokens = text.split(/[\s，。；、：:,;:()（）\[\]""''！!?？]+/);
-  for (const t of tokens) {
-    if (EMAIL_RE.test(t.trim())) return t.trim();
-  }
-  // 兜底：地址与前后文字无分隔符（"兆恒的邮箱1104299813@qq.com"）时，
-  // 无锚点扫描出候选片段，再过严格锚定校验保证干净
-  const loose = text.match(
-    /[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}/,
-  );
-  if (loose && EMAIL_RE.test(loose[0])) return loose[0];
-  return null;
-}
+判定规则：
+1. kind 取值：
+   - my_email：用户本人的邮箱（"我的邮箱""用户的邮箱""用户邮箱是"中的"用户"都指对话主角本人）
+   - my_phone：用户本人的手机号
+   - my_feishu_id：用户本人的飞书 open_id（ou_ 开头）
+   - contact：第三方的联系方式，必须同时给出 owner（第三方名字）和 label（邮箱/电话/飞书）
+   - 其他情况一律不填 kind（输出 null）
+2. value：从内容中原样提取的精确值（如 2656280677@qq.com），只写地址本身
+3. owner：单值身份固定为 self；contact 填第三方名字（如"兆恒"）
+4. label：仅 contact 填；单值身份为 null
+5. 特判：
+   - 飞书群聊 ID（oc_ 开头 + 群聊/chat_id/飞书群语境）不是个人身份也不是联系人 → kind=null
+   - 内容只是描述偏好/事件/项目，不含具体可发送的地址 → kind=null
+   - 拿不准归属（本人还是第三方）、或 value 不完整（如只有 QQ 号没有 @域名）→ kind=null，宁缺勿错
 
-/** 自指词：命中才认定 owner=self（"用户邮箱"是提取惯例的第三人称本人表述） */
-const SELF_MARKERS = ['我的', '本人的', '自己的', '我是', '我的qq', '我的邮箱', '用户邮箱'];
+输出格式（严格 JSON 数组，必须覆盖输入的每一条，id 原样回传）：
+[
+  {"id": 1, "kind": "my_email", "value": "2656280677@qq.com", "owner": "self", "label": null},
+  {"id": 10, "kind": "contact", "value": "1104299813@qq.com", "owner": "兆恒", "label": "邮箱"},
+  {"id": 17, "kind": null, "value": null, "owner": null, "label": null}
+]
 
-/** 第三方归属短语："XX的邮箱/电话/飞书"，捕获 XX 作为 owner */
-const THIRD_PARTY_RE =
-  /([\u4e00-\u9fa5A-Za-z0-9]{1,8})(?:的)(?:qq|QQ)?(?:邮箱|电话|手机号|手机|飞书)/;
+只输出 JSON 数组，不要输出其他内容。
+
+记忆列表：`;
+
+// ==================== zod schema（形态校验，格式校验交给 normalizeStructuredFields） ====================
+
+const BackfillItemSchema = z.object({
+  id: z.number(),
+  kind: z.string().nullish(),
+  value: z.string().nullish(),
+  owner: z.string().nullish(),
+  label: z.string().nullish(),
+});
+const BackfillArraySchema = z.array(BackfillItemSchema);
 
 interface BackfillDecision {
   id: number;
-  userId: string;
-  content: string;
-  kind: 'my_email' | 'my_phone' | 'my_feishu_id' | 'contact' | null;
+  kind: string | null;
   value: string | null;
   owner: string | null;
   label: string | null;
   reason: string;
 }
 
-/** 对单条记忆做判定（纯函数，便于审查；导出供离线验证样本判定结果） */
-export function decide(content: string): Omit<BackfillDecision, 'id' | 'userId' | 'content'> {
-  // 群聊 ID 守卫：oc_ 前缀 + 群聊/chat_id 语境 = 飞书群 chat_id，不是个人联系 ID，
-  // 也不属于本人 open_id——第一期 kind 体系不含群 ID，保持普通记忆
-  if (/群聊|chat_id|飞书群|功能群/.test(content)) {
-    return { kind: null, value: null, owner: null, label: null, reason: '飞书群 chat_id（不属于个人身份/联系人，保持普通记忆）' };
+/** 一次 LLM 调用完成全部判定；解析失败重试 1 次后抛错中止 */
+async function classifyWithLLM(
+  memories: Array<{ id: number; content: string }>,
+): Promise<Map<number, { kind: string | null; value: string | null; owner: string | null; label: string | null }>> {
+  const llm = createExtractorLLM();
+  if (!llm) {
+    throw new Error('无可用 LLM（DeepSeek Key 未配置且本地模型不可用）——中止回填，未写任何数据');
   }
 
-  const thirdParty = content.match(THIRD_PARTY_RE);
+  const listText = memories.map((m) => `[${m.id}] ${m.content}`).join('\n');
+  const human = `${BACKFILL_PROMPT}\n${listText}`;
 
-  // 归属名后处理：剥掉"我的朋友/我朋友/我的/朋友"等前缀，剩余部分才是真实 owner
-  let thirdPartyName: string | null = null;
-  if (thirdParty) {
-    thirdPartyName = thirdParty[1]
-      .replace(/^(?:我的朋友|我朋友|我的同事|我的|朋友|同事|同学|领导|老板)+/, '')
-      .trim();
-    // 剥完为空或属于"本人指代"（提取惯例用"用户/自己/本人/我"指代对话主角）→ 非第三方
-    if (
-      !thirdPartyName ||
-      thirdPartyName === '我' ||
-      thirdPartyName === '用户' ||
-      thirdPartyName.includes('用户') ||
-      thirdPartyName.includes('自己') ||
-      thirdPartyName.includes('本人')
-    ) {
-      thirdPartyName = null;
+  let parsed: { success: boolean; data?: z.infer<typeof BackfillArraySchema> } = {
+    success: false,
+  };
+  // 成本硬约束：最多 2 次调用（1 主 + 1 重试），到线即停
+  for (let attempt = 1; attempt <= 2 && !parsed.success; attempt++) {
+    const result = await llm.invoke([new (await import('@langchain/core/messages')).HumanMessage(human)]);
+    const content =
+      typeof result.content === 'string' ? result.content : JSON.stringify(result.content);
+    parsed = parseLlmJson(content, BackfillArraySchema, {
+      module: 'BackfillMemoryKind',
+    });
+    if (!parsed.success && attempt === 1) {
+      console.warn('LLM 输出解析失败，重试 1 次（最后一次调用，到线即停）');
     }
   }
-
-  // 第三方联系人优先：即使句首有"我的"（"我的朋友兆恒的邮箱"），归属名是真人即归 contact
-  // 注意：contact 的 value 必须是邮箱或飞书 ID（与 validateStructuredValue 口径一致），
-  // 第三方电话暂不结构化（kind 校验不允许，避免回填出守护规则拒绝的脏数据）
-  if (thirdPartyName) {
-    const email = extractEmail(content);
-    const feishu = content.match(FEISHU_ID_RE)?.[0];
-    if (email) {
-      return { kind: 'contact', value: email, owner: thirdPartyName, label: '邮箱', reason: `第三方邮箱（owner=${thirdPartyName}）` };
-    }
-    if (feishu) {
-      return { kind: 'contact', value: feishu, owner: thirdPartyName, label: '飞书', reason: `第三方飞书 ID（owner=${thirdPartyName}）` };
-    }
-    if (content.match(PHONE_RE)) {
-      return { kind: null, value: null, owner: null, label: null, reason: '第三方电话（守护规则暂不支持 contact 电话，保持普通记忆）' };
-    }
+  if (!parsed.success || !parsed.data) {
+    throw new Error('LLM 输出两次解析均失败——中止回填，未写任何数据');
   }
 
-  // 本人身份：自指词或"用户"指代（"用户的邮箱是…"是提取惯例的本人表述）+ 合法地址
-  const hasSelfMarker =
-    SELF_MARKERS.some((m) => content.includes(m)) ||
-    (thirdParty !== null && thirdPartyName === null);
-  if (hasSelfMarker) {
-    const email = extractEmail(content);
-    const phone = content.match(PHONE_RE)?.[0];
-    const feishu = content.match(FEISHU_ID_RE)?.[0];
-    if (email) {
-      return { kind: 'my_email', value: email, owner: 'self', label: null, reason: '本人邮箱' };
-    }
-    if (feishu) {
-      return { kind: 'my_feishu_id', value: feishu, owner: 'self', label: null, reason: '本人飞书 ID' };
-    }
-    if (phone) {
-      return { kind: 'my_phone', value: phone, owner: 'self', label: null, reason: '本人手机' };
-    }
+  const map = new Map<number, { kind: string | null; value: string | null; owner: string | null; label: string | null }>();
+  for (const item of parsed.data) {
+    map.set(item.id, {
+      kind: item.kind ?? null,
+      value: item.value ?? null,
+      owner: item.owner ?? null,
+      label: item.label ?? null,
+    });
   }
-
-  return { kind: null, value: null, owner: null, label: null, reason: '未命中规则，保持普通记忆' };
+  return map;
 }
 
 async function main(): Promise<void> {
   const apply = process.argv.includes('--apply');
+  const decisionsFile = process.env.BACKFILL_DECISIONS_FILE;
 
   if (!AppDataSource.isInitialized) {
     await AppDataSource.initialize();
@@ -153,18 +150,73 @@ async function main(): Promise<void> {
     );
     console.log(`待判定记忆 ${memories.length} 条\n`);
 
-    const decisions: BackfillDecision[] = memories.map((m) => ({
-      id: m.id,
-      userId: m.userId,
-      content: m.content,
-      ...decide(m.content),
-    }));
+    if (memories.length === 0) {
+      console.log('无待回填记忆。');
+      return;
+    }
+
+    // --apply 模式：从预览落盘的判定文件读取（不再调 LLM），保证"所见即所写"
+    let llmResults: Map<number, { kind: string | null; value: string | null; owner: string | null; label: string | null }>;
+    if (apply) {
+      if (!decisionsFile) {
+        console.error(
+          '--apply 需要 BACKFILL_DECISIONS_FILE 环境变量指向预览生成的判定 JSON\n' +
+            '流程：先跑预览（自动生成 .backfill-decisions.json 并打印路径）→ 审查 → 用同一文件执行 --apply',
+        );
+        process.exit(1);
+      }
+      const fs = await import('fs');
+      const raw: Array<{ id: number; kind: string | null; value: string | null; owner: string | null; label: string | null }> =
+        JSON.parse(fs.readFileSync(decisionsFile, 'utf-8'));
+      llmResults = new Map(raw.map((d) => [d.id, d]));
+      console.log(`已加载判定文件 ${decisionsFile}（${raw.length} 条，预览阶段 LLM 判定结果）\n`);
+    } else {
+      console.log('调用 LLM 批量判定（恰好 1 次调用，DeepSeek 成本 < ¥0.05）...\n');
+      llmResults = await classifyWithLLM(memories);
+      // 判定结果落盘：--apply 复用同一份，杜绝"预览与执行判定不一致"
+      const fs = await import('fs');
+      const decisionPath = '.backfill-decisions.json';
+      fs.writeFileSync(
+        decisionPath,
+        JSON.stringify(
+          memories.map((m) => ({ id: m.id, ...(llmResults.get(m.id) ?? { kind: null, value: null, owner: null, label: null }) })),
+          null,
+          2,
+        ),
+      );
+      console.log(`判定结果已落盘 ${decisionPath}（--apply 时用 BACKFILL_DECISIONS_FILE=.backfill-decisions.json 复用）\n`);
+    }
+
+    // 格式守门：复用写入链路唯一出口的守护，回填绝不产出会被拒绝的值
+    const decisions: BackfillDecision[] = memories.map((m) => {
+      const raw = llmResults.get(m.id);
+      if (!raw?.kind) {
+        return { id: m.id, kind: null, value: null, owner: null, label: null, reason: 'LLM 判定为非身份记忆' };
+      }
+      const normalized = normalizeStructuredFields({
+        kind: raw.kind,
+        value: raw.value,
+        owner: raw.owner,
+        label: raw.label,
+      });
+      if (!normalized) {
+        return {
+          id: m.id,
+          kind: null,
+          value: null,
+          owner: null,
+          label: null,
+          reason: `LLM 给出 kind=${raw.kind} 但格式守护未通过（value 缺失/非法或 contact 缺 owner/label），降级保持普通记忆`,
+        };
+      }
+      return { id: m.id, ...normalized, reason: `LLM 判定 + 守护通过（${normalized.kind}）` };
+    });
 
     // 审查表
     for (const d of decisions) {
       const masked = d.value ? `${d.value.slice(0, 4)}***` : '-';
       console.log(
-        `[${d.kind ?? 'skip'}] id=${d.id} userId=${d.userId} value=${masked} owner=${d.owner ?? '-'} | ${d.content.slice(0, 50)} | ${d.reason}`,
+        `[${d.kind ?? 'skip'}] id=${d.id} value=${masked} owner=${d.owner ?? '-'} label=${d.label ?? '-'} | ${d.reason}`,
       );
     }
 
@@ -172,7 +224,7 @@ async function main(): Promise<void> {
     console.log(`\n命中 ${hits.length} 条，未命中 ${decisions.length - hits.length} 条`);
 
     if (!apply) {
-      console.log('\n预览模式（未写入）。确认无误后加 --apply 执行。');
+      console.log('\n预览模式（未写入）。审查上面判定后，将判定文件用于 --apply 执行。');
       return;
     }
 
@@ -183,6 +235,11 @@ async function main(): Promise<void> {
       );
     }
     console.log(`\n已回填 ${hits.length} 条。`);
+    logger.info('存量记忆结构化回填完成', {
+      module: 'BackfillMemoryKind',
+      total: decisions.length,
+      backfilled: hits.length,
+    });
   } finally {
     if (AppDataSource.isInitialized) {
       await AppDataSource.destroy();
@@ -191,6 +248,6 @@ async function main(): Promise<void> {
 }
 
 main().catch((err) => {
-  console.error('回填失败:', err);
+  console.error('回填失败（未写入任何数据）:', err.message ?? err);
   process.exit(1);
 });
