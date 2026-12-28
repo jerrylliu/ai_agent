@@ -22,10 +22,13 @@
  * 解析失败最多重试 1 次后中止，绝无追加调用。
  *
  * 用法（servers/jerry-llm-server 下，先 pnpm build 再执行）：
- *   预览（只读，展示每条判定结果，1 次 LLM 调用）：
+ *   预览（只读，1 次 LLM 调用，判定结果落盘 .backfill-decisions.json 供审查留痕）：
  *     node dist/scripts/backfill-memory-kind.js
- *   执行回填（不再调用 LLM，复用预览时已确认的判定结果落库）：
- *     node dist/scripts/backfill-memory-kind.js --apply
+ *   一步执行（同一进程先 LLM 判定再落库——docker compose run --rm 一次性容器
+ *   的文件系统不持久，两步分跑会丢判定文件，故提供此直通模式）：
+ *     node dist/scripts/backfill-memory-kind.js --run-apply
+ *   复用预览判定落库（仅当判定文件在当前文件系统可达时）：
+ *     BACKFILL_DECISIONS_FILE=.backfill-decisions.json node dist/scripts/backfill-memory-kind.js --apply
  */
 
 import dotenv from 'dotenv';
@@ -134,6 +137,9 @@ async function classifyWithLLM(
 async function main(): Promise<void> {
   const apply = process.argv.includes('--apply');
   const decisionsFile = process.env.BACKFILL_DECISIONS_FILE;
+  // 两阶段直通模式：--run-apply 一次容器内先 LLM 判定再落库（判定结果落盘供审查留痕），
+  // 解决 docker compose run --rm 一次性容器文件系统不持久、两步执行文件丢失的问题
+  const runApply = process.argv.includes('--run-apply');
 
   if (!AppDataSource.isInitialized) {
     await AppDataSource.initialize();
@@ -155,13 +161,15 @@ async function main(): Promise<void> {
       return;
     }
 
-    // --apply 模式：从预览落盘的判定文件读取（不再调 LLM），保证"所见即所写"
+    // 判定来源（单一权威：LLM）：
+    // - --apply：复用预览落盘的判定文件（所见即所写，不再调 LLM）
+    // - --run-apply / 预览：现场调用 LLM（恰好 1 次）
     let llmResults: Map<number, { kind: string | null; value: string | null; owner: string | null; label: string | null }>;
     if (apply) {
       if (!decisionsFile) {
         console.error(
-          '--apply 需要 BACKFILL_DECISIONS_FILE 环境变量指向预览生成的判定 JSON\n' +
-            '流程：先跑预览（自动生成 .backfill-decisions.json 并打印路径）→ 审查 → 用同一文件执行 --apply',
+          '--apply 需要 BACKFILL_DECISIONS_FILE 环境变量指向预览生成的判定 JSON；\n' +
+            '若在同一容器内一步完成，请改用 --run-apply（判定+落库一次执行）',
         );
         process.exit(1);
       }
@@ -173,7 +181,7 @@ async function main(): Promise<void> {
     } else {
       console.log('调用 LLM 批量判定（恰好 1 次调用，DeepSeek 成本 < ¥0.05）...\n');
       llmResults = await classifyWithLLM(memories);
-      // 判定结果落盘：--apply 复用同一份，杜绝"预览与执行判定不一致"
+      // 判定结果落盘：审查留痕 + --apply 可复用同一份（杜绝预览与执行判定不一致）
       const fs = await import('fs');
       const decisionPath = '.backfill-decisions.json';
       fs.writeFileSync(
@@ -184,7 +192,7 @@ async function main(): Promise<void> {
           2,
         ),
       );
-      console.log(`判定结果已落盘 ${decisionPath}（--apply 时用 BACKFILL_DECISIONS_FILE=.backfill-decisions.json 复用）\n`);
+      console.log(`判定结果已落盘 ${decisionPath}（审查留痕）\n`);
     }
 
     // 格式守门：复用写入链路唯一出口的守护，回填绝不产出会被拒绝的值
@@ -223,8 +231,8 @@ async function main(): Promise<void> {
     const hits = decisions.filter((d) => d.kind !== null);
     console.log(`\n命中 ${hits.length} 条，未命中 ${decisions.length - hits.length} 条`);
 
-    if (!apply) {
-      console.log('\n预览模式（未写入）。审查上面判定后，将判定文件用于 --apply 执行。');
+    if (!apply && !runApply) {
+      console.log('\n预览模式（未写入）。同容器一步执行判定+落库：--run-apply；或审查后 --apply 复用判定文件。');
       return;
     }
 
